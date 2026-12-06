@@ -3,8 +3,8 @@
  *
  * Acceptance tests for the SSE `error` event (#817 extra): a server-sent
  * `event: error` is charged against `maxStreamBytes` before it is parsed, and
- * it does not complete the stream. A clean end of the body ends the page; a
- * failed read rejects.
+ * it does not complete the stream. A body that ends or fails before the
+ * Complete frame rejects.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
@@ -94,14 +94,13 @@ describe('a server-sent error event', () => {
 });
 
 describe('the end of the response', () => {
-  test('a clean end of the body ends the page and resolves the stream', async () => {
-    const { outcome, errors, source } = await started();
+  test('a clean end of the body before the Complete frame rejects with a ConnectionError', async () => {
+    const { outcome, source } = await started();
     source.deliver(SKELETON_FRAME);
 
     source.end();
 
-    expect(await outcome).toBe('ok');
-    expect(errors).toEqual([]);
+    expect(((await outcome) as PJSError).type).toBe(PJSErrorType.ConnectionError);
   });
 
   test('a failed read rejects the stream with a ConnectionError', async () => {

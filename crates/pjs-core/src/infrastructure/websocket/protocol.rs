@@ -519,8 +519,9 @@ pub(crate) fn apply_patch(state: &mut Value, patch: WirePatch) -> Result<(), Pat
 ///
 /// `priority_mapping` values are validated [`Priority`] values on the wire:
 /// decoding rejects an entry that [`Priority::new`] refuses. Top-level keys
-/// with a mapping stream first (highest priority first); other keys, and a
-/// non-object document, use [`Priority::HIGH`].
+/// stream highest priority first: a mapped key uses its mapping, any other key
+/// the same default heuristic as the HTTP transport. A non-object document uses
+/// [`Priority::HIGH`].
 ///
 /// # Examples
 ///

@@ -30,6 +30,14 @@ const FRAME = {
   payload: {}
 };
 
+const COMPLETE = {
+  frame_type: 'Complete',
+  priority: 100,
+  payload: {}
+};
+
+const lines = (...frames: unknown[]): string => frames.map((frame) => `${JSON.stringify(frame)}\n`).join('');
+
 function makeConfig(transport: TransportType) {
   return { ...baseConfig(transport), headers: { Authorization: 'Bearer t' } };
 }
@@ -40,7 +48,7 @@ const originalFetch = globalThis.fetch;
 
 beforeEach(() => {
   calls = [];
-  ndjson = '';
+  ndjson = lines(FRAME, COMPLETE);
   globalThis.fetch = jest.fn(async (url: unknown, init?: RequestInit) => {
     calls.push({ url: String(url), init: init ?? {} });
     if (init?.method === 'GET') {
@@ -95,7 +103,6 @@ describe('HttpTransport wire format', () => {
   });
 
   test('delivers each NDJSON line as a frame and completes the stream', async () => {
-    ndjson = `${JSON.stringify(FRAME)}\n`;
     const transport = new HttpTransport(makeConfig(TransportType.HTTP));
     const frames: Array<{ frame_type: unknown }> = [];
     transport.on('frame', (frame: { frame_type: unknown }) => frames.push(frame));
@@ -107,16 +114,16 @@ describe('HttpTransport wire format', () => {
     expect(frames.map((frame) => frame.frame_type)).toEqual([FrameType.Skeleton, FrameType.Complete]);
   });
 
-  test('an empty page still yields a Skeleton and a Complete frame', async () => {
+  test('a body without a Complete frame rejects and synthesizes nothing', async () => {
+    ndjson = lines(FRAME);
     const transport = new HttpTransport(makeConfig(TransportType.HTTP));
     const frames: Array<{ frame_type: unknown; total_frames?: number }> = [];
     transport.on('frame', (frame: { frame_type: unknown }) => frames.push(frame));
     await transport.connect();
 
-    await transport.startStream('/ignored', STREAM_OPTIONS);
+    await expect(transport.startStream('/ignored', STREAM_OPTIONS)).rejects.toThrow('no Complete frame');
 
-    expect(frames.map((frame) => frame.frame_type)).toEqual([FrameType.Skeleton, FrameType.Complete]);
-    expect(frames[1]!.total_frames).toBe(2);
+    expect(frames.map((frame) => frame.frame_type)).toEqual([FrameType.Skeleton]);
   });
 });
 

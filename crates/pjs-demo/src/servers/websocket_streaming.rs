@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use std::{
     collections::HashMap,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     num::NonZeroUsize,
     sync::{
         Arc, Mutex,
@@ -42,7 +43,11 @@ pub struct AppState {
     compressor: Arc<SchemaCompressor>,
     server_started_at: Instant,
     totals: Arc<LifetimeTotals>,
+    /// Address advertised in the `websocket_url` of new sessions.
+    public_addr: SocketAddr,
 }
+
+const DEFAULT_ADDR: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 3001);
 
 /// Frames and bytes delivered over the server's whole lifetime; unlike the
 /// per-session map they survive session removal, so `/metrics` stays monotonic.
@@ -199,6 +204,7 @@ impl AppState {
             compressor: Arc::new(SchemaCompressor::new()),
             server_started_at: Instant::now(),
             totals: Arc::new(LifetimeTotals::default()),
+            public_addr: DEFAULT_ADDR,
         }
     }
 
@@ -262,24 +268,26 @@ pub fn app(state: AppState) -> Router {
         .with_state(state)
 }
 
-/// Run the WebSocket streaming demo server on `127.0.0.1:3001`.
+/// Run the WebSocket streaming demo server on `addr`; port 0 picks a free one.
 ///
 /// # Errors
 ///
 /// Returns an error if the TCP listener cannot bind, or if the server fails while serving.
-pub async fn run() -> ApplicationResult<()> {
-    let app_state = AppState::new();
-
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:3001")
+pub async fn run(addr: SocketAddr) -> ApplicationResult<()> {
+    let bind_error = |e: std::io::Error| {
+        ApplicationError::from(DomainError::Logic(format!(
+            "Failed to bind to address: {e}"
+        )))
+    };
+    let listener = tokio::net::TcpListener::bind(addr)
         .await
-        .map_err(|e| {
-            ApplicationError::from(DomainError::Logic(format!(
-                "Failed to bind to address: {e}"
-            )))
-        })?;
+        .map_err(bind_error)?;
+    let local = listener.local_addr().map_err(bind_error)?;
+    let mut app_state = AppState::new();
+    app_state.public_addr = local;
 
-    info!("WebSocket streaming server running on http://127.0.0.1:3001");
-    info!("WebSocket endpoint: ws://127.0.0.1:3001/ws/{{session_id}}");
+    info!("WebSocket streaming server running on http://{local}");
+    info!("WebSocket endpoint: ws://{local}/ws/{{session_id}}");
 
     let mut limits = ConnectionLimits::default();
     limits.max_connection_duration = None;
@@ -315,7 +323,7 @@ async fn create_stream(
 
     let response = StreamResponse {
         session_id: session_id.to_string(),
-        websocket_url: format!("ws://127.0.0.1:3001/ws/{session_id}"),
+        websocket_url: format!("ws://{}/ws/{session_id}", state.public_addr),
         config,
     };
 

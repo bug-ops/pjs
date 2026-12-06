@@ -99,3 +99,33 @@ describe('compiled JS client over HTTP against the Rust REST routes', () => {
     expect(completed[0].totalFrames).toBe(completed[0].framesReceived);
   });
 });
+
+describe('stream and session release against the Rust REST routes', () => {
+  async function stats(sessionId: string): Promise<{ stats: { active_streams: number } }> {
+    const response = await fetch(`${baseUrl}/pjs/sessions/${sessionId}/stats`);
+    return (await response.json()) as { stats: { active_streams: number } };
+  }
+
+  async function state(sessionId: string): Promise<unknown> {
+    const response = await fetch(`${baseUrl}/pjs/sessions/${sessionId}`);
+    return ((await response.json()) as { session: { state: unknown } }).session.state;
+  }
+
+  test.each(['HTTP', 'ServerSentEvents'] as const)(
+    '30 streams on one %s connection succeed, leave no active stream and close the session',
+    async (transport) => {
+      const client = new pjs.PJSClient({ baseUrl, transport: pjs.TransportType[transport], timeout: 45_000 });
+      const sessionId = await client.connect();
+      try {
+        for (let i = 0; i < 30; i++) {
+          expect(await client.stream('/ignored', { data: { i, empty: {} } })).toEqual({ i, empty: {} });
+        }
+        expect((await stats(sessionId)).stats.active_streams).toBe(0);
+      } finally {
+        await client.disconnect();
+      }
+
+      expect(await state(sessionId)).toBe('Completed');
+    }
+  );
+});

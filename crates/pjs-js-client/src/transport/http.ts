@@ -2,20 +2,21 @@
  * HTTP Transport - speaks the shipped pjs-core REST routes.
  *
  * One stream at a time: `POST /pjs/sessions/{id}/streams` with the document,
- * `POST .../start`, `POST .../generate-frames` (which fills the frame store),
- * then `GET .../frames/stream` read line by line as NDJSON. The server serves
- * patch frames only, so the transport synthesizes the Skeleton and Complete frames the
- * client expects. There is no automatic reconnection.
+ * `POST .../start`, `POST .../generate-frames` (which fills the frame store and
+ * completes the stream), then `GET .../frames/stream` read line by line as
+ * NDJSON: a Skeleton frame, Patch frames and a Complete frame. A stream that
+ * fails or is dropped before its frames exist is cancelled, and `disconnect()`
+ * closes the session. There is no automatic reconnection.
  */
 
 import { field } from './json-record.js';
 import { StreamByteBudget } from './limits.js';
 import { ConnectResult, isShutdownMarker, StreamOptions, Transport } from './base.js';
-import { CompleteFrame, Frame, FrameType, JsonValue, PJSError, PJSErrorType, Priority } from '../types/index.js';
+import { CompleteFrame, Frame, FrameType, JsonValue, PJSError, PJSErrorType } from '../types/index.js';
 
 const CLIENT_INFO = 'pjs-js-client';
 
-/** Largest frame page the server serves (`MAX_FRAMES_PER_REQUEST`). */
+/** Most patch frames one generate request may ask for (`MAX_FRAMES_PER_REQUEST`). */
 const MAX_FRAMES = 1000;
 
 function frameTypeOf(value: unknown): unknown {
@@ -23,42 +24,36 @@ function frameTypeOf(value: unknown): unknown {
 }
 
 /**
- * Counts the frames of one stream and fills in what the server page lacks.
- *
- * The REST page holds patch frames only. A Skeleton frame is emitted before
- * the first non-skeleton frame and a Complete frame at {@link finish}, unless
- * the server sent them. The Complete frame carries `total_frames` = skeleton
- * + patches + complete, which is what `PJSClient` reports as `totalFrames`.
+ * Counts the frames of one stream and checks that the response holds all of
+ * it: a Skeleton frame first, `expectedFrames` frames and a Complete frame.
+ * The emitted Complete frame carries `total_frames`, which is what `PJSClient`
+ * reports as `totalFrames`.
  */
 export class FrameLedger {
-  private emitted = 0;
+  private serverFrames = 0;
   private skeleton = false;
   private complete = false;
-  private serverFrames = 0;
 
   constructor(
-    private readonly streamId: string,
     private readonly expectedFrames: number | undefined,
     private readonly emit: (frame: Frame) => void
   ) {}
 
-  /**
-   * Throws a `ConnectionError` when fewer frames than the server generated
-   * arrived, counting `pending` frames about to be pushed.
-   */
-  requireWhole(pending = 0): void {
-    const received = this.serverFrames + pending;
-    if (this.expectedFrames !== undefined && received < this.expectedFrames) {
-      throw new PJSError(
-        PJSErrorType.ConnectionError,
-        `Stream truncated: received ${received} of ${this.expectedFrames} frames`
-      );
-    }
-  }
-
-  /** True once a Complete frame, sent or synthesized, was emitted. */
+  /** True once the Complete frame was emitted. */
   get completed(): boolean {
     return this.complete;
+  }
+
+  /** Throws a `ConnectionError` when `frame` shows that earlier frames are missing. */
+  requireInOrder(frame: unknown): void {
+    const type = frameTypeOf(frame);
+    if (type !== FrameType.Patch && type !== FrameType.Complete) return;
+    if (!this.skeleton) {
+      throw truncated(`${type} frame before the Skeleton frame`);
+    }
+    if (type === FrameType.Complete) {
+      this.requireCount(this.serverFrames + 1);
+    }
   }
 
   /** Emits one server frame; frames of an unknown shape pass through for the client to reject. */
@@ -71,47 +66,31 @@ export class FrameLedger {
     this.serverFrames++;
     if (type === FrameType.Skeleton) {
       this.skeleton = true;
-    } else {
-      this.emitSkeletonOnce();
     }
     if (type === FrameType.Complete) {
       this.complete = true;
-      this.emitCounted({ ...(frame as CompleteFrame), total_frames: this.emitted + 1 });
+      this.emit({ ...(frame as CompleteFrame), total_frames: this.serverFrames });
       return;
     }
-    this.emitCounted(frame as Frame); // a Skeleton or Patch frame; PJSClient validates the rest
+    this.emit(frame as Frame); // a Skeleton or Patch frame; PJSClient validates the rest
   }
 
-  /** Emits the Skeleton and Complete frames the server did not send; throws like {@link requireWhole}. */
+  /** Throws a `ConnectionError` unless the body that just ended held the whole stream. */
   finish(): void {
-    this.requireWhole();
-    this.emitSkeletonOnce();
     if (this.complete) return;
-    this.complete = true;
-    this.emitCounted({
-      frame_type: FrameType.Complete,
-      priority: Priority.Critical,
-      stream_id: this.streamId,
-      total_frames: this.emitted + 1
-    });
+    this.requireCount(this.serverFrames);
+    throw truncated('no Complete frame');
   }
 
-  private emitSkeletonOnce(): void {
-    if (this.skeleton) return;
-    this.skeleton = true;
-    this.emitCounted({
-      frame_type: FrameType.Skeleton,
-      priority: Priority.Critical,
-      payload: {},
-      complete: false,
-      stream_id: this.streamId
-    });
+  private requireCount(received: number): void {
+    if (this.expectedFrames !== undefined && received < this.expectedFrames) {
+      throw truncated(`received ${received} of ${this.expectedFrames} frames`);
+    }
   }
+}
 
-  private emitCounted(frame: Frame): void {
-    this.emitted++;
-    this.emit(frame);
-  }
+function truncated(reason: string): PJSError {
+  return new PJSError(PJSErrorType.ConnectionError, `Stream truncated: ${reason}`);
 }
 
 /** A stream that exists on the server and whose frames can be read. */
@@ -146,6 +125,7 @@ interface ActiveStream {
  */
 export class HttpTransport extends Transport {
   private active?: ActiveStream;
+  private sessionId?: string;
   /** `Accept` header of the frame read. */
   protected readonly accept: string = 'application/x-ndjson';
 
@@ -157,6 +137,7 @@ export class HttpTransport extends Transport {
         throw new PJSError(PJSErrorType.ProtocolError, 'Session response has no session_id');
       }
       this.isConnected = true;
+      this.sessionId = sessionId;
       return { sessionId };
     } catch (error) {
       if (error instanceof PJSError) {
@@ -172,9 +153,15 @@ export class HttpTransport extends Transport {
     }
   }
 
+  /** Drops the active stream and closes the server session (best effort). */
   async disconnect(): Promise<void> {
     this.endActive(new PJSError(PJSErrorType.ConnectionError, 'Client disconnected'));
     this.isConnected = false;
+    const sessionId = this.sessionId;
+    this.sessionId = undefined;
+    if (sessionId !== undefined) {
+      await this.release(`${this.sessionUrl(sessionId)}/close`, this.config.headers);
+    }
   }
 
   /**
@@ -251,11 +238,9 @@ export class HttpTransport extends Transport {
     }
   }
 
-  /** Hands a parsed frame to `ledger`; a Complete frame that arrives early fails the stream. */
+  /** Hands a parsed frame to `ledger`; a frame that shows a gap fails the stream. */
   protected acceptFrame(ledger: FrameLedger, frame: unknown): void {
-    if (frameTypeOf(frame) === FrameType.Complete) {
-      ledger.requireWhole(1);
-    }
+    ledger.requireInOrder(frame);
     try {
       ledger.push(frame);
     } catch (error) {
@@ -269,7 +254,7 @@ export class HttpTransport extends Transport {
 
   private async runStream(data: JsonValue, options: StreamOptions, signal: AbortSignal): Promise<void> {
     const target = await this.prepareStream(data, options, signal);
-    const ledger = new FrameLedger(target.streamId, target.expectedFrames, (frame) => this.emitFrame(frame));
+    const ledger = new FrameLedger(target.expectedFrames, (frame) => this.emitFrame(frame));
     await this.readFrames(target, ledger, options, signal);
   }
 
@@ -294,28 +279,54 @@ export class HttpTransport extends Transport {
   /** Creates and starts the stream, then asks the server to generate its frames. */
   private async prepareStream(data: JsonValue, options: StreamOptions, signal: AbortSignal): Promise<StreamTarget> {
     const headers = { ...this.config.headers, ...options.headers };
-    const streams = `${this.config.baseUrl}/pjs/sessions/${encodeURIComponent(options.sessionId)}/streams`;
+    const streams = `${this.sessionUrl(options.sessionId)}/streams`;
 
-    const created = await this.requestJson(streams, { data }, headers, signal);
+    // Not aborted with the stream: without the returned id the new server stream could not be cancelled.
+    const created = await this.requestJson(streams, { data }, headers);
     const streamId = field(created, 'stream_id');
     if (typeof streamId !== 'string') {
       throw new PJSError(PJSErrorType.ProtocolError, 'Stream response has no stream_id');
     }
 
     const stream = `${streams}/${encodeURIComponent(streamId)}`;
-    await this.requestJson(`${stream}/start`, undefined, headers, signal);
-    const generated = await this.requestJson(
-      `${stream}/generate-frames`,
-      { priority_threshold: this.config.priorityThreshold, max_frames: MAX_FRAMES },
-      headers,
-      signal
-    );
+    let generated: unknown;
+    try {
+      signal.throwIfAborted();
+      await this.requestJson(`${stream}/start`, undefined, headers, signal);
+      generated = await this.requestJson(
+        `${stream}/generate-frames`,
+        { priority_threshold: this.config.priorityThreshold, max_frames: MAX_FRAMES },
+        headers,
+        signal
+      );
+    } catch (error) {
+      // Generation completes the stream; until then it holds one of the session's stream slots.
+      void this.release(`${stream}/cancel`, headers); // never rejects
+      throw error;
+    }
 
     const url = new URL(`${stream}/frames/stream`);
     url.searchParams.set('priority', String(this.config.priorityThreshold));
     Object.entries(options.queryParams ?? {}).forEach(([key, value]) => url.searchParams.set(key, value));
     const frameCount = field(generated, 'frame_count');
     return { streamId, url, expectedFrames: typeof frameCount === 'number' ? frameCount : undefined };
+  }
+
+  private sessionUrl(sessionId: string): string {
+    return `${this.config.baseUrl}/pjs/sessions/${encodeURIComponent(sessionId)}`;
+  }
+
+  /** Best-effort `POST` that frees server state; a failure is only logged under `debug`. */
+  private async release(url: string, headers: Record<string, string>): Promise<void> {
+    try {
+      this.ensureOk(await this.makeRequest(url, {
+        method: 'POST',
+        headers,
+        signal: AbortSignal.timeout(this.config.timeout)
+      }));
+    } catch (error) {
+      if (this.config.debug) console.log('[PJS HTTP] Release failed:', { url, error });
+    }
   }
 
   /** Rejects the active stream with `error` and aborts its requests; no-op without one. */

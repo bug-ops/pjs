@@ -502,8 +502,8 @@ async fn test_create_session_priority_mapping_orders_frames_by_priority_descendi
         assert_eq!(priorities.first(), Some(&90), "{framing:?}");
         assert_eq!(priorities.last(), Some(&10), "{framing:?}");
         assert!(
-            priorities.contains(&80),
-            "{framing:?}: unmapped keys get HIGH"
+            priorities.contains(&70),
+            "{framing:?}: unmapped keys get the heuristic priority: {priorities:?}"
         );
         let applied = match framing {
             Framing::Merge => plan.apply_merge_frames(),

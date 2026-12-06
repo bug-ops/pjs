@@ -13,8 +13,9 @@
  *   transport: 'http'
  * });
  * 
- * // Stream JSON with progress callbacks
- * const data = await client.stream('/api/data', {
+ * // Stream a document with progress callbacks; the endpoint argument is ignored
+ * const data = await client.stream('/', {
+ *   data: { users: [{ id: 1, name: 'Ada' }] },
  *   onRender: (partialData, metadata) => {
  *     if (metadata.priority >= Priority.High) {
  *       updateUI(partialData);
@@ -81,8 +82,10 @@ export const DEFAULT_CONFIG = {
  * ```typescript
  * import { quickStart } from '@pjs/client';
  *
- * const client = quickStart('http://localhost:3000');
- * const data = await client.stream('/api/users');
+ * const client = await quickStart('http://localhost:3000');
+ * // `data` is the document to stream; the endpoint argument is ignored.
+ * const result = await client.stream('/', { data: { users: [{ id: 1 }] } });
+ * await client.disconnect();
  * ```
  */
 export async function quickStart(

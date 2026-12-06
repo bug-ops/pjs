@@ -3,7 +3,21 @@
 //! This module provides helper functions for working with WebAssembly,
 //! including panic hooks and browser console integration.
 
+use serde::Serialize;
 use wasm_bindgen::prelude::*;
+
+/// Converts `value` into the JavaScript value `JSON.parse` yields for its JSON text.
+///
+/// Objects become plain objects and integers beyond 2^53 the nearest double.
+///
+/// # Errors
+///
+/// Returns an error if `value` cannot be written as JSON.
+pub(crate) fn to_js<T: Serialize>(value: &T) -> Result<JsValue, JsValue> {
+    let text = serde_json::to_string(value)
+        .map_err(|e| JsValue::from_str(&format!("Serialization error: {e}")))?;
+    js_sys::JSON::parse(&text)
+}
 
 /// Set panic hook for better error messages in browser.
 ///

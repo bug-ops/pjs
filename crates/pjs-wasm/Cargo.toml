@@ -18,7 +18,6 @@ js-sys = { workspace = true }
 pjson-rs-domain = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
-serde-wasm-bindgen = { workspace = true }
 tsify = { workspace = true, features = ["js"] }
 wasm-bindgen = { workspace = true }
 

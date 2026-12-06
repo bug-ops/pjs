@@ -26,6 +26,7 @@ use crate::{
     domain::{JsonPath, PathSegment, Priority, SessionId},
     error::PlanError,
 };
+use pjson_rs_domain::services::{PriorityHeuristicConfig, ValueShape, compute_priority};
 use serde_json::{Map, Value};
 use std::{collections::HashMap, time::Duration};
 
@@ -76,12 +77,22 @@ impl From<&StreamOptions> for PlanOptions {
 }
 
 impl PlanOptions {
-    fn priority_of(&self, key: &str) -> Priority {
+    /// Priority of the top-level entry `key`: its mapping, else the heuristic
+    /// shared with the other transports.
+    fn priority_of(
+        &self,
+        heuristic: &PriorityHeuristicConfig,
+        key: &str,
+        value: &Value,
+    ) -> Priority {
         self.priority_mapping
             .as_ref()
             .and_then(|mapping| mapping.get(key))
             .copied()
-            .unwrap_or(Priority::HIGH)
+            .unwrap_or_else(|| {
+                let path = JsonPath::root().append_key(key);
+                compute_priority(heuristic, &path, ValueShape::from(value))
+            })
     }
 }
 
@@ -117,6 +128,7 @@ pub(super) fn plan_stream(
     let data_size = measure(&data, 1, &mut measured)?.size;
     let mut planner = Planner {
         options,
+        heuristic: PriorityHeuristicConfig::default(),
         measured: &measured,
         frames: Frames::new(
             session_id,
@@ -634,6 +646,7 @@ fn stream_frame(
 
 struct Planner<'a> {
     options: &'a PlanOptions,
+    heuristic: PriorityHeuristicConfig,
     measured: &'a [Measure],
     frames: Frames,
     path: Vec<PathSegment>,
@@ -740,7 +753,7 @@ impl Planner<'_> {
                 let here = cursor;
                 cursor = self.info(&value, here).1;
                 Entry {
-                    priority: self.options.priority_of(&key),
+                    priority: self.options.priority_of(&self.heuristic, &key, &value),
                     key,
                     value,
                     cursor: here,
@@ -1130,6 +1143,41 @@ mod tests {
                 merged.extend(entries);
             }
             assert_eq!(Value::Object(merged), data);
+        }
+    }
+
+    #[test]
+    fn test_unmapped_keys_use_the_shared_priority_heuristic() {
+        let data = json!({"id": 1, "name": "n", "analytics": {"logs": ["a"]}, "reviews": [1]});
+        let mut options = options(Framing::Patch, 4096);
+        options.priority_mapping = Some(HashMap::from([("reviews".into(), Priority::CRITICAL)]));
+        let plan = plan_stream(SessionId::new(), data.clone(), &options).unwrap();
+
+        let mut delivered = HashMap::new();
+        for message in decode(&plan) {
+            let WsMessage::StreamPatch {
+                priority, patches, ..
+            } = message
+            else {
+                panic!("expected StreamPatch");
+            };
+            for patch in patches {
+                let WirePatch::Merge { entries, .. } = patch else {
+                    panic!("expected Merge");
+                };
+                delivered.extend(entries.into_iter().map(|(key, _)| (key, priority)));
+            }
+        }
+
+        let heuristic = PriorityHeuristicConfig::default();
+        for (key, value) in data.as_object().unwrap() {
+            let expected = if key == "reviews" {
+                Priority::CRITICAL
+            } else {
+                let path = JsonPath::root().append_key(key);
+                compute_priority(&heuristic, &path, ValueShape::from(value))
+            };
+            assert_eq!(delivered[key], expected, "{key}");
         }
     }
 

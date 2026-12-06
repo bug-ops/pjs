@@ -30,6 +30,7 @@
 use crate::priority_assignment::PriorityAssigner;
 use crate::priority_config::PriorityConfigBuilder;
 use crate::security::{SecurityConfig, validate_input_size, validate_json_structure};
+use crate::utils::to_js;
 use pjson_rs_domain::entities::Frame;
 use pjson_rs_domain::entities::frame::FrameType;
 use pjson_rs_domain::value_objects::{JsonData, Priority, StreamId};
@@ -393,7 +394,7 @@ impl PriorityStream {
     /// Emit frame to JavaScript callback
     fn emit_frame(&self, frame: &Frame) {
         if let Some(ref callback) = self.on_frame
-            && let Ok(js_val) = serde_wasm_bindgen::to_value(&FrameData::from(frame))
+            && let Ok(js_val) = to_js(&FrameData::from(frame))
         {
             let _ = callback.call1(&JsValue::null(), &js_val);
         }
@@ -402,7 +403,7 @@ impl PriorityStream {
     /// Emit completion to JavaScript callback
     fn emit_complete(&self, stats: StreamStats) {
         if let Some(ref callback) = self.on_complete
-            && let Ok(js_val) = serde_wasm_bindgen::to_value(&stats)
+            && let Ok(js_val) = to_js(&stats)
         {
             let _ = callback.call1(&JsValue::null(), &js_val);
         }
