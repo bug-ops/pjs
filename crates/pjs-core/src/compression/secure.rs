@@ -157,26 +157,71 @@ impl CompressionQuality {
 
 /// Compressed bytes with security metadata and codec identification.
 ///
+/// Only [`SecureCompressor::compress`] constructs it, so the codec tag and the original
+/// size always describe the bytes they travel with.
+///
 /// # In-process only
 ///
 /// This struct is intended for in-process use only and is not a wire format.
-/// The `codec` field is carried alongside `data` so that [`SecureCompressor::decompress_protected`]
+/// The codec is carried alongside the bytes so that [`SecureCompressor::decompress_protected`]
 /// always uses the correct decoder. If this type must cross process boundaries in the future,
 /// design a versioned framing header as a separate concern.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs::compression::secure::{ByteCodec, SecureCompressor};
+///
+/// let compressed = SecureCompressor::with_default_security(ByteCodec::None)
+///     .compress(b"hello")
+///     .unwrap();
+/// assert_eq!(compressed.data(), b"hello");
+/// assert_eq!(compressed.original_size(), 5);
+/// assert_eq!(compressed.codec(), &ByteCodec::None);
+/// ```
+///
+/// A value whose fields disagree cannot be built:
+///
+/// ```compile_fail
+/// use pjson_rs::compression::secure::{ByteCodec, SecureCompressedData};
+///
+/// let forged = SecureCompressedData {
+///     data: vec![1, 2, 3],
+///     original_size: 999,
+///     codec: ByteCodec::Gzip,
+/// };
+/// ```
 #[derive(Debug, Clone)]
 pub struct SecureCompressedData {
+    data: Vec<u8>,
+    original_size: usize,
+    codec: ByteCodec,
+}
+
+impl SecureCompressedData {
     /// The compressed (or verbatim) payload.
-    pub data: Vec<u8>,
-    /// Original uncompressed size in bytes.
-    pub original_size: usize,
-    /// Compression ratio: `original_size / compressed_size`.
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
+    /// Uncompressed size in bytes.
+    pub fn original_size(&self) -> usize {
+        self.original_size
+    }
+
+    /// Codec that produced [`data`](Self::data).
+    pub fn codec(&self) -> &ByteCodec {
+        &self.codec
+    }
+
+    /// `original_size / compressed_size`.
     ///
-    /// A value of `2.0` means the compressed payload is half the original size (50% size reduction).
-    /// For `ByteCodec::None` this is always `1.0`; for incompressible data it can be `< 1.0`
-    /// because most codecs add a small framing header.
-    pub compression_ratio: f64,
-    /// Codec used to produce `data`. Must be passed back to [`SecureCompressor::decompress_protected`].
-    pub codec: ByteCodec,
+    /// `2.0` means the payload is half the original size. `ByteCodec::None` yields `1.0`
+    /// for non-empty input; incompressible data can yield less than `1.0` because most
+    /// codecs add a framing header.
+    pub fn compression_ratio(&self) -> f64 {
+        self.original_size as f64 / self.data.len().max(1) as f64
+    }
 }
 
 /// Secure byte-level compressor with integrated bomb protection.
@@ -234,24 +279,24 @@ impl SecureCompressor {
 
     /// Compress `data` using the configured codec.
     ///
-    /// Validates the input size against `max_compressed_size` before encoding.
+    /// Refuses input larger than `max_decompressed_size`, since its output could never be
+    /// decompressed under the same limits.
     pub fn compress(&self, data: &[u8]) -> Result<SecureCompressedData> {
-        self.detector.validate_pre_decompression(data.len())?;
+        self.detector.check_input_size(data.len())?;
 
-        let compressed_bytes = self.encode(data)?;
-
-        let compression_ratio = data.len() as f64 / compressed_bytes.len().max(1) as f64;
-        info!("Compression completed: {:.2}x ratio", compression_ratio);
-
-        Ok(SecureCompressedData {
+        let compressed = SecureCompressedData {
+            data: self.encode(data)?,
             original_size: data.len(),
-            compression_ratio,
             codec: self.codec.clone(),
-            data: compressed_bytes,
-        })
+        };
+        info!(
+            "Compression completed: {:.2}x ratio",
+            compressed.compression_ratio()
+        );
+        Ok(compressed)
     }
 
-    /// Decompress `compressed` using the codec recorded in `compressed.codec`.
+    /// Decompress `compressed` using the codec recorded in `compressed`.
     ///
     /// Decoder output is streamed through `CompressionBombProtector` — decompression aborts
     /// early if size or ratio limits are exceeded.
@@ -429,92 +474,6 @@ impl SecureCompressor {
     }
 }
 
-/// Secure decompression context for streaming operations.
-pub struct SecureDecompressionContext {
-    detector: CompressionBombDetector,
-    current_depth: usize,
-    max_concurrent_streams: usize,
-    active_streams: usize,
-}
-
-impl SecureDecompressionContext {
-    /// Create new secure decompression context.
-    pub fn new(detector: CompressionBombDetector, max_concurrent_streams: usize) -> Self {
-        Self {
-            detector,
-            current_depth: 0,
-            max_concurrent_streams,
-            active_streams: 0,
-        }
-    }
-
-    /// Start a new protected decompression stream.
-    ///
-    /// Returns an error if the concurrent stream limit would be exceeded.
-    ///
-    /// # Note
-    ///
-    /// The returned `CompressionBombProtector` wraps an empty in-memory cursor. Callers are
-    /// responsible for writing compressed bytes into the underlying buffer before reading. This API
-    /// is a concurrency-limit scaffold; true streaming wire integration is left for a future PR.
-    pub fn start_stream(
-        &mut self,
-        compressed_size: usize,
-    ) -> Result<crate::security::CompressionBombProtector<Cursor<Vec<u8>>>> {
-        if self.active_streams >= self.max_concurrent_streams {
-            return Err(CompressionBombError::TooManyStreams {
-                active: self.active_streams,
-                max: self.max_concurrent_streams,
-            }
-            .into());
-        }
-
-        let cursor = Cursor::new(Vec::new());
-        let protector =
-            self.detector
-                .protect_nested_reader(cursor, compressed_size, self.current_depth)?;
-
-        self.active_streams += 1;
-        info!(
-            "Started secure decompression stream (active: {})",
-            self.active_streams
-        );
-
-        Ok(protector)
-    }
-
-    /// Finish a decompression stream and decrement the active count.
-    pub fn finish_stream(&mut self) {
-        if self.active_streams > 0 {
-            self.active_streams -= 1;
-            info!(
-                "Finished secure decompression stream (active: {})",
-                self.active_streams
-            );
-        }
-    }
-
-    /// Get current context statistics.
-    pub fn stats(&self) -> DecompressionContextStats {
-        DecompressionContextStats {
-            current_depth: self.current_depth,
-            active_streams: self.active_streams,
-            max_concurrent_streams: self.max_concurrent_streams,
-        }
-    }
-}
-
-/// Statistics for a [`SecureDecompressionContext`].
-#[derive(Debug, Clone)]
-pub struct DecompressionContextStats {
-    /// Current nested decompression depth.
-    pub current_depth: usize,
-    /// Number of decompression streams currently in flight.
-    pub active_streams: usize,
-    /// Configured maximum number of concurrent streams.
-    pub max_concurrent_streams: usize,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,7 +514,7 @@ mod tests {
     #[test]
     fn test_compression_size_limit() {
         let config = CompressionBombConfig {
-            max_compressed_size: 100, // Very small limit
+            max_decompressed_size: 100,
             ..Default::default()
         };
         let detector = CompressionBombDetector::new(config);
@@ -564,8 +523,13 @@ mod tests {
         let large_data = vec![0u8; 1000]; // 1 KiB data
         let result = compressor.compress(&large_data);
 
-        // Should fail pre-compression validation (compressed_size > max_compressed_size).
-        assert!(result.is_err());
+        assert_matches!(
+            result,
+            Err(Error::CompressionBomb(CompressionBombError::SizeExceeded {
+                size: 1000,
+                max_size: 100
+            }))
+        );
     }
 
     #[test]
@@ -577,13 +541,46 @@ mod tests {
         assert!(result.is_ok());
 
         let compressed = result.unwrap();
-        assert_eq!(compressed.compression_ratio, 1.0);
+        assert_eq!(compressed.compression_ratio(), 1.0);
         assert_eq!(compressed.codec, ByteCodec::None);
     }
 
     #[cfg(feature = "compression")]
     mod compression_tests {
         use super::*;
+
+        #[test]
+        fn test_corrupt_gzip_is_codec_error_with_io_source() {
+            let compressor = SecureCompressor::with_default_security(ByteCodec::Gzip);
+            let corrupt = SecureCompressedData {
+                data: vec![
+                    0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad, 0xbe, 0xef, 0x00, 0x01, 0x02, 0x03,
+                ],
+                original_size: 64,
+                codec: ByteCodec::Gzip,
+            };
+
+            let error = compressor
+                .decompress_protected(&corrupt)
+                .expect_err("corrupt gzip must fail");
+
+            assert_matches!(
+                error,
+                Error::Codec {
+                    codec: CodecKind::Gzip,
+                    operation: CodecOperation::Decompress,
+                    ..
+                }
+            );
+            let source = std::error::Error::source(&error).expect("codec error has a source");
+            assert!(source.downcast_ref::<std::io::Error>().is_some());
+            assert!(!error.to_string().contains(&source.to_string()));
+            assert!(
+                !error.is_security_error(),
+                "corrupt input is not a security event"
+            );
+            assert_eq!(error.category(), "compression");
+        }
 
         // ~4 KiB of repetitive JSON-like payload — should compress well.
         fn repetitive_json() -> Vec<u8> {
@@ -599,7 +596,7 @@ mod tests {
             let compressed = compressor.compress(&data).unwrap();
             assert_eq!(compressed.codec, ByteCodec::Deflate);
             assert!(
-                compressed.data.len() < data.len(),
+                compressed.data().len() < data.len(),
                 "deflate must reduce size"
             );
 
@@ -614,7 +611,10 @@ mod tests {
 
             let compressed = compressor.compress(&data).unwrap();
             assert_eq!(compressed.codec, ByteCodec::Gzip);
-            assert!(compressed.data.len() < data.len(), "gzip must reduce size");
+            assert!(
+                compressed.data().len() < data.len(),
+                "gzip must reduce size"
+            );
 
             let decompressed = compressor.decompress_protected(&compressed).unwrap();
             assert_eq!(decompressed, data);
@@ -628,7 +628,7 @@ mod tests {
             let compressed = compressor.compress(&data).unwrap();
             assert_eq!(compressed.codec, ByteCodec::Brotli);
             assert!(
-                compressed.data.len() < data.len(),
+                compressed.data().len() < data.len(),
                 "brotli must reduce size"
             );
 
@@ -710,48 +710,6 @@ mod tests {
                 "bomb detector must stop oversized decompression"
             );
         }
-    }
-
-    #[test]
-    fn test_secure_decompression_context() {
-        let detector = CompressionBombDetector::default();
-        let mut context = SecureDecompressionContext::new(detector, 2);
-
-        assert!(context.start_stream(1024).is_ok());
-        assert!(context.start_stream(1024).is_ok());
-
-        // Third stream exceeds limit.
-        assert_matches!(
-            context.start_stream(1024),
-            Err(Error::CompressionBomb(
-                CompressionBombError::TooManyStreams { active: 2, max: 2 }
-            ))
-        );
-
-        context.finish_stream();
-        assert!(context.start_stream(1024).is_ok());
-    }
-
-    #[test]
-    fn test_context_stats() {
-        let detector = CompressionBombDetector::default();
-        let context = SecureDecompressionContext::new(detector, 5);
-
-        let stats = context.stats();
-        assert_eq!(stats.current_depth, 0);
-        assert_eq!(stats.active_streams, 0);
-        assert_eq!(stats.max_concurrent_streams, 5);
-    }
-
-    #[test]
-    fn test_context_finish_stream_underflow_safe() {
-        let detector = CompressionBombDetector::default();
-        let mut context = SecureDecompressionContext::new(detector, 5);
-
-        // finish_stream when active_streams == 0 must not underflow.
-        context.finish_stream();
-        let stats = context.stats();
-        assert_eq!(stats.active_streams, 0);
     }
 
     #[test]
@@ -839,7 +797,7 @@ mod tests {
             let compressed = compressor.compress(&data).unwrap();
             assert_matches!(compressed.codec, ByteCodec::ZstdDict(_));
             assert!(
-                compressed.data.len() < data.len(),
+                compressed.data().len() < data.len(),
                 "zstd dict must reduce size on repetitive data"
             );
 

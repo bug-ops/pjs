@@ -239,21 +239,13 @@ async fn test_concurrent_rate_limiting() {
 async fn test_security_config_integration() {
     let security_config = SecurityConfig::high_throughput();
 
-    // Rate limiting should use values from security config
+    // The frame limit comes from the security config
     let rate_config = RateLimitConfig {
-        max_requests_per_window: security_config
-            .network
-            .rate_limiting
-            .max_requests_per_window,
-        window_duration: Duration::from_secs(
-            security_config.network.rate_limiting.window_duration_secs,
-        ),
-        max_connections_per_ip: security_config.network.rate_limiting.max_connections_per_ip,
-        max_messages_per_second: security_config
-            .network
-            .rate_limiting
-            .max_messages_per_second,
-        burst_allowance: security_config.network.rate_limiting.burst_allowance,
+        max_requests_per_window: 1000,
+        window_duration: Duration::from_mins(1),
+        max_connections_per_ip: 50,
+        max_messages_per_second: 100,
+        burst_allowance: 20,
         max_frame_size: security_config.network.max_websocket_frame_size,
         ..Default::default()
     };

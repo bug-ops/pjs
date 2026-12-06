@@ -6,6 +6,7 @@ use crate::{
         aggregates::StreamSession,
         config::limits::MAX_FRAMES_PER_REQUEST,
         entities::Frame,
+        events::DomainEvent,
         ports::{DictionaryStore, EventPublisherGat, FrameStoreGat, StreamRepositoryGat},
         value_objects::{SessionId, StreamId},
     },
@@ -26,13 +27,6 @@ where
 {
     repository: Arc<R>,
     event_publisher: Arc<P>,
-    #[cfg_attr(
-        not(all(feature = "compression", not(target_arch = "wasm32"))),
-        expect(
-            dead_code,
-            reason = "read only by the compression-gated dictionary path"
-        )
-    )]
     dictionary_store: Arc<dyn DictionaryStore>,
     frame_store: Arc<F>,
 }
@@ -73,23 +67,75 @@ where
         }
     }
 
-    /// Feed each accepted frame's serialized payload into the per-session
-    /// training corpus.
+    /// Feed accepted frame payloads into the per-session training corpus for
+    /// as long as the store wants samples.
     ///
-    /// Errors are intentionally swallowed: training is best-effort and a
-    /// transient failure must not poison the frame-generation response. The
-    /// `OnceCell` inside `InMemoryDictionaryStore` is not poisoned on error
-    /// either, so the next sample will retry.
+    /// Training is best-effort: the first failure is logged and ends the
+    /// batch without failing the command.
     #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
     async fn train_from_frames(&self, session_id: SessionId, frames: &[Frame]) {
         for frame in frames {
-            if let Ok(bytes) = serde_json::to_vec(frame.body()) {
-                let _ = self
-                    .dictionary_store
-                    .train_if_ready(session_id, bytes)
-                    .await;
+            if !self.dictionary_store.wants_samples(session_id) {
+                return;
+            }
+            let Ok(bytes) = serde_json::to_vec(frame.body()) else {
+                continue;
+            };
+            if let Err(error) = self
+                .dictionary_store
+                .train_if_ready(session_id, bytes)
+                .await
+            {
+                tracing::warn!(%session_id, %error, "dictionary training failed");
+                return;
             }
         }
+    }
+
+    /// Publish the events of a mutation, first dropping the stored frames of
+    /// every stream the session evicted.
+    async fn dispatch_events(&self, events: Vec<DomainEvent>) -> ApplicationResult<()> {
+        for event in &events {
+            if let DomainEvent::StreamEvicted { stream_id, .. } = event {
+                self.delete_frames(*stream_id).await;
+            }
+        }
+        self.event_publisher
+            .publish_batch(events)
+            .await
+            .map_err(ApplicationError::Domain)
+    }
+
+    /// Best-effort removal: the mutation that orphaned the frames is already
+    /// committed.
+    async fn delete_frames(&self, stream_id: StreamId) {
+        if let Err(error) = self.frame_store.delete_frames_for_stream(stream_id).await {
+            tracing::warn!(%stream_id, %error, "failed to delete frames of an evicted stream");
+        }
+    }
+
+    /// Store the frames of one stream. A concurrent command may evict the
+    /// stream between its commit and this append, after its cleanup already
+    /// ran, so a stream that is gone has its frames deleted again.
+    async fn persist_frames(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+        frames: Vec<Frame>,
+    ) -> ApplicationResult<()> {
+        self.frame_store
+            .append_frames(stream_id, frames)
+            .await
+            .map_err(ApplicationError::Domain)?;
+        if !self
+            .repository
+            .stream_exists(session_id, stream_id)
+            .await
+            .map_err(ApplicationError::Domain)?
+        {
+            self.delete_frames(stream_id).await;
+        }
+        Ok(())
     }
 
     /// Persist a mutated session and publish its accumulated domain events.
@@ -109,19 +155,16 @@ where
             .save_session(session.clone())
             .await
             .map_err(ApplicationError::Domain)?;
-        self.event_publisher
-            .publish_batch(events)
-            .await
-            .map_err(ApplicationError::Domain)?;
-        Ok(())
+        self.dispatch_events(events).await
     }
 
     /// Persist generated frames into the [`FrameStoreGat`], grouping by
     /// `stream_id` so a single batch may span multiple streams.
-    async fn persist_frames_grouped_by_stream(&self, frames: &[Frame]) -> ApplicationResult<()>
-    where
-        F: FrameStoreGat + Send + Sync,
-    {
+    async fn persist_frames_grouped_by_stream(
+        &self,
+        session_id: SessionId,
+        frames: &[Frame],
+    ) -> ApplicationResult<()> {
         if frames.is_empty() {
             return Ok(());
         }
@@ -134,10 +177,7 @@ where
                 .push(frame.clone());
         }
         for (stream_id, group) in buckets {
-            self.frame_store
-                .append_frames(stream_id, group)
-                .await
-                .map_err(ApplicationError::Domain)?;
+            self.persist_frames(session_id, stream_id, group).await?;
         }
         Ok(())
     }
@@ -199,10 +239,7 @@ where
                 other => ApplicationError::Domain(other),
             })?;
 
-        self.event_publisher
-            .publish_batch(events)
-            .await
-            .map_err(ApplicationError::Domain)?;
+        self.dispatch_events(events).await?;
 
         Ok(stream_id)
     }
@@ -229,10 +266,7 @@ where
                 other => ApplicationError::Domain(other),
             })?;
 
-        self.event_publisher
-            .publish_batch(events)
-            .await
-            .map_err(ApplicationError::Domain)?;
+        self.dispatch_events(events).await?;
 
         Ok(())
     }
@@ -261,10 +295,7 @@ where
                 other => ApplicationError::Domain(other),
             })?;
 
-        self.event_publisher
-            .publish_batch(events)
-            .await
-            .map_err(ApplicationError::Domain)?;
+        self.dispatch_events(events).await?;
 
         Ok(())
     }
@@ -294,10 +325,7 @@ where
                 other => ApplicationError::Domain(other),
             })?;
 
-        self.event_publisher
-            .publish_batch(events)
-            .await
-            .map_err(ApplicationError::Domain)?;
+        self.dispatch_events(events).await?;
 
         Ok(())
     }
@@ -348,10 +376,7 @@ where
         // its lock, so if a later step (e.g. `append_frames`) fails and
         // returns early, there is no buffer left to recover them from —
         // publishing first ensures they are never silently lost.
-        self.event_publisher
-            .publish_batch(events)
-            .await
-            .map_err(ApplicationError::Domain)?;
+        self.dispatch_events(events).await?;
 
         // WebSocket frame production runs through a disjoint session model
         // (`infrastructure/websocket`) and does not increment this counter, so
@@ -366,10 +391,12 @@ where
             .await;
 
         // Persist generated frames so GET /streams/{id}/frames can return them.
-        self.frame_store
-            .append_frames(command.stream_id.into(), frames.clone())
-            .await
-            .map_err(ApplicationError::Domain)?;
+        self.persist_frames(
+            command.session_id.into(),
+            command.stream_id.into(),
+            frames.clone(),
+        )
+        .await?;
 
         Ok(frames)
     }
@@ -411,10 +438,7 @@ where
                 other => ApplicationError::Domain(other),
             })?;
 
-        self.event_publisher
-            .publish_batch(events)
-            .await
-            .map_err(ApplicationError::Domain)?;
+        self.dispatch_events(events).await?;
 
         // WebSocket frame production runs through a disjoint session model
         // (`infrastructure/websocket`) and does not increment this counter, so
@@ -430,7 +454,8 @@ where
 
         // Persist generated frames so GET /streams/{id}/frames can return them.
         // Frames may span multiple streams in a batch; group by stream_id.
-        self.persist_frames_grouped_by_stream(&frames).await?;
+        self.persist_frames_grouped_by_stream(command.session_id.into(), &frames)
+            .await?;
 
         Ok(frames)
     }
@@ -457,10 +482,12 @@ where
                 other => ApplicationError::Domain(other),
             })?;
 
-        self.event_publisher
-            .publish_batch(events)
-            .await
-            .map_err(ApplicationError::Domain)?;
+        self.dispatch_events(events).await?;
+
+        let session_id = command.session_id.into();
+        if let Err(error) = self.dictionary_store.evict_session(session_id).await {
+            tracing::warn!(%session_id, %error, "failed to evict the session dictionary");
+        }
 
         Ok(())
     }
@@ -515,6 +542,7 @@ impl CommandValidator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::ports::FrameStoreGat;
     use crate::domain::value_objects::JsonData;
     use crate::domain::{aggregates::ClientInfo, ports::NoopDictionaryStore};
     use crate::domain::{
@@ -622,6 +650,106 @@ mod tests {
             Ok(())
         }
     }
+    /// Frame store that records deletions and refuses them.
+    #[derive(Default)]
+    struct UndeletableFrameStore(parking_lot::Mutex<Vec<StreamId>>);
+
+    impl FrameStoreGat for UndeletableFrameStore {
+        async fn append_frames(
+            &self,
+            _: StreamId,
+            _: Vec<Frame>,
+        ) -> crate::domain::DomainResult<()> {
+            Ok(())
+        }
+
+        async fn get_frames(
+            &self,
+            _: StreamId,
+            _: Option<u64>,
+            _: Option<crate::domain::value_objects::Priority>,
+            _: Option<usize>,
+        ) -> crate::domain::DomainResult<crate::domain::ports::FrameStorePage> {
+            Ok(crate::domain::ports::FrameStorePage {
+                frames: Vec::new(),
+                total_matching: 0,
+            })
+        }
+
+        async fn delete_frames_for_stream(
+            &self,
+            stream_id: StreamId,
+        ) -> crate::domain::DomainResult<()> {
+            self.0.lock().push(stream_id);
+            Err(crate::domain::DomainError::Logic("undeletable".to_string()))
+        }
+    }
+
+    fn handler_over<F: FrameStoreGat + Send + Sync>(
+        repository: Arc<MockRepository>,
+        frame_store: Arc<F>,
+    ) -> SessionCommandHandler<MockRepository, NoopEventPublisher, F> {
+        SessionCommandHandler::new(
+            repository,
+            Arc::new(NoopEventPublisher),
+            Arc::new(NoopDictionaryStore),
+            frame_store,
+        )
+    }
+
+    #[tokio::test]
+    async fn test_eviction_deletes_frames_and_a_deletion_failure_is_not_propagated() {
+        let repository = Arc::new(MockRepository::new());
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        let session_id = session.id();
+        let mut ids = Vec::new();
+        for _ in 0..crate::domain::config::MAX_FINISHED_STREAMS_PER_SESSION {
+            let id = session.create_stream(JsonData::Null).unwrap();
+            session.cancel_stream(id).unwrap();
+            ids.push(id);
+        }
+        let last = session.create_stream(JsonData::Null).unwrap();
+        session.take_events();
+        repository.add_session(session);
+        let frame_store = Arc::new(UndeletableFrameStore::default());
+        let handler = handler_over(repository, frame_store.clone());
+
+        handler
+            .handle(CancelStreamCommand {
+                session_id: session_id.into(),
+                stream_id: last.into(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(*frame_store.0.lock(), [ids[0]]);
+    }
+
+    #[tokio::test]
+    async fn test_frames_appended_for_an_evicted_stream_are_deleted_again() {
+        use crate::infrastructure::adapters::InMemoryFrameStore;
+
+        let repository = Arc::new(MockRepository::new());
+        let session = StreamSession::new(SessionConfig::default());
+        let session_id = session.id();
+        repository.add_session(session);
+        let frame_store = Arc::new(InMemoryFrameStore::new());
+        let handler = handler_over(repository, frame_store.clone());
+        let evicted = StreamId::new();
+
+        handler
+            .persist_frames(session_id, evicted, vec![Frame::complete(evicted, 1, None)])
+            .await
+            .unwrap();
+
+        let page = frame_store
+            .get_frames(evicted, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(page.total_matching, 0);
+    }
+
     #[tokio::test]
     async fn test_cancel_stream_releases_slot_and_rejects_repeat() {
         let repository = Arc::new(MockRepository::new());
@@ -1164,6 +1292,54 @@ mod tests {
                 5,
                 "every accepted frame must feed train_if_ready"
             );
+        }
+
+        #[tokio::test]
+        async fn test_train_from_frames_stops_at_the_first_failure() {
+            let store = Arc::new(FailingTrainingStore::default());
+            let handler = SessionCommandHandler::new(
+                Arc::new(MockRepository::new()),
+                Arc::new(NoopEventPublisher),
+                store.clone(),
+                Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new()),
+            );
+            let stream_id = StreamId::new();
+            let frames: Vec<Frame> = (0..3)
+                .map(|i| make_patch_frame(stream_id, i as u64, i))
+                .collect();
+
+            handler.train_from_frames(SessionId::new(), &frames).await;
+
+            assert_eq!(store.0.load(Ordering::SeqCst), 1);
+        }
+
+        #[derive(Default)]
+        struct FailingTrainingStore(AtomicUsize);
+
+        impl DictionaryStore for FailingTrainingStore {
+            fn get_dictionary<'a>(
+                &'a self,
+                _: SessionId,
+            ) -> DictionaryFuture<'a, Option<Arc<TrainedDictionary>>> {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn train_if_ready<'a>(&'a self, _: SessionId, _: Vec<u8>) -> DictionaryFuture<'a, ()> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async {
+                    Err(crate::domain::DomainError::Logic(
+                        "broken store".to_string(),
+                    ))
+                })
+            }
+
+            fn wants_samples(&self, _: SessionId) -> bool {
+                true
+            }
+
+            fn evict_session<'a>(&'a self, _: SessionId) -> DictionaryFuture<'a, ()> {
+                Box::pin(async { Ok(()) })
+            }
         }
 
         #[tokio::test]

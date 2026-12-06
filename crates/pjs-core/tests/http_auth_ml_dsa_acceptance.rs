@@ -280,18 +280,6 @@ fn test_from_seed_is_deterministic_and_matches_the_fips_204_key() {
 }
 
 #[test]
-fn test_from_seed_rejects_a_seed_that_is_not_32_bytes() {
-    for length in [0, 31, 33, 64] {
-        let result = MlDsaSigningKey::from_seed(MlDsaAlgorithm::MlDsa65, &vec![1; length]);
-
-        assert!(
-            matches!(result.err(), Some(MlDsaKeyError::InvalidSeed { .. })),
-            "length {length}"
-        );
-    }
-}
-
-#[test]
 fn test_generate_makes_independent_keys() {
     let first = MlDsaSigningKey::generate(MlDsaAlgorithm::MlDsa44).expect("generates");
     let second = MlDsaSigningKey::generate(MlDsaAlgorithm::MlDsa44).expect("generates");
@@ -836,4 +824,25 @@ proptest! {
 
         prop_assert_eq!(verifier.verify(&format!("{first}.{second}.{third}")), Err(TokenRejected));
     }
+}
+
+#[test]
+fn test_verifier_checks_exp_against_the_injected_clock() {
+    struct Fixed(i64);
+    impl pjson_rs::domain::ports::TimeProvider for Fixed {
+        fn now(&self) -> jiff::Timestamp {
+            jiff::Timestamp::from_second(self.0).expect("in range")
+        }
+    }
+    let key = MlDsaSigningKey::from_seed(MlDsaAlgorithm::MlDsa44, &seed(8)).expect("seed");
+    let token = key.sign(&json!({ "exp": 1_000 })).expect("signs");
+    let verify_at = |now| {
+        MlDsaVerifier::new(key.public_key())
+            .with_leeway(Duration::from_secs(10))
+            .with_time_provider(std::sync::Arc::new(Fixed(now)))
+            .verify(&token)
+    };
+
+    assert_eq!(verify_at(1_009), Ok(()));
+    assert_eq!(verify_at(1_010), Err(TokenRejected));
 }

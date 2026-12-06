@@ -16,7 +16,7 @@ use std::{marker::PhantomData, sync::Arc, time::Instant};
 /// Hard cap on frames returned by `GET /streams/{id}/frames`, matching the
 /// shared pagination ceiling. Defends the HTTP layer against a client that
 /// passes an oversized `limit`.
-const MAX_FRAMES_PAGE_SIZE: usize = crate::domain::config::MAX_PAGINATION_LIMIT;
+use crate::domain::config::MAX_FRAMES_PAGE_SIZE;
 
 /// Handler for session-related queries
 #[derive(Debug)]
@@ -1353,9 +1353,10 @@ mod tests {
             ))
             .unwrap();
         heavy.start_stream(heavy_stream).unwrap();
-        heavy
-            .create_stream_patch_frames(heavy_stream, Priority::LOW, 100)
+        let plan = heavy
+            .plan_stream_frames(heavy_stream, Priority::LOW)
             .unwrap();
+        heavy.commit_stream_frames(heavy_stream, plan, 100).unwrap();
         let heavy_id = heavy.id();
 
         // Session with no streams, so total_bytes stays zero.

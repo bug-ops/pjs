@@ -19,7 +19,7 @@ pub mod simd;
 pub mod zero_copy;
 
 pub use buffer_pool::{
-    BufferPool, BufferSize, PoolConfig, PooledBuffer, SimdType, global_buffer_pool,
+    BufferPool, BufferSize, PoolConfig, PooledBuffer, SimdAlignment, SimdType, global_buffer_pool,
 };
 pub use zero_copy::{IncrementalParser, LazyJsonValue, LazyParser, MemoryUsage, ZeroCopyParser};
 

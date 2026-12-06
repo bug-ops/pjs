@@ -47,6 +47,14 @@ pub const DEFAULT_FRAME_HISTORY_PER_STREAM: usize = 10_000;
 /// a single request can never itself evict a stream's frame history.
 pub const MAX_FRAMES_PER_REQUEST: usize = 1_000;
 
+/// Largest page of stored frames: a full request of patch frames plus the
+/// skeleton and completion frames around them.
+pub const MAX_FRAMES_PAGE_SIZE: usize = MAX_FRAMES_PER_REQUEST + 2;
+
+/// Finished streams a session retains; beyond it the longest-finished one is
+/// evicted, which bounds the memory of a long-lived session.
+pub const MAX_FINISHED_STREAMS_PER_SESSION: usize = 100;
+
 /// Maximum allowed session timeout (7 days).
 ///
 /// Enforced by `SessionTimeout`'s validating constructor, so every

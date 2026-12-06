@@ -57,6 +57,58 @@ pub struct SessionQueryCriteria {
 }
 
 impl SessionQueryCriteria {
+    /// Whether `session` satisfies every configured filter.
+    ///
+    /// The one definition of the filter rules, so that all repository
+    /// implementations agree. State filtering uses the effective state, so an
+    /// expired session matches `Expired`, not `Active`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs::domain::aggregates::StreamSession;
+    /// use pjson_rs::domain::aggregates::stream_session::SessionConfig;
+    /// use pjson_rs::domain::events::SessionState;
+    /// use pjson_rs::domain::ports::SessionQueryCriteria;
+    ///
+    /// let session = StreamSession::new(SessionConfig::default());
+    /// let criteria = SessionQueryCriteria::builder()
+    ///     .states(vec![SessionState::Initializing])
+    ///     .build()
+    ///     .unwrap();
+    /// assert!(criteria.matches(&session));
+    /// ```
+    #[must_use]
+    pub fn matches(&self, session: &StreamSession) -> bool {
+        let stream_count = session.streams().len();
+        self.states()
+            .is_none_or(|states| states.contains(session.state()))
+            && !(self.exclude_expired() && session.is_expired())
+            && self
+                .created_after()
+                .is_none_or(|after| session.created_at() >= after)
+            && self
+                .created_before()
+                .is_none_or(|before| session.created_at() <= before)
+            && self.has_active_streams().is_none_or(|wanted| {
+                wanted == session.streams().values().any(|stream| stream.is_active())
+            })
+            && self
+                .min_stream_count()
+                .is_none_or(|min| stream_count >= min)
+            && self
+                .max_stream_count()
+                .is_none_or(|max| stream_count <= max)
+            && self.client_info_pattern().is_none_or(|pattern| {
+                session.client().label.as_ref().is_some_and(|label| {
+                    label
+                        .as_str()
+                        .to_lowercase()
+                        .contains(&pattern.to_lowercase())
+                })
+            })
+    }
+
     /// Starts a builder with no filters set.
     #[must_use]
     pub fn builder() -> SessionQueryCriteriaBuilder {
@@ -1077,5 +1129,53 @@ mod tests {
         assert_eq!(cloned.total_frames, stats.total_frames);
         assert_eq!(cloned.total_bytes, stats.total_bytes);
         assert_eq!(cloned.avg_frame_size, stats.avg_frame_size);
+    }
+
+    #[test]
+    fn matches_applies_every_rule() {
+        use crate::domain::aggregates::{ClientInfo, stream_session::SessionConfig};
+        use crate::domain::value_objects::JsonData;
+
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        session.create_stream(JsonData::Null).unwrap();
+        session.set_client(ClientInfo {
+            label: Some("Test Client".into()),
+            ..ClientInfo::default()
+        });
+        let created = session.created_at();
+        let second = jiff::SignedDuration::from_secs(1);
+        let matches = |build: fn(SessionQueryCriteriaBuilder) -> SessionQueryCriteriaBuilder| {
+            build(SessionQueryCriteria::builder())
+                .build()
+                .unwrap()
+                .matches(&session)
+        };
+        let at =
+            |criteria: SessionQueryCriteriaBuilder| criteria.build().unwrap().matches(&session);
+
+        assert!(matches(|c| c));
+        assert!(matches(|c| c.states(vec![SessionState::Active])));
+        assert!(!matches(|c| c.states(vec![SessionState::Expired])));
+        assert!(matches(|c| c.exclude_expired(true)));
+        assert!(at(
+            SessionQueryCriteria::builder().created_after(created - second)
+        ));
+        assert!(!at(
+            SessionQueryCriteria::builder().created_after(created + second)
+        ));
+        assert!(at(
+            SessionQueryCriteria::builder().created_before(created + second)
+        ));
+        assert!(!at(
+            SessionQueryCriteria::builder().created_before(created - second)
+        ));
+        assert!(matches(|c| c.has_active_streams(true)));
+        assert!(!matches(|c| c.has_active_streams(false)));
+        assert!(matches(|c| c.min_stream_count(1).max_stream_count(1)));
+        assert!(!matches(|c| c.min_stream_count(2)));
+        assert!(!matches(|c| c.max_stream_count(0)));
+        assert!(matches(|c| c.client_info_pattern("test".to_string())));
+        assert!(!matches(|c| c.client_info_pattern("other".to_string())));
     }
 }

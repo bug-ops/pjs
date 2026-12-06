@@ -8,11 +8,14 @@
 #![expect(clippy::expect_used, reason = "benchmark harness")]
 
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
-use pjson_rs::parser::{BufferPool, BufferSize, buffer_pool::AlignedBuffer};
+use pjson_rs::parser::{
+    BufferPool, BufferSize,
+    buffer_pool::{AlignedBuffer, SimdType},
+};
 use std::hint::black_box;
 
 const CLASSES: [BufferSize; 3] = [BufferSize::Small, BufferSize::Medium, BufferSize::Large];
-const ALIGNMENT: usize = 32;
+const ALIGNMENT: SimdType = SimdType::Avx2;
 const CHUNK: [u8; 64] = [0xA5; 64];
 const SIZES: [usize; 4] = [1 << 10, 16 << 10, 256 << 10, 1 << 20];
 
@@ -47,13 +50,13 @@ fn bench_aligned_buffer(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::new("alloc_free", size), &size, |b, &size| {
             b.iter(|| {
                 drop(black_box(
-                    AlignedBuffer::new(size, ALIGNMENT).expect("alloc"),
+                    AlignedBuffer::new(size, ALIGNMENT.into()).expect("alloc"),
                 ))
             });
         });
 
         group.bench_with_input(BenchmarkId::new("extend_fill", size), &size, |b, &size| {
-            let mut buffer = AlignedBuffer::new(size, ALIGNMENT).expect("alloc");
+            let mut buffer = AlignedBuffer::new(size, ALIGNMENT.into()).expect("alloc");
             b.iter(|| {
                 buffer.clear();
                 for _ in 0..size / CHUNK.len() {
@@ -65,7 +68,7 @@ fn bench_aligned_buffer(c: &mut Criterion) {
 
         group.bench_with_input(BenchmarkId::new("reserve_grow", size), &size, |b, &size| {
             b.iter_batched(
-                || AlignedBuffer::new(CHUNK.len(), ALIGNMENT).expect("alloc"),
+                || AlignedBuffer::new(CHUNK.len(), ALIGNMENT.into()).expect("alloc"),
                 |mut buffer| {
                     let mut target = CHUNK.len();
                     while target < size {

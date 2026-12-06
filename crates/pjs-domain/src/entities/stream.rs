@@ -98,6 +98,18 @@ impl fmt::Debug for Clock {
     }
 }
 
+/// Everything a stream will send, computed without mutating it.
+///
+/// Produced by [`Stream::plan_frames`] and consumed by
+/// [`Stream::commit_frame_plan`], so that the traversal of the source data can
+/// run outside a lock that only the commit needs.
+#[derive(Debug)]
+pub struct FramePlan {
+    stream_id: StreamId,
+    skeleton: JsonData,
+    patches: Vec<(FramePatch, Priority)>,
+}
+
 /// Priority data stream entity
 ///
 /// # Wire format
@@ -450,6 +462,78 @@ impl Stream {
         Ok(frame)
     }
 
+    /// Plan the complete delivery of this stream: its skeleton and every
+    /// patch at or above `priority_threshold`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidStreamState`] unless the stream is
+    /// `Streaming` and has source data.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs_domain::entities::Stream;
+    /// use pjson_rs_domain::value_objects::{JsonData, Priority, SessionId};
+    ///
+    /// let mut stream = Stream::new(SessionId::new(), JsonData::Bool(true), Default::default());
+    /// stream.start_streaming().unwrap();
+    ///
+    /// let plan = stream.plan_frames(Priority::BACKGROUND).unwrap();
+    /// let frames = stream.commit_frame_plan(plan, 10).unwrap();
+    ///
+    /// assert_eq!(frames.len(), 3); // skeleton, one patch, completion
+    /// assert!(stream.is_finished());
+    /// ```
+    pub fn plan_frames(&self, priority_threshold: Priority) -> DomainResult<FramePlan> {
+        let patches = self.extract_prioritized_patches(priority_threshold)?;
+        let source_data = self.source_data.as_ref().ok_or_else(|| {
+            DomainError::InvalidStreamState("No source data available for skeleton".to_string())
+        })?;
+
+        Ok(FramePlan {
+            stream_id: self.id,
+            skeleton: skeleton(source_data, MAX_DESERIALIZE_DEPTH),
+            patches,
+        })
+    }
+
+    /// Turn `plan` into a skeleton frame, at most `max_patch_frames` patch
+    /// frames and a completion frame, and complete the stream.
+    ///
+    /// Values below the planned threshold are not sent; their keys remain in
+    /// the skeleton as placeholders.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvariantViolation`] for a plan of another
+    /// stream and [`DomainError::InvalidStreamState`] unless the stream is
+    /// still `Streaming`.
+    pub fn commit_frame_plan(
+        &mut self,
+        plan: FramePlan,
+        max_patch_frames: usize,
+    ) -> DomainResult<Vec<Frame>> {
+        if plan.stream_id != self.id {
+            return Err(DomainError::InvariantViolation(format!(
+                "frame plan of stream {} applied to stream {}",
+                plan.stream_id, self.id
+            )));
+        }
+        self.ensure_streaming()?;
+
+        let skeleton = Frame::skeleton(self.id, self.next_sequence, plan.skeleton)
+            .with_timestamp(self.clock.now());
+        self.record_frame_created(&skeleton);
+
+        let mut frames = vec![skeleton];
+        frames.extend(self.commit_patch_frames(plan.patches, max_patch_frames)?);
+        frames.push(self.create_completion_frame(None)?);
+        self.complete()?;
+
+        Ok(frames)
+    }
+
     /// Create batch of patch frames based on priority
     pub fn create_patch_frames(
         &mut self,
@@ -674,9 +758,8 @@ impl Stream {
     /// Private helper: Extract patches with priority filtering.
     ///
     /// Walks `data` recursively, emitting one `Set` patch per leaf-level
-    /// value (primitives and arrays — objects are traversed without emitting
-    /// a patch, since their structure is already conveyed by the skeleton
-    /// frame). Each patch is paired with a computed priority so that
+    /// value (primitives, arrays and empty objects — other objects are
+    /// traversed without emitting a patch). Each patch is paired with a computed priority so that
     /// [`Self::chunk_patches_for_commit`] can group chunks by maximum
     /// priority. Patches whose priority falls below `threshold` are dropped.
     fn extract_patches(&self, data: &JsonData, threshold: Priority) -> Vec<(FramePatch, Priority)> {
@@ -711,6 +794,7 @@ impl Stream {
         // (see `services::skeleton`), so this keeps the stream lossless.
         if let JsonData::Object(map) = data
             && path.depth() < MAX_DESERIALIZE_DEPTH
+            && !map.is_empty()
         {
             for (key, value) in map.iter() {
                 path.push(PathSegment::Key(key.clone()));
@@ -1095,5 +1179,22 @@ mod tests {
         let chunks = Stream::chunk_patches_for_commit(patches, usize::MAX);
 
         assert_eq!(chunks.len(), 1);
+    }
+
+    #[test]
+    fn empty_objects_are_set_patches() {
+        let data: JsonData = serde_json::json!({"a": {}, "b": [], "c": {"d": {}}}).into();
+        let mut stream = Stream::new(SessionId::new(), data, StreamConfig::default());
+        stream.start_streaming().unwrap();
+
+        let mut paths: Vec<String> = stream
+            .extract_prioritized_patches(Priority::BACKGROUND)
+            .unwrap()
+            .iter()
+            .map(|(patch, _)| patch.path().to_string())
+            .collect();
+        paths.sort();
+
+        assert_eq!(paths, ["$.a", "$.b", "$.c.d"]);
     }
 }

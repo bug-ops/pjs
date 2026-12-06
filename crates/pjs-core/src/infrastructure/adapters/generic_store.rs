@@ -215,6 +215,14 @@ where
         self.data.is_empty()
     }
 
+    /// Read a value in place, without cloning it.
+    pub fn read_with<F, R>(&self, key: &K, f: F) -> Option<R>
+    where
+        F: FnOnce(&V) -> R,
+    {
+        self.data.get(key).map(|entry| f(entry.value()))
+    }
+
     /// Atomic read-modify-write operation
     ///
     /// Applies function to mutable value reference if key exists.

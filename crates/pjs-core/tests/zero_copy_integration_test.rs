@@ -65,7 +65,7 @@ async fn test_buffer_pool_integration() {
     assert!(buffer.capacity() >= BufferSize::Medium as usize);
 
     // Check pool statistics
-    let stats = pool.stats().unwrap();
+    let stats = pool.stats();
     assert!(stats.total_allocations > 0);
 }
 

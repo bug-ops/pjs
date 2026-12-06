@@ -23,7 +23,6 @@ fn pool() -> BufferPool {
     config.buffers.max_total_memory = BUDGET;
     config.buffers.max_buffer_size = BUDGET;
     config.buffers.buffer_ttl_secs = 300;
-    config.sessions.max_session_data_size = BUDGET;
     BufferPool::with_security_config(config.validated().expect("consistent config"))
 }
 
@@ -60,7 +59,7 @@ fn concurrent_acquires_that_evict_never_exceed_the_budget() {
         });
 
         let live = pool.current_memory_usage();
-        let stats = pool.stats().expect("stats readable");
+        let stats = pool.stats();
         assert!(live <= BUDGET, "round {round}: live {live} > {BUDGET}");
         assert_eq!(stats.current_memory_usage, live, "round {round}");
         assert!(stats.peak_memory_usage <= BUDGET, "round {round}");

@@ -19,7 +19,6 @@ fn pool(budget: usize) -> BufferPool {
     config.buffers.max_total_memory = budget;
     config.buffers.max_buffer_size = budget;
     config.buffers.buffer_ttl_secs = 300;
-    config.sessions.max_session_data_size = budget;
     BufferPool::with_security_config(config.validated().expect("consistent config"))
 }
 

@@ -130,7 +130,7 @@ fn demo_buffer_pool() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // Check pool statistics
-    let stats = pool.stats()?;
+    let stats = pool.stats();
     println!(
         "  Pool stats: {} allocations, {:.1}% hit rate",
         stats.total_allocations,

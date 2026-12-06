@@ -44,7 +44,7 @@ gat_port! {
         /// reference to `session_id` for the duration of its own
         /// find-mutate-save cycle. Do not call this concurrently with any of
         /// the `*_atomic` methods (`create_stream_atomic`,
-        /// `start_stream_atomic`, `complete_stream_atomic`,
+        /// `start_stream_atomic`, `complete_stream_atomic`, `cancel_stream_atomic`,
         /// `generate_stream_frames_atomic`, `batch_generate_frames_atomic`,
         /// `close_session_atomic`) for the same `session_id`: those methods
         /// hold a per-session lock for their own mutation, but `save_session`
@@ -124,14 +124,16 @@ gat_port! {
             stream_id: StreamId
         ) -> Vec<DomainEvent>;
 
-        /// Atomically generate patch frames for `stream_id` within
-        /// `session_id`, returning the frames and every event currently
-        /// pending on the session.
+        /// Atomically deliver `stream_id` within `session_id`: skeleton,
+        /// patch frames and completion frame, leaving the stream completed.
+        /// Returns the frames and every event currently pending on the
+        /// session.
         ///
         /// Same atomicity contract as [`Self::create_stream_atomic`], applying
-        /// `StreamSession::create_stream_patch_frames` instead. Returns
+        /// `StreamSession::plan_stream_frames` and
+        /// `StreamSession::commit_stream_frames`. Returns
         /// `DomainError::SessionNotFound` if `session_id` does not exist, or
-        /// whatever error `StreamSession::create_stream_patch_frames` returns.
+        /// whatever error those methods return.
         async fn generate_stream_frames_atomic(
             &self,
             session_id: SessionId,
@@ -139,6 +141,10 @@ gat_port! {
             priority_threshold: Priority,
             max_frames: usize
         ) -> (Vec<Frame>, Vec<DomainEvent>);
+
+        /// Whether `session_id` currently holds `stream_id`; `false` for an
+        /// unknown session. Must not copy the session.
+        async fn stream_exists(&self, session_id: SessionId, stream_id: StreamId) -> bool;
 
         /// Atomically generate priority frames across every `Streaming`
         /// stream in `session_id`, returning the frames and every event

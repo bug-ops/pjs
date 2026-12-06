@@ -657,7 +657,7 @@ fn build_auth_router(api_key: &str) -> Router {
     let auth_layer = ApiKeyAuthLayer::new(config);
     let server_config = HttpServerConfig::default();
 
-    create_pjs_router_with_auth::<MockRepository, MockEventPublisher, MockStreamStore>(
+    create_pjs_router_with_auth::<MockRepository, MockEventPublisher, MockStreamStore, _>(
         &server_config,
         auth_layer,
     )
@@ -674,11 +674,12 @@ fn build_rate_limit_and_auth_router(api_key: &str, rate_limit: RateLimitConfig) 
     let rate_limit_middleware = RateLimitMiddleware::new(rate_limit);
     let server_config = HttpServerConfig::default();
 
-    create_pjs_router_with_rate_limit_and_auth::<MockRepository, MockEventPublisher, MockStreamStore>(
-        &server_config,
-        rate_limit_middleware,
-        auth_layer,
-    )
+    create_pjs_router_with_rate_limit_and_auth::<
+        MockRepository,
+        MockEventPublisher,
+        MockStreamStore,
+        _,
+    >(&server_config, rate_limit_middleware, auth_layer)
     .expect("router with rate limit and auth must build with default config")
     .with_state(state)
 }
@@ -922,4 +923,51 @@ async fn test_router_rl_auth_sessions_rate_limit_before_auth() {
         StatusCode::TOO_MANY_REQUESTS,
         "second request must be rejected by rate limiter (outer layer) before auth"
     );
+}
+
+// ── #870: JwtAuthLayer protects only the API routes ───────────────────────────
+
+struct DenyAll;
+
+impl pjson_rs::infrastructure::http::auth::TokenVerifier for DenyAll {
+    fn verify(
+        &self,
+        _token: &str,
+    ) -> Result<(), pjson_rs::infrastructure::http::auth::TokenRejected> {
+        Err(pjson_rs::infrastructure::http::auth::TokenRejected)
+    }
+}
+
+#[tokio::test]
+async fn test_jwt_layer_keeps_health_public_and_stays_inside_cors_and_rate_limit() {
+    const ORIGIN: &str = "http://app.example";
+    let limiter = RateLimitMiddleware::new(RateLimitConfig {
+        max_requests_per_window: 2,
+        window_duration: std::time::Duration::from_secs(60),
+        ..RateLimitConfig::default()
+    });
+    let router: Router = create_pjs_router_with_rate_limit_and_auth(
+        &HttpServerConfig::new(vec![ORIGIN.to_owned()]),
+        limiter,
+        pjson_rs::infrastructure::http::auth::JwtAuthLayer::new(DenyAll),
+    )
+    .expect("router builds")
+    .with_state(common::create_test_app_state());
+    let get = |uri: &str| {
+        Request::builder()
+            .uri(uri)
+            .header("Origin", ORIGIN)
+            .body(Body::empty())
+            .expect("request")
+    };
+
+    let health = router.clone().oneshot(get("/pjs/health")).await.unwrap();
+    let rejected = router.clone().oneshot(get("/pjs/sessions")).await.unwrap();
+    let limited = router.oneshot(get("/pjs/sessions")).await.unwrap();
+
+    assert_eq!(health.status(), StatusCode::OK);
+    assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(rejected.headers()["access-control-allow-origin"], ORIGIN);
+    assert_eq!(rejected.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
 }

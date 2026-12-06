@@ -51,7 +51,7 @@ use dashmap::DashMap;
 
 use crate::domain::{
     DomainError, DomainResult,
-    aggregates::{ClientText, StreamSession},
+    aggregates::StreamSession,
     entities::{Frame, Stream, stream::StreamConfig},
     events::DomainEvent,
     ports::{
@@ -178,71 +178,6 @@ impl GatInMemoryStreamRepository {
     /// Get all session IDs (for testing)
     pub fn all_session_ids(&self) -> Vec<SessionId> {
         self.store.all_keys()
-    }
-
-    /// Helper: Check if session matches query criteria
-    fn matches_criteria(session: &StreamSession, criteria: &SessionQueryCriteria) -> bool {
-        // Check state filter
-        if let Some(states) = criteria.states()
-            && !states.contains(session.state())
-        {
-            return false;
-        }
-
-        // Check expiry filter
-        if criteria.exclude_expired() && session.is_expired() {
-            return false;
-        }
-
-        // Check time range
-        if let Some(after) = criteria.created_after()
-            && session.created_at() < after
-        {
-            return false;
-        }
-        if let Some(before) = criteria.created_before()
-            && session.created_at() > before
-        {
-            return false;
-        }
-
-        // Check active streams filter
-        if let Some(has_active) = criteria.has_active_streams() {
-            let active_count = session.streams().values().filter(|s| s.is_active()).count();
-            if has_active && active_count == 0 {
-                return false;
-            }
-            if !has_active && active_count > 0 {
-                return false;
-            }
-        }
-
-        // Check stream count bounds
-        let stream_count = session.streams().len();
-        if let Some(min) = criteria.min_stream_count()
-            && stream_count < min
-        {
-            return false;
-        }
-        if let Some(max) = criteria.max_stream_count()
-            && stream_count > max
-        {
-            return false;
-        }
-
-        // Check client_info pattern filter
-        if let Some(pattern) = criteria.client_info_pattern() {
-            match session.client().label.as_ref().map(ClientText::as_str) {
-                Some(client_info) => {
-                    if !client_info.to_lowercase().contains(&pattern.to_lowercase()) {
-                        return false;
-                    }
-                }
-                None => return false, // No client_info means no match
-            }
-        }
-
-        true
     }
 
     /// Helper: Compare sessions by field for sorting
@@ -395,24 +330,13 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         result
     }
 
-    /// Atomically generate patch frames for a stream, holding the `DashMap`
-    /// shard lock for `session_id` for the full read-modify-write so a
-    /// concurrent mutation of the same session cannot lose an update (#457).
-    /// Extracts prioritized patches outside any lock, then holds the
-    /// `DashMap` shard lock only for the commit step.
+    /// Plans the frames outside any lock, then holds the `DashMap` shard lock
+    /// only for the commit step (#457).
     ///
-    /// `extract_prioritized_patches_for_stream` traverses the stream's full
-    /// `source_data` — proportional to payload size, not to `max_frames` —
-    /// so running it inside `update_with`'s critical section would block
-    /// every other session hashing to the same `DashMap` shard for that
-    /// whole traversal. `source_data` never changes after stream creation,
-    /// so extracting from a snapshot taken here is safe; the commit step
-    /// re-checks the stream is still `Streaming` in case a concurrent call
-    /// completed or failed it in between (see `Stream::commit_patch_frames`).
-    /// That commit step is itself not `max_frames`-bounded either: it clones
-    /// every extracted patch while chunking it into frames, so the lock is
-    /// held proportional to the number of patches extracted, not to
-    /// `max_frames` — see `Stream::commit_patch_frames`'s docs.
+    /// Planning traverses the stream's full `source_data`, so doing it inside
+    /// the critical section would block every session on the same shard.
+    /// `source_data` never changes after stream creation, and the commit
+    /// re-checks the session and stream state.
     async fn generate_stream_frames_atomic(
         &self,
         session_id: SessionId,
@@ -423,17 +347,27 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         let session = self.store.get(&session_id).ok_or_else(|| {
             DomainError::SessionNotFound(format!("Session {session_id} not found"))
         })?;
-        let patches =
-            session.extract_prioritized_patches_for_stream(stream_id, priority_threshold)?;
+        let plan = session.plan_stream_frames(stream_id, priority_threshold)?;
 
         let result = self.atomic_session_update(session_id, |session| {
-            let frames = session.commit_patch_frames_for_stream(stream_id, patches, max_frames)?;
+            let frames = session.commit_stream_frames(stream_id, plan, max_frames)?;
             Ok((frames, session.take_events().into_iter().collect()))
         });
         if result.is_ok() {
             self.invalidate_stats_cache(&session_id);
         }
         result
+    }
+
+    async fn stream_exists(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+    ) -> DomainResult<bool> {
+        Ok(self
+            .store
+            .read_with(&session_id, |session| session.stream(stream_id).is_some())
+            .unwrap_or(false))
     }
 
     /// Atomically generate priority frames across every `Streaming` stream
@@ -523,7 +457,7 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
 
         // Use bounded iteration to prevent DOS
         let (mut filtered, scan_limit_reached) = self.store.filter_limited(
-            |session| Self::matches_criteria(session, &criteria),
+            |session| criteria.matches(session),
             MAX_RESULTS_LIMIT,
             MAX_SCAN_LIMIT,
         );
@@ -1231,9 +1165,10 @@ mod tests {
             ))
             .unwrap();
         heavy.start_stream(heavy_stream).unwrap();
-        heavy
-            .create_stream_patch_frames(heavy_stream, Priority::LOW, 100)
+        let plan = heavy
+            .plan_stream_frames(heavy_stream, Priority::LOW)
             .unwrap();
+        heavy.commit_stream_frames(heavy_stream, plan, 100).unwrap();
         let heavy_id = heavy.id();
 
         let mut empty = StreamSession::new(SessionConfig::default());
@@ -2025,7 +1960,7 @@ mod tests {
             .unwrap();
 
         assert!(!frames.is_empty());
-        assert_eq!(events.len(), 1); // FramesBatched
+        assert_eq!(events.len(), 2); // FramesBatched, StreamCompleted
 
         let session = repo.find_session(session_id).await.unwrap().unwrap();
         assert_eq!(session.stats().total_frames, frames.len() as u64);

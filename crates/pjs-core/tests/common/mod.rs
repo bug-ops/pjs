@@ -152,9 +152,21 @@ impl StreamRepositoryGat for MockRepository {
                 "Session {session_id} not found"
             ))
         })?;
-        let frames =
-            session.create_stream_patch_frames(stream_id, priority_threshold, max_frames)?;
+        let plan = session.plan_stream_frames(stream_id, priority_threshold)?;
+        let frames = session.commit_stream_frames(stream_id, plan, max_frames)?;
         Ok((frames, session.take_events().into_iter().collect()))
+    }
+
+    async fn stream_exists(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+    ) -> pjson_rs::domain::DomainResult<bool> {
+        Ok(self
+            .sessions
+            .lock()
+            .get(&session_id)
+            .is_some_and(|session| session.stream(stream_id).is_some()))
     }
 
     async fn batch_generate_frames_atomic(

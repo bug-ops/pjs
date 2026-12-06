@@ -54,7 +54,7 @@
 mod inner {
     use axum::{
         body::Body,
-        http::{Method, Request, Response, StatusCode, header},
+        http::{HeaderMap, HeaderValue, Method, Request, Response, StatusCode, header},
     };
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
@@ -67,6 +67,9 @@ mod inner {
     };
     use subtle::ConstantTimeEq;
     use tower::{Layer, Service};
+    use zeroize::Zeroizing;
+
+    use crate::infrastructure::http::headers;
 
     type HmacSha256 = Hmac<Sha256>;
 
@@ -93,9 +96,9 @@ mod inner {
     // ── Internal state ───────────────────────────────────────────────────────────
 
     /// Shared, reference-counted state stored inside each cloned layer/service.
-    struct ApiKeyState {
+    pub struct ApiKeyState {
         /// Per-process random seed. Used only for tag derivation — never exported or logged.
-        hmac_key: [u8; 32],
+        hmac_key: Zeroizing<[u8; 32]>,
         /// Pre-computed 32-byte HMAC-SHA256 tags of every configured API key.
         ///
         /// Fixed width regardless of original key length, so comparison cannot leak
@@ -122,7 +125,7 @@ mod inner {
         /// HMAC-SHA256 tags of all configured API keys.
         pub(crate) keys: Vec<[u8; 32]>,
         /// Per-process seed used to derive tags. Never exported.
-        pub(crate) hmac_key: [u8; 32],
+        pub(crate) hmac_key: Zeroizing<[u8; 32]>,
     }
 
     impl ApiKeyConfig {
@@ -144,8 +147,8 @@ mod inner {
                 return Err(AuthConfigError::WhitespaceInKey);
             }
 
-            let mut hmac_key = [0u8; 32];
-            getrandom::fill(&mut hmac_key).map_err(AuthConfigError::RngFailure)?;
+            let mut hmac_key = Zeroizing::new([0u8; 32]);
+            getrandom::fill(hmac_key.as_mut_slice()).map_err(AuthConfigError::RngFailure)?;
 
             let keys = raw_keys
                 .iter()
@@ -206,26 +209,50 @@ mod inner {
         type Service = ApiKeyAuthService<S>;
 
         fn layer(&self, inner: S) -> Self::Service {
-            ApiKeyAuthService {
+            AuthService {
                 inner,
-                state: self.inner.clone(),
+                auth: self.inner.clone(),
             }
         }
     }
 
     // ── Service ───────────────────────────────────────────────────────────────────
 
-    /// The [`Service`] produced by [`ApiKeyAuthLayer`].
-    #[derive(Clone)]
-    pub struct ApiKeyAuthService<S> {
-        inner: S,
-        state: Arc<ApiKeyState>,
+    /// The credential check of one auth layer; sealed because this module is private.
+    pub trait Authenticate: Send + Sync + 'static {
+        /// Whether the request headers carry an acceptable credential.
+        fn authenticate(&self, headers: &HeaderMap) -> bool;
     }
 
-    impl<S> Service<Request<Body>> for ApiKeyAuthService<S>
+    impl Authenticate for ApiKeyState {
+        fn authenticate(&self, headers: &HeaderMap) -> bool {
+            api_key_token(headers).is_some_and(|candidate| matches_any(self, candidate))
+        }
+    }
+
+    /// Request flow shared by both layers: `OPTIONS` bypass, credential check, `401`.
+    pub struct AuthService<S, A> {
+        inner: S,
+        auth: Arc<A>,
+    }
+
+    impl<S: Clone, A> Clone for AuthService<S, A> {
+        fn clone(&self) -> Self {
+            Self {
+                inner: self.inner.clone(),
+                auth: self.auth.clone(),
+            }
+        }
+    }
+
+    /// The [`Service`] produced by [`ApiKeyAuthLayer`].
+    pub type ApiKeyAuthService<S> = AuthService<S, ApiKeyState>;
+
+    impl<S, A> Service<Request<Body>> for AuthService<S, A>
     where
         S: Service<Request<Body>, Response = Response<Body>> + Clone + Send + 'static,
         S::Future: Send + 'static,
+        A: Authenticate,
     {
         type Response = Response<Body>;
         type Error = S::Error;
@@ -240,17 +267,17 @@ mod inner {
             // (Fetch spec §3.7). Even with CORS layered outside auth, this is a
             // defensive bypass for direct OPTIONS hits and non-browser preflight.
             if req.method() == Method::OPTIONS {
-                let fut = self.inner.call(req);
-                return Box::pin(fut);
+                return Box::pin(self.inner.call(req));
             }
 
-            let state = self.state.clone();
+            let auth = self.auth.clone();
             let mut inner = self.inner.clone();
 
             Box::pin(async move {
-                match extract_token(&req) {
-                    Some(candidate) if matches_any(&state, candidate) => inner.call(req).await,
-                    _ => Ok(unauthorized_response()),
+                if auth.authenticate(req.headers()) {
+                    inner.call(req).await
+                } else {
+                    Ok(unauthorized_response())
                 }
             })
         }
@@ -287,37 +314,25 @@ mod inner {
         acc == 1
     }
 
-    /// Extract the bearer token or API key from the request headers.
+    /// Extract the token of an `Authorization: Bearer <token>` header.
     ///
-    /// Returns a borrow of the raw bytes from the header value — no allocation on the
-    /// hot path. Returns `None` when neither expected header is present or parseable.
-    ///
-    /// Header sources (first match wins):
-    /// 1. `Authorization: Bearer <token>`
-    /// 2. `X-PJS-API-Key: <token>`
-    fn extract_token(req: &Request<Body>) -> Option<&[u8]> {
-        if let Some(v) = req.headers().get(header::AUTHORIZATION)
-            && let Some(stripped) = v.as_bytes().strip_prefix(b"Bearer ")
-        {
-            return Some(trim_ascii(stripped));
-        }
-        if let Some(v) = req.headers().get("x-pjs-api-key") {
-            return Some(trim_ascii(v.as_bytes()));
-        }
-        None
+    /// The scheme is matched case-insensitively (RFC 9110 section 11.1) and ASCII
+    /// whitespace around the token is ignored. Borrows from the header value.
+    fn bearer_token(headers: &HeaderMap) -> Option<&[u8]> {
+        let value = headers.get(header::AUTHORIZATION)?.as_bytes();
+        let (scheme, token) = value.split_at_checked(b"Bearer ".len())?;
+        scheme
+            .eq_ignore_ascii_case(b"Bearer ")
+            .then(|| token.trim_ascii())
     }
 
-    /// Strip leading and trailing ASCII whitespace from a byte slice.
-    fn trim_ascii(bytes: &[u8]) -> &[u8] {
-        let start = bytes
-            .iter()
-            .position(|b| !b.is_ascii_whitespace())
-            .unwrap_or(bytes.len());
-        let end = bytes
-            .iter()
-            .rposition(|b| !b.is_ascii_whitespace())
-            .map_or(start, |i| i + 1);
-        &bytes[start..end]
+    /// The API key candidate: a Bearer token, else `X-PJS-API-Key`.
+    fn api_key_token(request_headers: &HeaderMap) -> Option<&[u8]> {
+        bearer_token(request_headers).or_else(|| {
+            request_headers
+                .get(headers::API_KEY)
+                .map(|value| value.as_bytes().trim_ascii())
+        })
     }
 
     /// Build a `401 Unauthorized` response with a JSON body.
@@ -327,8 +342,11 @@ mod inner {
         *response.status_mut() = StatusCode::UNAUTHORIZED;
         response.headers_mut().insert(
             header::CONTENT_TYPE,
-            header::HeaderValue::from_static("application/json"),
+            HeaderValue::from_static("application/json"),
         );
+        response
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         response
     }
 
@@ -352,7 +370,8 @@ mod inner {
     ///
     /// # Contract
     ///
-    /// - `token` is the raw value after `Bearer `, validated as UTF-8 by the caller.
+    /// - `token` is the whitespace-trimmed value after the `Bearer` scheme, validated
+    ///   as UTF-8 by the caller.
     /// - Return `Ok(())` only for a token that is authentic and currently valid.
     /// - Verification runs on the request path: it must be synchronous, bounded in
     ///   time, and must not panic on attacker-controlled input.
@@ -407,7 +426,7 @@ mod inner {
     /// let _layer = JwtAuthLayer::new(AllowAll);
     /// ```
     pub struct JwtAuthLayer<V> {
-        verifier: Arc<V>,
+        verifier: Arc<BearerVerifier<V>>,
     }
 
     impl<V> Clone for JwtAuthLayer<V> {
@@ -422,7 +441,7 @@ mod inner {
         /// Construct a layer that validates Bearer tokens with `verifier`.
         pub fn new(verifier: V) -> Self {
             Self {
-                verifier: Arc::new(verifier),
+                verifier: Arc::new(BearerVerifier(verifier)),
             }
         }
     }
@@ -431,74 +450,26 @@ mod inner {
         type Service = JwtAuthService<S, V>;
 
         fn layer(&self, inner: S) -> Self::Service {
-            JwtAuthService {
+            AuthService {
                 inner,
-                verifier: self.verifier.clone(),
+                auth: self.verifier.clone(),
             }
+        }
+    }
+
+    /// A [`TokenVerifier`] as the credential check of [`AuthService`].
+    pub struct BearerVerifier<V>(V);
+
+    impl<V: TokenVerifier> Authenticate for BearerVerifier<V> {
+        fn authenticate(&self, headers: &HeaderMap) -> bool {
+            bearer_token(headers)
+                .and_then(|token| std::str::from_utf8(token).ok())
+                .is_some_and(|token| self.0.verify(token).is_ok())
         }
     }
 
     /// The [`Service`] produced by [`JwtAuthLayer`].
-    pub struct JwtAuthService<S, V> {
-        inner: S,
-        verifier: Arc<V>,
-    }
-
-    impl<S: Clone, V> Clone for JwtAuthService<S, V> {
-        fn clone(&self) -> Self {
-            Self {
-                inner: self.inner.clone(),
-                verifier: self.verifier.clone(),
-            }
-        }
-    }
-
-    impl<S, V> Service<Request<Body>> for JwtAuthService<S, V>
-    where
-        S: Service<Request<Body>, Response = Response<Body>> + Clone + Send + 'static,
-        S::Future: Send + 'static,
-        V: TokenVerifier,
-    {
-        type Response = Response<Body>;
-        type Error = S::Error;
-        type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
-
-        fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-            self.inner.poll_ready(cx)
-        }
-
-        fn call(&mut self, req: Request<Body>) -> Self::Future {
-            // CORS preflight bypass — see ApiKeyAuthService for rationale.
-            if req.method() == Method::OPTIONS {
-                let fut = self.inner.call(req);
-                return Box::pin(fut);
-            }
-
-            let verifier = self.verifier.clone();
-            let mut inner = self.inner.clone();
-
-            Box::pin(async move {
-                let accepted = extract_bearer(&req)
-                    .and_then(|token| std::str::from_utf8(token).ok())
-                    .is_some_and(|token| verifier.verify(token).is_ok());
-                if accepted {
-                    inner.call(req).await
-                } else {
-                    Ok(unauthorized_response())
-                }
-            })
-        }
-    }
-
-    /// Extract a Bearer token from the `Authorization` header.
-    ///
-    /// Returns borrowed bytes from the header value — no allocation.
-    fn extract_bearer(req: &Request<Body>) -> Option<&[u8]> {
-        req.headers()
-            .get(header::AUTHORIZATION)?
-            .as_bytes()
-            .strip_prefix(b"Bearer ")
-    }
+    pub type JwtAuthService<S, V> = AuthService<S, BearerVerifier<V>>;
 
     // ── jsonwebtoken adapter (feature-gated) ──────────────────────────────────────
 
@@ -1021,40 +992,40 @@ mod inner {
             assert!(!matches_any(&state, b"key-d"));
         }
 
-        // ── extract_token ────────────────────────────────────────────────────────
+        // ── api_key_token ────────────────────────────────────────────────────────
 
         #[test]
-        fn extract_token_bearer() {
+        fn api_key_token_bearer() {
             let req = Request::builder()
                 .header("Authorization", "Bearer test-token")
                 .body(Body::empty())
                 .unwrap();
-            assert_eq!(extract_token(&req), Some(b"test-token".as_slice()));
+            assert_eq!(api_key_token(req.headers()), Some(b"test-token".as_slice()));
         }
 
         #[test]
-        fn extract_token_x_pjs_api_key() {
+        fn api_key_token_x_pjs_api_key() {
             let req = Request::builder()
                 .header("X-PJS-API-Key", "test-token")
                 .body(Body::empty())
                 .unwrap();
-            assert_eq!(extract_token(&req), Some(b"test-token".as_slice()));
+            assert_eq!(api_key_token(req.headers()), Some(b"test-token".as_slice()));
         }
 
         #[test]
-        fn extract_token_none_when_absent() {
+        fn api_key_token_none_when_absent() {
             let req = Request::builder().body(Body::empty()).unwrap();
-            assert_eq!(extract_token(&req), None);
+            assert_eq!(api_key_token(req.headers()), None);
         }
 
         #[test]
-        fn extract_token_bearer_preferred_over_x_pjs() {
+        fn api_key_token_bearer_preferred_over_x_pjs() {
             let req = Request::builder()
                 .header("Authorization", "Bearer bearer-val")
                 .header("X-PJS-API-Key", "api-key-val")
                 .body(Body::empty())
                 .unwrap();
-            assert_eq!(extract_token(&req), Some(b"bearer-val".as_slice()));
+            assert_eq!(api_key_token(req.headers()), Some(b"bearer-val".as_slice()));
         }
     }
 }

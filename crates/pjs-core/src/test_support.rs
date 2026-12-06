@@ -8,7 +8,7 @@
 
 use crate::domain::{
     DomainError, DomainResult,
-    aggregates::{ClientText, StreamSession},
+    aggregates::StreamSession,
     entities::{Frame, Stream, stream::StreamConfig},
     events::DomainEvent,
     ports::{
@@ -19,66 +19,6 @@ use crate::domain::{
     value_objects::{JsonData, Priority, SessionId, StreamId},
 };
 use std::collections::HashMap;
-
-/// Mirrors `GatInMemoryStreamRepository::matches_criteria` so mocked
-/// `find_sessions_by_criteria` calls exercise real filtering semantics.
-pub(crate) fn session_matches_criteria(
-    session: &StreamSession,
-    criteria: &SessionQueryCriteria,
-) -> bool {
-    if let Some(states) = criteria.states()
-        && !states.contains(session.state())
-    {
-        return false;
-    }
-
-    if criteria.exclude_expired() && session.is_expired() {
-        return false;
-    }
-
-    if let Some(after) = criteria.created_after()
-        && session.created_at() < after
-    {
-        return false;
-    }
-    if let Some(before) = criteria.created_before()
-        && session.created_at() > before
-    {
-        return false;
-    }
-
-    if let Some(has_active) = criteria.has_active_streams() {
-        let has_active_streams = session.streams().values().any(|stream| stream.is_active());
-        if has_active != has_active_streams {
-            return false;
-        }
-    }
-
-    let stream_count = session.streams().len();
-    if let Some(min) = criteria.min_stream_count()
-        && stream_count < min
-    {
-        return false;
-    }
-    if let Some(max) = criteria.max_stream_count()
-        && stream_count > max
-    {
-        return false;
-    }
-
-    if let Some(pattern) = criteria.client_info_pattern() {
-        match session.client().label.as_ref().map(ClientText::as_str) {
-            Some(info) => {
-                if !info.to_lowercase().contains(&pattern.to_lowercase()) {
-                    return false;
-                }
-            }
-            None => return false,
-        }
-    }
-
-    true
-}
 
 /// In-memory `StreamRepositoryGat` mock shared by unit tests across the crate.
 ///
@@ -175,9 +115,21 @@ impl StreamRepositoryGat for MockRepository {
         let session = sessions.get_mut(&session_id).ok_or_else(|| {
             DomainError::SessionNotFound(format!("Session {session_id} not found"))
         })?;
-        let frames =
-            session.create_stream_patch_frames(stream_id, priority_threshold, max_frames)?;
+        let plan = session.plan_stream_frames(stream_id, priority_threshold)?;
+        let frames = session.commit_stream_frames(stream_id, plan, max_frames)?;
         Ok((frames, session.take_events().into_iter().collect()))
+    }
+
+    async fn stream_exists(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+    ) -> DomainResult<bool> {
+        Ok(self
+            .sessions
+            .lock()
+            .get(&session_id)
+            .is_some_and(|session| session.stream(stream_id).is_some()))
     }
 
     async fn batch_generate_frames_atomic(
@@ -222,7 +174,7 @@ impl StreamRepositoryGat for MockRepository {
             .sessions
             .lock()
             .values()
-            .filter(|session| session_matches_criteria(session, &criteria))
+            .filter(|session| criteria.matches(session))
             .cloned()
             .collect();
         let total_count = sessions.len();

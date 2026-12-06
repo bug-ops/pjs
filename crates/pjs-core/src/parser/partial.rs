@@ -42,7 +42,7 @@ use jiter::{Jiter, JiterErrorType, JsonErrorType, NumberAny, NumberInt, Peek};
 use pjson_rs_domain::value_objects::{JsonData, JsonPath};
 
 use crate::Result;
-use crate::config::security::MaxDepth;
+use crate::config::{ValidatedSecurityConfig, security::MaxDepth};
 use crate::error::{BoxError, Error, LimitKind};
 
 mod private {
@@ -242,7 +242,7 @@ pub struct StreamingHint {
 pub struct JiterConfig {
     /// Maximum input size in bytes (DoS guard).
     ///
-    /// Default: 100 MiB.
+    /// Default: [`JsonLimits::max_input_size`](crate::config::security::JsonLimits).
     pub max_input_size: usize,
 
     /// Maximum nesting depth before returning [`Error::LimitExceeded`].
@@ -272,9 +272,27 @@ pub struct JiterConfig {
 
 impl Default for JiterConfig {
     fn default() -> Self {
+        Self::from(&ValidatedSecurityConfig::default())
+    }
+}
+
+/// Takes the input size and depth limits from the security config, so the partial
+/// parser cannot diverge from the validator.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs::config::{SecurityConfig, Validate};
+/// use pjson_rs::parser::partial::JiterConfig;
+///
+/// let security = SecurityConfig::low_memory().validated().unwrap();
+/// assert_eq!(JiterConfig::from(&security).max_depth.get(), security.json.max_depth);
+/// ```
+impl From<&ValidatedSecurityConfig> for JiterConfig {
+    fn from(security: &ValidatedSecurityConfig) -> Self {
         Self {
-            max_input_size: 100 * 1024 * 1024,
-            max_depth: MaxDepth::default(),
+            max_input_size: security.json.max_input_size,
+            max_depth: MaxDepth::from(security),
             emit_streaming_hint: true,
             allow_trailing_strings: true,
             allow_inf_nan: false,
@@ -1345,6 +1363,23 @@ mod tests {
             hint.stable_paths.len(),
             2,
             "two stable leaf paths for two-field object"
+        );
+    }
+
+    #[test]
+    fn test_parser_from_security_config_enforces_its_input_size() {
+        use crate::config::{SecurityConfig, Validate};
+
+        let mut security = SecurityConfig::default();
+        security.json.max_input_size = 1 << 20;
+        security.network.max_websocket_frame_size = 1 << 20;
+        let parser = JiterPartialParser::new(JiterConfig::from(&security.validated().unwrap()));
+
+        let document = vec![b' '; 2 << 20];
+
+        assert_matches!(
+            parser.parse_partial(&document),
+            Err(Error::LimitExceeded { .. })
         );
     }
 }

@@ -1,16 +1,18 @@
-//! Stream lifecycle handlers: create, start, generate frames, fetch, list frames.
+//! Stream lifecycle handlers: create, start, generate frames, cancel, fetch, list frames.
 
 use axum::{
     Json,
     extract::{Path as AxumPath, Query, State},
-    http::HeaderMap,
+    http::{HeaderMap, StatusCode},
     response::Response,
 };
 use futures::stream;
 
 use crate::{
     application::{
-        commands::{CreateStreamCommand, GenerateFramesCommand, StartStreamCommand},
+        commands::{
+            CancelStreamCommand, CreateStreamCommand, GenerateFramesCommand, StartStreamCommand,
+        },
         dto::PriorityDto,
         handlers::{CommandHandlerGat, QueryHandlerGat, query_handlers::StreamQueryHandler},
         queries::{FramesResponse, GetStreamFramesQuery, GetStreamQuery, StreamResponse},
@@ -27,6 +29,7 @@ use crate::{
                 FrameQueryParams, GenerateFramesRequest, GenerateFramesResponse, PjsAppState,
                 PjsError, StartStreamRequest, parse_session_and_stream_id, parse_session_id,
             },
+            headers,
             streaming::{
                 BatchFrameStream, StreamFormat, create_streaming_response,
                 create_streaming_response_with_content_type,
@@ -135,6 +138,30 @@ where
         frames,
         frame_count,
     }))
+}
+
+/// Cancel an active stream, releasing its slot in the session.
+pub(crate) async fn cancel_stream<R, P, S>(
+    State(state): State<PjsAppState<R, P, S>>,
+    AxumPath((session_id, stream_id)): AxumPath<(String, String)>,
+) -> Result<StatusCode, PjsError>
+where
+    R: StreamRepositoryGat + Send + Sync + 'static,
+    P: EventPublisherGat + Send + Sync + 'static,
+    S: StreamStoreGat + Send + Sync + 'static,
+{
+    let (session_id, stream_id) = parse_session_and_stream_id(session_id, stream_id)?;
+
+    let command = CancelStreamCommand {
+        session_id: session_id.into(),
+        stream_id: stream_id.into(),
+    };
+
+    CommandHandlerGat::handle(&*state.command_handler, command)
+        .await
+        .map_err(PjsError::Application)?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Get stream information
@@ -298,9 +325,10 @@ where
         PjsError::HttpError("failed to build streaming response".into())
     })?;
 
-    http_response
-        .headers_mut()
-        .insert("X-Total-Count", axum::http::HeaderValue::from(total_count));
+    http_response.headers_mut().insert(
+        headers::TOTAL_COUNT,
+        axum::http::HeaderValue::from(total_count),
+    );
 
     Ok(http_response)
 }

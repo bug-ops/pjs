@@ -313,7 +313,6 @@ impl ZstdDictCompressor {
     /// # }
     /// ```
     pub fn compress_with_level(data: &[u8], dict: &ZstdDictionary, level: i32) -> Result<Vec<u8>> {
-        // TODO(#144 follow-up): per-session compressor cache once benchmarks justify it.
         let mut compressor = zstd::bulk::Compressor::with_dictionary(level, dict.as_bytes())
             .map_err(|e| zstd_error(CodecOperation::Compress, e))?;
         compressor

@@ -61,18 +61,15 @@ pub use application::{
 
 // Configuration exports
 pub use config::{
-    ConfigError, ParserConfig, PjsConfig, SecurityConfig, SimdConfig, StreamingConfig, Validate,
-    Validated, ValidatedCompressionConfig, ValidatedSecurityConfig,
-    security::{BufferLimits, JsonLimits, NetworkLimits, RateLimitingConfig, SessionLimits},
+    ConfigError, PjsConfig, SecurityConfig, Validate, Validated, ValidatedCompressionConfig,
+    ValidatedSecurityConfig,
+    security::{BufferLimits, JsonLimits, NetworkLimits, SessionLimits},
 };
 
 // Compression exports
 pub use compression::{
     CompressedData, CompressionConfig, CompressionStrategy, SchemaAnalyzer, SchemaCompressor,
-    secure::{
-        ByteCodec, CompressionQuality, DecompressionContextStats, SecureCompressedData,
-        SecureCompressor, SecureDecompressionContext,
-    },
+    secure::{ByteCodec, CompressionQuality, SecureCompressedData, SecureCompressor},
 };
 
 // Streaming exports
@@ -82,8 +79,8 @@ pub use infrastructure::websocket::SecureWebSocketHandler;
 pub use parser::{LazyParser, ZeroCopyParser};
 pub use security::{
     ClientRateLimiter, CompressionBombConfig, CompressionBombDetector, CompressionBombProtector,
-    CompressionStats as BombCompressionStats, DepthTracker, RateLimitConfig, RateLimitError,
-    RateLimitGuard, RateLimitStats, SecurityValidator,
+    CompressionStats as BombCompressionStats, RateLimitConfig, RateLimitError, RateLimitGuard,
+    RateLimitStats, SecurityValidator,
 };
 pub use stream::{
     CompressedFrame, CompressionStats, DecompressionMetadata, DecompressionStats,

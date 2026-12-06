@@ -36,8 +36,9 @@
 
 mod jose;
 
-use self::jose::{ClaimPolicy, JwkKind};
+use self::jose::ClaimPolicy;
 use super::{TokenRejected, TokenVerifier};
+use crate::domain::ports::{SystemTimeProvider, TimeProvider};
 use aws_lc_rs::{
     encoding::AsDer,
     signature::{
@@ -47,7 +48,7 @@ use aws_lc_rs::{
     },
 };
 use serde::Serialize;
-use std::{fmt, time::Duration};
+use std::{fmt, sync::Arc, time::Duration};
 
 /// Default clock skew tolerated for `exp` and `nbf`, matching `jsonwebtoken`.
 const DEFAULT_LEEWAY: Duration = Duration::from_secs(60);
@@ -254,11 +255,8 @@ impl MlDsaPublicKey {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn from_jwk(jwk: &str) -> Result<Self, MlDsaKeyError> {
-        let akp = jose::parse_akp(jwk, JwkKind::Public).map_err(MlDsaKeyError::InvalidJwk)?;
-        let public = akp
-            .public
-            .ok_or(MlDsaKeyError::InvalidJwk(JwkProblem::MissingPub))?;
-        Self::new(akp.algorithm, &public)
+        let akp = jose::parse_public_akp(jwk).map_err(MlDsaKeyError::InvalidJwk)?;
+        Self::new(akp.algorithm, &akp.public)
     }
 
     /// The raw FIPS 204 encoding (1312, 1952 or 2592 bytes).
@@ -322,8 +320,8 @@ impl MlDsaSigningKey {
     ///
     /// # Errors
     ///
-    /// [`MlDsaKeyError::InvalidSeed`] when `seed` is not 32 bytes.
-    pub fn from_seed(algorithm: MlDsaAlgorithm, seed: &[u8]) -> Result<Self, MlDsaKeyError> {
+    /// [`MlDsaKeyError::InvalidSeed`] when the provider rejects the seed.
+    pub fn from_seed(algorithm: MlDsaAlgorithm, seed: &[u8; 32]) -> Result<Self, MlDsaKeyError> {
         let key_pair = PqdsaKeyPair::from_seed(algorithm.signing(), seed)
             .map_err(|_| MlDsaKeyError::InvalidSeed { algorithm })?;
         Self::from_key_pair(algorithm, key_pair)
@@ -355,11 +353,8 @@ impl MlDsaSigningKey {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn from_jwk(jwk: &str) -> Result<Self, MlDsaKeyError> {
-        let akp = jose::parse_akp(jwk, JwkKind::Private).map_err(MlDsaKeyError::InvalidJwk)?;
-        let seed = akp
-            .seed
-            .ok_or(MlDsaKeyError::InvalidJwk(JwkProblem::MissingPriv))?;
-        let key = Self::from_seed(akp.algorithm, &seed)?;
+        let akp = jose::parse_private_akp(jwk)?;
+        let key = Self::from_seed(akp.algorithm, &akp.seed)?;
         match akp.public {
             Some(public) if public != key.public.as_bytes() => {
                 Err(MlDsaKeyError::PublicKeyMismatch)
@@ -455,12 +450,24 @@ impl fmt::Debug for MlDsaSigningKey {
 /// let _layer = JwtAuthLayer::new(verifier);
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MlDsaVerifier {
     key: MlDsaPublicKey,
     issuer: Option<String>,
     audience: Option<String>,
     leeway: Duration,
+    clock: Arc<dyn TimeProvider>,
+}
+
+impl fmt::Debug for MlDsaVerifier {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MlDsaVerifier")
+            .field("key", &self.key)
+            .field("issuer", &self.issuer)
+            .field("audience", &self.audience)
+            .field("leeway", &self.leeway)
+            .finish_non_exhaustive()
+    }
 }
 
 impl MlDsaVerifier {
@@ -472,6 +479,7 @@ impl MlDsaVerifier {
             issuer: None,
             audience: None,
             leeway: DEFAULT_LEEWAY,
+            clock: Arc::new(SystemTimeProvider),
         }
     }
 
@@ -496,6 +504,27 @@ impl MlDsaVerifier {
         self
     }
 
+    /// Replaces the system clock that `exp` and `nbf` are checked against, for a
+    /// trusted time source or deterministic replay.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs::domain::ports::SystemTimeProvider;
+    /// use pjson_rs::infrastructure::http::auth::{MlDsaAlgorithm, MlDsaSigningKey, MlDsaVerifier};
+    /// use std::sync::Arc;
+    ///
+    /// let issuer = MlDsaSigningKey::generate(MlDsaAlgorithm::MlDsa44)?;
+    /// let _verifier = MlDsaVerifier::new(issuer.public_key())
+    ///     .with_time_provider(Arc::new(SystemTimeProvider));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_time_provider(mut self, clock: Arc<dyn TimeProvider>) -> Self {
+        self.clock = clock;
+        self
+    }
+
     fn accepts(&self, token: &str) -> Option<()> {
         let jws = jose::split_compact(token)?;
         let header = jose::decode_segment(jws.header)?;
@@ -515,7 +544,7 @@ impl MlDsaVerifier {
             audience: self.audience.as_deref(),
             leeway: self.leeway,
         };
-        jose::claims_acceptable(&payload, &policy).then_some(())
+        jose::claims_acceptable(&payload, &policy, self.clock.now().as_second()).then_some(())
     }
 }
 

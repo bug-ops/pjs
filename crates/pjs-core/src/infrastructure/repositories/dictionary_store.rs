@@ -602,8 +602,6 @@ impl DictionaryStore for InMemoryDictionaryStore {
     }
 }
 
-// TODO(#144 follow-up): persistent backend (sled/sqlite) when in-memory store proves insufficient.
-
 #[cfg(test)]
 mod tests {
     use super::*;

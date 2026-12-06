@@ -7,7 +7,6 @@
 //! for the protected decompression methods that are defined but not yet called from the public API.
 
 use crate::Result;
-use crate::config::ConfigError;
 use std::io::Read;
 use thiserror::Error;
 
@@ -40,15 +39,6 @@ pub enum CompressionBombError {
         size: usize,
         /// Configured maximum compressed size in bytes.
         max_size: usize,
-    },
-
-    /// Too many decompression streams are active at once.
-    #[error("Too many concurrent decompression streams: {active}/{max}")]
-    TooManyStreams {
-        /// Streams currently in flight.
-        active: usize,
-        /// Configured maximum number of concurrent streams.
-        max: usize,
     },
 
     /// Nested compression depth exceeded the configured maximum.
@@ -99,39 +89,6 @@ impl Default for CompressionBombConfig {
 }
 
 impl CompressionBombConfig {
-    /// Check that the limits cannot fail open or lock out all input.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`ConfigError::MustBePositive`] when `max_ratio` is NaN, infinite or not
-    /// positive (the ratio comparison would never trigger), or when
-    /// `max_decompressed_size` or `max_compressed_size` is zero.
-    /// Returns [`ConfigError::InconsistentBounds`] when `check_interval_bytes` exceeds
-    /// `max_decompressed_size`, which would skip every streaming size check.
-    pub(crate) fn validate(&self) -> std::result::Result<(), ConfigError> {
-        const SECTION: &str = "security.network.compression_bomb";
-        let must_be_positive = |field| ConfigError::MustBePositive {
-            section: SECTION,
-            field,
-        };
-        if !(self.max_ratio.is_finite() && self.max_ratio > 0.0) {
-            return Err(must_be_positive("max_ratio"));
-        }
-        if self.max_decompressed_size == 0 {
-            return Err(must_be_positive("max_decompressed_size"));
-        }
-        if self.max_compressed_size == 0 {
-            return Err(must_be_positive("max_compressed_size"));
-        }
-        if self.check_interval_bytes > self.max_decompressed_size {
-            return Err(ConfigError::InconsistentBounds {
-                section: SECTION,
-                message: "check_interval_bytes must be <= max_decompressed_size",
-            });
-        }
-        Ok(())
-    }
-
     /// Configuration for high-security environments.
     pub fn high_security() -> Self {
         Self {
@@ -320,6 +277,20 @@ impl CompressionBombDetector {
         Ok(self.check_compressed_size(compressed_size)?)
     }
 
+    /// Bound the uncompressed input of a compression by `max_decompressed_size`.
+    pub(crate) fn check_input_size(
+        &self,
+        input_size: usize,
+    ) -> std::result::Result<(), CompressionBombError> {
+        if input_size > self.config.max_decompressed_size {
+            return Err(CompressionBombError::SizeExceeded {
+                size: input_size,
+                max_size: self.config.max_decompressed_size,
+            });
+        }
+        Ok(())
+    }
+
     /// Typed form of [`validate_pre_decompression`](Self::validate_pre_decompression).
     pub(crate) fn check_compressed_size(
         &self,
@@ -384,47 +355,6 @@ mod tests {
     use crate::Error;
     use core::assert_matches;
     use std::io::Cursor;
-
-    #[test]
-    fn test_config_validate_accepts_presets() {
-        CompressionBombConfig::default().validate().unwrap();
-        CompressionBombConfig::high_security().validate().unwrap();
-        CompressionBombConfig::low_memory().validate().unwrap();
-        CompressionBombConfig::high_throughput().validate().unwrap();
-    }
-
-    #[test]
-    fn test_config_validate_rejects_non_finite_ratio() {
-        let config = CompressionBombConfig {
-            max_ratio: f64::NAN,
-            ..Default::default()
-        };
-        assert_matches!(
-            config.validate().unwrap_err(),
-            ConfigError::MustBePositive {
-                field: "max_ratio",
-                ..
-            }
-        );
-    }
-
-    #[test]
-    fn test_config_validate_rejects_interval_above_max_size() {
-        let config = CompressionBombConfig {
-            max_decompressed_size: 1024,
-            check_interval_bytes: 1025,
-            ..Default::default()
-        };
-        assert_matches!(
-            config.validate().unwrap_err(),
-            ConfigError::InconsistentBounds { .. }
-        );
-        let at_limit = CompressionBombConfig {
-            check_interval_bytes: 1024,
-            ..config
-        };
-        at_limit.validate().unwrap();
-    }
 
     #[test]
     fn test_compression_bomb_config() {
