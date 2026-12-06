@@ -69,16 +69,12 @@ describe('a throwing frame listener', () => {
     expect(socket.sentMessages()[1].data).toEqual({ session_id: UUID_1 });
   });
 
-  test('a throw on the Complete frame still settles the stream', async () => {
+  test('a throw on the Complete frame neither escapes onmessage nor blocks the resolve', async () => {
     const { socket, outcome } = await connected((frame) => frame.frame_type === 'Complete');
 
-    try {
-      socket.receive(completeMessage(UUID_1));
-    } catch {
-      // Whether the throw propagates is not part of the contract; the settle is.
-    }
+    expect(() => socket.receive(completeMessage(UUID_1))).not.toThrow();
 
-    expect(await settledOrPending(outcome)).not.toBe('pending');
+    expect(await settledOrPending(outcome)).toEqual({ ok: true });
   });
 
   test('a listener that never throws leaves a normal stream untouched', async () => {

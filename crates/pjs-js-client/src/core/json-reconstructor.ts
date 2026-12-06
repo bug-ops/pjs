@@ -15,7 +15,7 @@ import {
 } from '../types/index.js';
 
 import { estimateObjectSize } from '../utils/index.js';
-import { JsonPathSegment, tokenizeJsonPath } from './json-path.js';
+import { exceedsPatchDepth, JsonPathSegment, tokenizeJsonPath } from './json-path.js';
 
 /**
  * Reconstructs JSON objects from PJS frames using efficient patching
@@ -40,6 +40,10 @@ export class JsonReconstructor {
       return { success: false, error: 'Skeleton frame missing payload field' };
     }
 
+    if (exceedsPatchDepth(0, frame.payload)) {
+      return { success: false, error: `Skeleton payload nests deeper than ${MAX_PATCH_PATH_DEPTH} levels` };
+    }
+
     this.state = this.deepClone(frame.payload);
     this.initialized = true;
 
@@ -47,9 +51,9 @@ export class JsonReconstructor {
   }
 
   /**
-   * Apply a patch frame to the current state. A patch whose path has more than
-   * `MAX_PATCH_PATH_DEPTH` segments is skipped, so one deep path cannot build
-   * an arbitrarily deep state.
+   * Apply a patch frame to the current state. A patch whose path length plus
+   * value depth exceeds `MAX_PATCH_PATH_DEPTH` is skipped, so one deep patch
+   * cannot build an arbitrarily deep state.
    */
   applyPatch(frame: PatchFrame): {
     success: boolean;
@@ -76,7 +80,7 @@ export class JsonReconstructor {
 
     for (const patch of patches) {
       const parsed = typeof patch.path === 'string' ? tokenizeJsonPath(patch.path) : null;
-      if (parsed === null || !parsed.ok || parsed.segments.length > MAX_PATCH_PATH_DEPTH) {
+      if (parsed === null || !parsed.ok || exceedsPatchDepth(parsed.segments.length, patch.value)) {
         skipped++;
         continue;
       }

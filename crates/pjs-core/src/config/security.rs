@@ -185,9 +185,6 @@ pub struct SessionLimits {
     /// Minimum session ID length
     pub min_session_id_length: usize,
 
-    /// Maximum streams per session
-    pub max_streams_per_session: usize,
-
     /// Session idle timeout in seconds
     pub session_timeout_secs: u64,
 
@@ -251,7 +248,6 @@ impl Default for SessionLimits {
         Self {
             max_session_id_length: 128,
             min_session_id_length: 8,
-            max_streams_per_session: 100,
             session_timeout_secs: 3600,               // 1 hour
             max_session_data_size: 100 * 1024 * 1024, // 100MB
         }
@@ -403,11 +399,6 @@ impl SecurityConfig {
         );
         must_be_positive!(
             "security.sessions",
-            "max_streams_per_session",
-            self.sessions.max_streams_per_session
-        );
-        must_be_positive!(
-            "security.sessions",
             "session_timeout_secs",
             self.sessions.session_timeout_secs
         );
@@ -482,7 +473,6 @@ impl SecurityConfig {
             sessions: SessionLimits {
                 max_session_id_length: 256,
                 min_session_id_length: 16,
-                max_streams_per_session: 1000,
                 session_timeout_secs: 7200,               // 2 hours
                 max_session_data_size: 500 * 1024 * 1024, // 500MB
             },
@@ -525,7 +515,6 @@ impl SecurityConfig {
             sessions: SessionLimits {
                 max_session_id_length: 64,
                 min_session_id_length: 8,
-                max_streams_per_session: 10,
                 session_timeout_secs: 900,               // 15 minutes
                 max_session_data_size: 10 * 1024 * 1024, // 10MB
             },
@@ -568,7 +557,6 @@ impl SecurityConfig {
             sessions: SessionLimits {
                 max_session_id_length: 128,
                 min_session_id_length: 8,
-                max_streams_per_session: 50,
                 session_timeout_secs: 1800,              // 30 minutes
                 max_session_data_size: 50 * 1024 * 1024, // 50MB
             },

@@ -275,6 +275,22 @@ fn record_http_bytes(bytes: &[u8]) {
 #[cfg(not(feature = "metrics"))]
 fn record_http_bytes(_bytes: &[u8]) {}
 
+#[cfg(feature = "metrics")]
+use crate::infrastructure::http::metrics::StreamDurationTimer;
+
+/// No-op stand-in for the metrics drop guard when `metrics` is off.
+#[cfg(not(feature = "metrics"))]
+struct StreamDurationTimer;
+
+#[cfg(not(feature = "metrics"))]
+impl StreamDurationTimer {
+    fn new(_format: StreamFormat) -> Self {
+        Self
+    }
+
+    fn begin(&mut self) {}
+}
+
 /// Batch frame stream for improved throughput.
 pub struct BatchFrameStream<S> {
     inner: S,
@@ -314,6 +330,11 @@ where
     /// per line (NDJSON-of-objects, #167). The stream item type is binary
     /// (`Vec<u8>`, not `String`) to leave room for future per-batch
     /// compression (#226).
+    ///
+    /// With the `metrics` feature, the stream's lifetime from its first poll to
+    /// its end or drop is recorded in `http_stream_duration_seconds{format}`.
+    /// Only streams built here (the `frames/stream` route) are instrumented;
+    /// other `create_streaming_response` callers record nothing.
     pub fn into_stream(
         self,
     ) -> impl Stream<Item = Result<Vec<u8>, StreamTransportError>> + Send + 'static {
@@ -322,7 +343,10 @@ where
             format,
             batch_size,
         } = self;
+        let duration_timer = StreamDurationTimer::new(format);
         try_stream! {
+            let mut duration_timer = duration_timer;
+            duration_timer.begin();
             let mut batch: Vec<Frame> = Vec::with_capacity(batch_size);
             futures::pin_mut!(inner);
 

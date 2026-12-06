@@ -75,8 +75,9 @@ export class SSETransport extends HttpTransport {
       };
       source.onmessage = (event) => handleMessage(event.data as string);
       source.addEventListener('frame', (event) => handleMessage((event as MessageEvent<string>).data));
-      source.onerror = () => {
-        if (ended) return;
+      // A server-sent `event: error` also reaches this handler first; the `error` listener below owns it.
+      source.onerror = (event) => {
+        if (ended || typeof (event as MessageEvent<unknown>).data === 'string') return;
         const complete = opened && (target.expectedFrames === undefined || ledger.received >= target.expectedFrames);
         if (complete) {
           ledger.finish();
@@ -88,7 +89,11 @@ export class SSETransport extends HttpTransport {
       // A server-sent `event: error` carries data; connection errors (no data) are handled by onerror.
       source.addEventListener('error', (event) => {
         const data = (event as MessageEvent<unknown>).data;
-        if (typeof data !== 'string') return;
+        if (ended || typeof data !== 'string') return;
+        if (!budget.consume(utf8ByteLength(data))) {
+          end(new PJSError(PJSErrorType.ProtocolError, budget.overflowMessage));
+          return;
+        }
         let details: unknown;
         try {
           details = JSON.parse(data);

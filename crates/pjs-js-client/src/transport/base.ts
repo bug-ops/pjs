@@ -6,6 +6,7 @@
 
 import { EventEmitter } from 'events';
 import { Frame, JsonValue, PJSClientConfig, PJSError, PJSErrorType } from '../types/index.js';
+import { parseMaxStreamBytes } from './limits.js';
 
 /** Name of the SSE event (and NDJSON marker key) a server sends before closing on shutdown. */
 export const SHUTDOWN_EVENT = 'shutdown';
@@ -42,7 +43,7 @@ export abstract class Transport extends EventEmitter {
   
   constructor(config: Required<PJSClientConfig>) {
     super();
-    this.config = config;
+    this.config = { ...config, maxStreamBytes: parseMaxStreamBytes(config.maxStreamBytes) };
   }
 
   /**
@@ -103,17 +104,22 @@ export abstract class Transport extends EventEmitter {
         listener.call(this);
       } catch (error) {
         // A throwing listener must not abort the shutdown flow for the others.
-        if (this.listenerCount('error') > 0) {
-          this.emitError(new PJSError(
-            PJSErrorType.ServerShutdown,
-            'Shutdown listener threw',
-            undefined,
-            error as Error
-          ));
-        } else if (this.config.debug) {
-          console.error('[PJS] Shutdown listener threw:', error);
-        }
+        this.reportListenerFailure(new PJSError(
+          PJSErrorType.ServerShutdown,
+          'Shutdown listener threw',
+          undefined,
+          error as Error
+        ));
       }
+    }
+  }
+
+  /** Reports a listener failure that must not unwind the transport: an `error` event when someone listens, else a debug log. */
+  protected reportListenerFailure(error: PJSError): void {
+    if (this.listenerCount('error') > 0) {
+      this.emitError(error);
+    } else if (this.config.debug) {
+      console.error(`[PJS] ${error.message}:`, error.originalError);
     }
   }
 }

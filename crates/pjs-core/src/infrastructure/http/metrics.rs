@@ -5,9 +5,10 @@
 //! that every pjs router builder applies as its outermost layer.
 
 use std::{
+    collections::HashMap,
     io,
     sync::{
-        OnceLock,
+        Arc, LazyLock, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
@@ -19,14 +20,17 @@ use axum::{
     middleware::Next,
     response::Response,
 };
+use dashmap::DashMap;
+use metrics::{Counter, Histogram, SharedString};
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 
 use crate::{
     domain::ports::{EventPublisherGat, StreamRepositoryGat, StreamStoreGat},
     infrastructure::http::{
         axum_adapter::{PjsAppState, PjsError},
         handlers::health::query_system_stats,
+        streaming::StreamFormat,
     },
 };
 
@@ -41,6 +45,10 @@ const REQUEST_DURATION: &str = "http_request_duration_seconds";
 const UNMATCHED_ROUTE: &str = "unmatched";
 const DURATION_BUCKETS: [f64; 11] = [
     0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 10.0,
+];
+const STREAM_DURATION: &str = "http_stream_duration_seconds";
+const STREAM_DURATION_BUCKETS: [f64; 11] = [
+    0.005, 0.01, 0.05, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0, 300.0,
 ];
 const UPKEEP_INTERVAL: Duration = if cfg!(test) {
     Duration::from_millis(10)
@@ -63,25 +71,146 @@ pub(crate) enum Transport {
     WebSocket,
 }
 
+/// A counter handle resolved once and reused for every later increment.
+///
+/// The handle is cached only after this crate's recorder is installed: a set
+/// global recorder is never replaced, so the cached handle cannot be a no-op
+/// bound to a recorder that is installed later. The handle is resolved through
+/// [`metrics::with_recorder`], so a first increment that runs inside
+/// `metrics::with_local_recorder` or `set_default_local_recorder` would bind the
+/// cached handle to that local recorder for the whole process; pjs never
+/// installs local recorders. While the recorder is not installed (including when
+/// an embedder owns the global recorder), every increment resolves the handle
+/// again.
+struct CachedCounter {
+    cell: OnceLock<Counter>,
+    make: fn() -> Counter,
+}
+
+impl CachedCounter {
+    const fn new(make: fn() -> Counter) -> Self {
+        Self {
+            cell: OnceLock::new(),
+            make,
+        }
+    }
+
+    fn increment(&self, amount: u64) {
+        self.increment_with(amount, &RECORDER);
+    }
+
+    fn increment_with(&self, amount: u64, installed: &OnceLock<PrometheusHandle>) {
+        if let Some(counter) = self.cell.get() {
+            counter.increment(amount);
+        } else if installed.get().is_some() {
+            self.cell.get_or_init(self.make).increment(amount);
+        } else {
+            (self.make)().increment(amount);
+        }
+    }
+}
+
+static HTTP_RATE_LIMITED: CachedCounter =
+    CachedCounter::new(|| metrics::counter!(RATE_LIMITED_TOTAL, "transport" => "http"));
+static HTTP_BYTES_SENT: CachedCounter =
+    CachedCounter::new(|| metrics::counter!(BYTES_SENT_TOTAL, "transport" => "http"));
+#[cfg(feature = "websocket-server")]
+static WEBSOCKET_RATE_LIMITED: CachedCounter =
+    CachedCounter::new(|| metrics::counter!(RATE_LIMITED_TOTAL, "transport" => "websocket"));
+#[cfg(feature = "websocket-server")]
+static WEBSOCKET_BYTES_SENT: CachedCounter =
+    CachedCounter::new(|| metrics::counter!(BYTES_SENT_TOTAL, "transport" => "websocket"));
+
 impl Transport {
-    fn as_str(self) -> &'static str {
+    fn rate_limited(self) -> &'static CachedCounter {
         match self {
-            Self::Http => "http",
+            Self::Http => &HTTP_RATE_LIMITED,
             #[cfg(feature = "websocket-server")]
-            Self::WebSocket => "websocket",
+            Self::WebSocket => &WEBSOCKET_RATE_LIMITED,
+        }
+    }
+
+    fn bytes_sent(self) -> &'static CachedCounter {
+        match self {
+            Self::Http => &HTTP_BYTES_SENT,
+            #[cfg(feature = "websocket-server")]
+            Self::WebSocket => &WEBSOCKET_BYTES_SENT,
         }
     }
 }
 
 /// Count one request or message rejected by a rate limiter.
 pub(crate) fn record_rate_limited(transport: Transport) {
-    metrics::counter!(RATE_LIMITED_TOTAL, "transport" => transport.as_str()).increment(1);
+    transport.rate_limited().increment(1);
 }
 
 /// Add `len` bytes to the bytes-sent counter of `transport`.
 pub(crate) fn record_bytes_sent(transport: Transport, len: usize) {
     let len = u64::try_from(len).unwrap_or(u64::MAX);
-    metrics::counter!(BYTES_SENT_TOTAL, "transport" => transport.as_str()).increment(len);
+    transport.bytes_sent().increment(len);
+}
+
+/// Closed set of `format` label values of `http_stream_duration_seconds`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamFormatLabel {
+    Ndjson,
+    Sse,
+    Binary,
+}
+
+impl From<StreamFormat> for StreamFormatLabel {
+    fn from(format: StreamFormat) -> Self {
+        match format {
+            StreamFormat::Json | StreamFormat::NdJson => Self::Ndjson,
+            StreamFormat::ServerSentEvents => Self::Sse,
+            StreamFormat::Binary => Self::Binary,
+        }
+    }
+}
+
+/// Drop guard recording the lifetime of a streamed response body in
+/// `http_stream_duration_seconds{format}`.
+///
+/// The clock starts at the first poll of the body ([`Self::begin`]), so handler
+/// and middleware time before the body is not counted. It records exactly once,
+/// when dropped: at the end of the body, when the client disconnects mid-body,
+/// and, as a zero-length sample, when the body is dropped without being polled.
+/// Only [`BatchFrameStream`](crate::infrastructure::http::streaming::BatchFrameStream)
+/// (the `frames/stream` route) carries this guard.
+#[derive(Debug)]
+pub(crate) struct StreamDurationTimer {
+    started: Option<Instant>,
+    format: StreamFormatLabel,
+}
+
+impl StreamDurationTimer {
+    pub(crate) fn new(format: StreamFormat) -> Self {
+        Self {
+            started: None,
+            format: format.into(),
+        }
+    }
+
+    /// Starts the clock; later calls keep the first start.
+    pub(crate) fn begin(&mut self) {
+        self.started.get_or_insert_with(Instant::now);
+    }
+}
+
+impl Drop for StreamDurationTimer {
+    fn drop(&mut self) {
+        let elapsed = self
+            .started
+            .map_or(0.0, |started| started.elapsed().as_secs_f64());
+        let histogram = match self.format {
+            StreamFormatLabel::Ndjson => metrics::histogram!(STREAM_DURATION, "format" => "ndjson"),
+            StreamFormatLabel::Sse => metrics::histogram!(STREAM_DURATION, "format" => "sse"),
+            StreamFormatLabel::Binary => {
+                metrics::histogram!(STREAM_DURATION, "format" => "binary")
+            }
+        };
+        histogram.record(elapsed);
+    }
 }
 
 /// Keeps `pjs_websocket_connections` equal to the number of live guards:
@@ -126,7 +255,13 @@ impl GaugeRefreshThrottle {
     /// Returns `true` when the caller may refresh now; a caller that loses a
     /// race with a concurrent refresh gets `false`.
     fn try_acquire(&self) -> bool {
-        let now = u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX - 1) + 1;
+        let elapsed_ms = u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX - 1);
+        self.try_acquire_at(elapsed_ms)
+    }
+
+    /// [`Self::try_acquire`] at `elapsed_ms` milliseconds after `epoch`.
+    fn try_acquire_at(&self, elapsed_ms: u64) -> bool {
+        let now = elapsed_ms.saturating_add(1);
         let last = self.last_refresh.load(Ordering::Relaxed);
         if last != 0 && now.saturating_sub(last) < GAUGE_REFRESH_INTERVAL_MS {
             return false;
@@ -144,7 +279,7 @@ impl GaugeRefreshThrottle {
 
 /// Closed set of `method` label values, so an unknown extension method cannot
 /// inflate label cardinality.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum MethodLabel {
     Get,
     Head,
@@ -157,6 +292,21 @@ enum MethodLabel {
 }
 
 impl MethodLabel {
+    const COUNT: usize = 8;
+
+    fn index(self) -> usize {
+        match self {
+            Self::Get => 0,
+            Self::Head => 1,
+            Self::Post => 2,
+            Self::Put => 3,
+            Self::Patch => 4,
+            Self::Delete => 5,
+            Self::Options => 6,
+            Self::Other => 7,
+        }
+    }
+
     fn as_str(self) -> &'static str {
         match self {
             Self::Get => "GET",
@@ -189,14 +339,14 @@ impl From<&Method> for MethodLabel {
 /// Install the global Prometheus recorder, or return the handle from a prior
 /// successful install.
 ///
-/// The recorder exports `http_request_duration_seconds` as a true histogram
-/// with explicit buckets. The exporter buffers every histogram sample until
-/// upkeep drains it, so a successful install also starts one dedicated
-/// `pjs-metrics-upkeep` thread that runs the recorder's upkeep every few
-/// seconds. The thread needs no Tokio runtime, so a router built in a
-/// synchronous `main`, or whose runtime is later dropped, keeps draining even
-/// if `/metrics` is never scraped. [`metrics_handler`] additionally runs upkeep
-/// before rendering.
+/// The recorder exports `http_request_duration_seconds` and
+/// `http_stream_duration_seconds` as true histograms with explicit buckets.
+/// The exporter buffers every histogram sample until upkeep drains it, so a
+/// successful install also starts one dedicated `pjs-metrics-upkeep` thread
+/// that runs the recorder's upkeep every few seconds. The thread needs no Tokio
+/// runtime, so a router built in a synchronous `main`, or whose runtime is
+/// later dropped, keeps draining even if `/metrics` is never scraped.
+/// [`metrics_handler`] additionally runs upkeep before rendering.
 ///
 /// Every pjs router builder calls this while building, so building a router
 /// with the `metrics` feature claims the process-global recorder: an embedder
@@ -222,27 +372,52 @@ impl From<&Method> for MethodLabel {
 /// every unauthenticated, unrate-limited request to `/metrics`, and a
 /// sustained failure would otherwise log at ERROR each time.
 pub fn install_global_recorder() -> Result<PrometheusHandle, PjsError> {
-    if let Some(handle) = RECORDER.get() {
+    install_once(&RECORDER, &INSTALL, || {
+        let handle = PrometheusBuilder::new()
+            .set_buckets_for_metric(
+                Matcher::Full(REQUEST_DURATION.to_owned()),
+                &DURATION_BUCKETS,
+            )
+            .and_then(|builder| {
+                builder.set_buckets_for_metric(
+                    Matcher::Full(STREAM_DURATION.to_owned()),
+                    &STREAM_DURATION_BUCKETS,
+                )
+            })
+            .and_then(PrometheusBuilder::install_recorder)
+            .map_err(|e| {
+                log_recorder_build_failure_once(&e);
+                PjsError::HttpError("failed to install metrics recorder".to_string())
+            })?;
+        metrics::describe_histogram!(
+            STREAM_DURATION,
+            metrics::Unit::Seconds,
+            "Lifetime of a frames/stream response body, from the first poll to its end or drop"
+        );
+        if let Err(error) = spawn_upkeep_thread(handle.clone(), UPKEEP_INTERVAL, &UPKEEP_RUNS) {
+            tracing::error!(%error, "failed to start metrics upkeep thread; histograms drain only on scrape");
+        }
+        Ok(handle)
+    })
+}
+
+/// Runs `install` until it succeeds once: the first success fills `cell`, a
+/// failure leaves it empty so the next call retries, and concurrent first
+/// callers are serialised by `lock`.
+fn install_once<E>(
+    cell: &OnceLock<PrometheusHandle>,
+    lock: &Mutex<()>,
+    install: impl FnOnce() -> Result<PrometheusHandle, E>,
+) -> Result<PrometheusHandle, E> {
+    if let Some(handle) = cell.get() {
         return Ok(handle.clone());
     }
-    let _install = INSTALL.lock();
-    if let Some(handle) = RECORDER.get() {
+    let _install = lock.lock();
+    if let Some(handle) = cell.get() {
         return Ok(handle.clone());
     }
-    let handle = PrometheusBuilder::new()
-        .set_buckets_for_metric(
-            Matcher::Full(REQUEST_DURATION.to_owned()),
-            &DURATION_BUCKETS,
-        )
-        .and_then(PrometheusBuilder::install_recorder)
-        .map_err(|e| {
-            log_recorder_build_failure_once(&e);
-            PjsError::HttpError("failed to install metrics recorder".to_string())
-        })?;
-    if let Err(error) = spawn_upkeep_thread(handle.clone(), UPKEEP_INTERVAL, &UPKEEP_RUNS) {
-        tracing::error!(%error, "failed to start metrics upkeep thread; histograms drain only on scrape");
-    }
-    Ok(RECORDER.get_or_init(|| handle).clone())
+    let handle = install()?;
+    Ok(cell.get_or_init(|| handle).clone())
 }
 
 /// Starts a named thread that runs `handle`'s upkeep, then bumps
@@ -282,31 +457,119 @@ pub(crate) fn install_for_router() {
     }
 }
 
+/// Per-route-template metric handles of the request series.
+struct RouteSeries {
+    route: SharedString,
+    histograms: [OnceLock<Histogram>; MethodLabel::COUNT],
+    counters: RwLock<HashMap<(MethodLabel, u16), Counter>>,
+}
+
+impl RouteSeries {
+    fn new(route: &str) -> Self {
+        Self {
+            route: SharedString::from(Arc::<str>::from(route)),
+            histograms: std::array::from_fn(|_| OnceLock::new()),
+            counters: RwLock::new(HashMap::new()),
+        }
+    }
+
+    fn record(&self, method: MethodLabel, status: u16, elapsed: f64) {
+        let histogram = self.histograms[method.index()].get_or_init(|| {
+            metrics::histogram!(
+                REQUEST_DURATION,
+                "method" => method.as_str(),
+                "route" => self.route.clone(),
+            )
+        });
+        histogram.record(elapsed);
+        if let Some(counter) = self.counters.read().get(&(method, status)) {
+            counter.increment(1);
+            return;
+        }
+        self.counters
+            .write()
+            .entry((method, status))
+            .or_insert_with(|| {
+                metrics::counter!(
+                    REQUESTS_TOTAL,
+                    "method" => method.as_str(),
+                    "route" => self.route.clone(),
+                    "status" => status.to_string(),
+                )
+            })
+            .increment(1);
+    }
+}
+
+/// Request series handles keyed by route template; bounded by the route table.
+#[derive(Default)]
+struct RouteCache {
+    routes: DashMap<Box<str>, RouteSeries>,
+}
+
+impl RouteCache {
+    fn record(&self, route: &str, method: MethodLabel, status: u16, elapsed: f64) {
+        if let Some(series) = self.routes.get(route) {
+            series.record(method, status, elapsed);
+            return;
+        }
+        self.routes
+            .entry(Box::from(route))
+            .or_insert_with(|| RouteSeries::new(route))
+            .record(method, status, elapsed);
+    }
+}
+
+static ROUTE_CACHE: LazyLock<RouteCache> = LazyLock::new(RouteCache::default);
+
+fn record_request_uncached(route: &str, method: MethodLabel, status: u16, elapsed: f64) {
+    let route = route.to_owned();
+    metrics::counter!(
+        REQUESTS_TOTAL,
+        "method" => method.as_str(),
+        "route" => route.clone(),
+        "status" => status.to_string(),
+    )
+    .increment(1);
+    metrics::histogram!(REQUEST_DURATION, "method" => method.as_str(), "route" => route)
+        .record(elapsed);
+}
+
 /// Middleware recording `http_requests_total{method,route,status}` and
 /// `http_request_duration_seconds{method,route}` for every request.
 ///
 /// `route` is the matched route template (or `unmatched`), never the raw URI,
 /// and `method` is limited to the [`MethodLabel`] set, so label cardinality is
-/// bounded by the route table.
+/// bounded by the route table. The duration is the time until the response
+/// head is produced; the lifetime of a streamed body is recorded separately in
+/// `http_stream_duration_seconds{format}`.
+///
+/// Once the recorder is installed, metric handles are cached per route
+/// template, method and status, so the steady path allocates nothing in pjs
+/// code (the exporter's histogram storage still allocates a block every few
+/// samples). The first request of each series allocates. When an embedder owns
+/// the global recorder, every request resolves its handles again. Cached
+/// handles assume the exporter has no idle timeout (none is configured) and are
+/// resolved through [`metrics::with_recorder`]: a first record made inside
+/// `metrics::with_local_recorder` binds the cached handle to that local
+/// recorder for the whole process. pjs never installs local recorders.
 pub(crate) async fn request_metrics_middleware(request: Request, next: Next) -> Response {
-    let method = MethodLabel::from(request.method()).as_str();
-    let route = request.extensions().get::<MatchedPath>().map_or_else(
-        || UNMATCHED_ROUTE.to_owned(),
-        |path| path.as_str().to_owned(),
-    );
-    let started = std::time::Instant::now();
+    let method = MethodLabel::from(request.method());
+    let matched = request.extensions().get::<MatchedPath>().cloned();
+    let started = Instant::now();
 
     let response = next.run(request).await;
 
     let elapsed = started.elapsed().as_secs_f64();
-    metrics::counter!(
-        REQUESTS_TOTAL,
-        "method" => method,
-        "route" => route.clone(),
-        "status" => response.status().as_u16().to_string(),
-    )
-    .increment(1);
-    metrics::histogram!(REQUEST_DURATION, "method" => method, "route" => route).record(elapsed);
+    let route = matched
+        .as_ref()
+        .map_or(UNMATCHED_ROUTE, MatchedPath::as_str);
+    let status = response.status().as_u16();
+    if RECORDER.get().is_some() {
+        ROUTE_CACHE.record(route, method, status, elapsed);
+    } else {
+        record_request_uncached(route, method, status, elapsed);
+    }
     response
 }
 
@@ -432,11 +695,126 @@ mod tests {
     }
 
     #[test]
+    fn throttle_admits_again_exactly_at_the_interval() {
+        let throttle = GaugeRefreshThrottle::new();
+        assert!(throttle.try_acquire_at(0));
+        assert!(!throttle.try_acquire_at(GAUGE_REFRESH_INTERVAL_MS - 1));
+        assert!(throttle.try_acquire_at(GAUGE_REFRESH_INTERVAL_MS));
+    }
+
+    #[test]
+    fn concurrent_acquirers_admit_exactly_one() {
+        let throttle = GaugeRefreshThrottle::new();
+        let barrier = std::sync::Barrier::new(8);
+        let admitted = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        throttle.try_acquire_at(0)
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .map(|worker| worker.join().expect("worker joins"))
+                .filter(|admitted| *admitted)
+                .count()
+        });
+        assert_eq!(admitted, 1);
+    }
+
+    #[test]
     fn released_slot_is_available_again() {
         let throttle = GaugeRefreshThrottle::new();
         assert!(throttle.try_acquire());
         throttle.release();
         assert!(throttle.try_acquire());
+    }
+
+    fn local_handle() -> PrometheusHandle {
+        PrometheusBuilder::new().build_recorder().handle()
+    }
+
+    #[test]
+    fn failed_install_leaves_the_cell_empty_and_is_retried() {
+        let cell = OnceLock::new();
+        let lock = Mutex::new(());
+        let calls = AtomicU64::new(0);
+        let attempt = |succeed: bool| {
+            install_once(&cell, &lock, || {
+                calls.fetch_add(1, Ordering::Relaxed);
+                if succeed {
+                    Ok(local_handle())
+                } else {
+                    Err("busy")
+                }
+            })
+        };
+
+        assert!(attempt(false).is_err());
+        assert!(cell.get().is_none());
+        assert!(attempt(false).is_err());
+        assert!(attempt(true).is_ok());
+        assert!(cell.get().is_some());
+        assert!(attempt(false).is_ok());
+        assert_eq!(calls.load(Ordering::Relaxed), 3);
+    }
+
+    #[test]
+    fn concurrent_first_installs_run_the_closure_once() {
+        let cell = OnceLock::new();
+        let lock = Mutex::new(());
+        let calls = AtomicU64::new(0);
+        let barrier = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    install_once(&cell, &lock, || {
+                        calls.fetch_add(1, Ordering::Relaxed);
+                        Ok::<_, ()>(local_handle())
+                    })
+                    .expect("install succeeds");
+                });
+            }
+        });
+        assert_eq!(calls.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn cached_counter_fills_only_once_the_recorder_is_installed() {
+        static COUNTER: CachedCounter =
+            CachedCounter::new(|| metrics::counter!("pjs_test_cached_counter_total"));
+        let not_installed = OnceLock::new();
+        COUNTER.increment_with(1, &not_installed);
+        assert!(COUNTER.cell.get().is_none());
+
+        let installed = OnceLock::from(local_handle());
+        COUNTER.increment_with(1, &installed);
+        assert!(COUNTER.cell.get().is_some());
+    }
+
+    #[test]
+    fn route_cache_reuses_handles_and_reaches_the_recorder() {
+        let cache = RouteCache::default();
+        let recorder = PrometheusBuilder::new().build_recorder();
+        let handle = recorder.handle();
+        metrics::with_local_recorder(&recorder, || {
+            cache.record("/cached", MethodLabel::Get, 200, 0.01);
+            cache.record("/cached", MethodLabel::Get, 200, 0.02);
+            cache.record("/cached", MethodLabel::Post, 404, 0.03);
+        });
+
+        assert_eq!(cache.routes.len(), 1);
+        let series = cache.routes.get("/cached").expect("route cached");
+        assert_eq!(series.counters.read().len(), 2);
+        let body = handle.render();
+        let get_line = body
+            .lines()
+            .find(|line| line.starts_with("http_requests_total") && line.contains("\"GET\""))
+            .expect("GET series rendered");
+        assert!(get_line.ends_with(" 2"), "{body}");
     }
 
     #[test]

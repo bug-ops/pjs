@@ -30,6 +30,7 @@ import { HttpTransport } from '../transport/http.js';
 import { WebSocketTransport } from '../transport/websocket.js';
 import { SSETransport } from '../transport/sse.js';
 import { SHUTDOWN_EVENT, Transport } from '../transport/base.js';
+import { parseMaxStreamBytes } from '../transport/limits.js';
 
 /**
  * Main PJS client class providing high-level API for streaming JSON
@@ -249,7 +250,7 @@ export class PJSClient extends EventEmitter {
       bufferSize: config.bufferSize ?? 1024 * 1024, // 1MB
       priorityThreshold: config.priorityThreshold ?? Priority.Background,
       maxConcurrentStreams: config.maxConcurrentStreams ?? 10,
-      maxStreamBytes: config.maxStreamBytes ?? DEFAULT_MAX_STREAM_BYTES,
+      maxStreamBytes: parseMaxStreamBytes(config.maxStreamBytes ?? DEFAULT_MAX_STREAM_BYTES),
       stateDelivery: config.stateDelivery ?? 'live'
     };
   }

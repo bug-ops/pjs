@@ -194,12 +194,13 @@ impl PriorityStreamer {
     /// Iterative probe so a hostile nesting depth cannot overflow the stack
     /// in the recursive passes.
     fn check_depth(json: &JsonValue) -> std::result::Result<(), PlanError> {
+        fn is_container(value: &&JsonValue) -> bool {
+            matches!(value, JsonValue::Object(_) | JsonValue::Array(_))
+        }
+
         let mut stack = vec![(json, 0usize)];
         while let Some((value, depth)) = stack.pop() {
-            let depth = match value {
-                JsonValue::Object(_) | JsonValue::Array(_) => depth + 1,
-                _ => continue,
-            };
+            let depth = depth + 1;
             if depth > MAX_PATCH_PATH_DEPTH {
                 return Err(PlanError::PathTooDeep {
                     depth,
@@ -207,8 +208,12 @@ impl PriorityStreamer {
                 });
             }
             match value {
-                JsonValue::Object(map) => stack.extend(map.values().map(|v| (v, depth))),
-                JsonValue::Array(items) => stack.extend(items.iter().map(|v| (v, depth))),
+                JsonValue::Object(map) => {
+                    stack.extend(map.values().filter(is_container).map(|v| (v, depth)))
+                }
+                JsonValue::Array(items) => {
+                    stack.extend(items.iter().filter(is_container).map(|v| (v, depth)))
+                }
                 _ => {}
             }
         }

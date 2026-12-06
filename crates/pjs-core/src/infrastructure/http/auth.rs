@@ -35,16 +35,20 @@
 //! signature scheme is replaceable and no `jsonwebtoken` type appears in the layer API.
 //! The bundled `JsonWebTokenVerifier` adapter (feature `http-auth-jwt`) supports:
 //!
-//! - **HS256/HS384/HS512 with a secret of at least 256 bits**: symmetric, post-quantum
-//!   safe, and the recommended choice.
+//! - **HS256/HS384/HS512 with a secret of at least 256, 384 or 512 bits**: symmetric,
+//!   post-quantum safe. A shorter secret is refused at construction.
 //! - **RS\*, PS\*, ES\*, EdDSA**: classical-only, so a cryptographically relevant quantum
-//!   computer could recover the issuer key and forge tokens. An ML-DSA (RFC 9964)
-//!   verifier can be supplied as another [`TokenVerifier`] without breaking this API.
+//!   computer could recover the issuer key and forge tokens.
+//!
+//! With feature `http-auth-ml-dsa`, `MlDsaVerifier` verifies ML-DSA (FIPS 204, RFC 9964)
+//! tokens and `MlDsaSigningKey` issues them. This is the post-quantum choice when
+//! asymmetric key distribution is required.
 //!
 //! # Feature gates
 //!
 //! The entire module is gated behind `#[cfg(feature = "http-server")]`.
-//! `JsonWebTokenVerifier` is additionally gated behind `#[cfg(feature = "http-auth-jwt")]`.
+//! `JsonWebTokenVerifier` is additionally gated behind `#[cfg(feature = "http-auth-jwt")]`,
+//! and the ML-DSA types behind `#[cfg(feature = "http-auth-ml-dsa")]`.
 
 #[cfg(feature = "http-server")]
 mod inner {
@@ -504,7 +508,9 @@ mod inner {
     #[cfg(feature = "http-auth-jwt")]
     mod jsonwebtoken_adapter {
         use super::{TokenRejected, TokenVerifier};
-        use jsonwebtoken::{DecodingKey, Validation, crypto::CryptoProvider};
+        use jsonwebtoken::{
+            Algorithm, AlgorithmFamily, DecodingKey, Validation, crypto::CryptoProvider,
+        };
         use serde::de::DeserializeOwned;
         use std::{fmt, marker::PhantomData};
 
@@ -542,7 +548,11 @@ mod inner {
         /// - `RS*`, `PS*`, `ES*` and `EdDSA` are classical-only: a cryptographically
         ///   relevant quantum computer can recover the issuer key from its public key
         ///   and forge tokens. Use them only when asymmetric key distribution is a hard
-        ///   requirement, and track the ML-DSA (RFC 9964) verifier follow-up to #804.
+        ///   requirement, and prefer the post-quantum `MlDsaVerifier` (feature
+        ///   `http-auth-ml-dsa`, RFC 9964) when the issuer can sign with ML-DSA.
+        ///
+        /// An HMAC secret shorter than RFC 7518 section 3.2 requires (32, 48 or 64 bytes
+        /// for HS256, HS384 or HS512) is refused at construction.
         ///
         /// # Examples
         ///
@@ -580,6 +590,16 @@ mod inner {
             /// `jsonwebtoken` backend (for example `rust_crypto` next to `aws_lc_rs`);
             /// without a default, every token verification would panic. Call
             /// `jsonwebtoken::crypto::CryptoProvider::install_default()` first.
+            ///
+            /// Returns [`JsonWebTokenVerifierError::HmacSecretTooShort`] when the key is
+            /// an HMAC secret shorter than the floor of `validation.algorithms`. The
+            /// floor is set by the strictest allowed HS algorithm (HS256 32 bytes, HS384
+            /// 48, HS512 64), so `[HS256, HS512]` needs 64 bytes. A list without any HS
+            /// entry (empty, or only asymmetric algorithms) uses the HS256 floor of 32
+            /// bytes; `jsonwebtoken` itself does not reject that pairing at construction,
+            /// it only fails every token at verification. The length is that of the
+            /// decoded secret, so a key from `DecodingKey::from_base64_secret` is
+            /// measured after decoding.
             pub fn new(
                 decoding_key: DecodingKey,
                 validation: Validation,
@@ -587,12 +607,37 @@ mod inner {
                 if CryptoProvider::try_get_default().is_none() {
                     return Err(JsonWebTokenVerifierError::NoCryptoProvider);
                 }
+                if decoding_key.family() == AlgorithmFamily::Hmac
+                    && let Ok(secret) = decoding_key.try_get_as_bytes()
+                {
+                    let required_bytes = hmac_minimum_bytes(&validation.algorithms);
+                    if secret.len() < required_bytes {
+                        return Err(JsonWebTokenVerifierError::HmacSecretTooShort {
+                            required_bytes,
+                            actual_bytes: secret.len(),
+                        });
+                    }
+                }
                 Ok(Self {
                     decoding_key,
                     validation,
                     _claims: PhantomData,
                 })
             }
+        }
+
+        /// Strongest minimum over the allowed HMAC algorithms; 32 bytes when none is listed.
+        fn hmac_minimum_bytes(algorithms: &[Algorithm]) -> usize {
+            algorithms
+                .iter()
+                .filter_map(|algorithm| match algorithm {
+                    Algorithm::HS256 => Some(32),
+                    Algorithm::HS384 => Some(48),
+                    Algorithm::HS512 => Some(64),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(32)
         }
 
         impl<C> fmt::Debug for JsonWebTokenVerifier<C> {
@@ -790,6 +835,40 @@ mod inner {
                     &EncodingKey::from_secret(secret).unwrap(),
                 )
                 .unwrap()
+            }
+
+            #[test]
+            fn hmac_floor_is_measured_on_the_decoded_base64_secret() {
+                // 30 'k' bytes encode to ten "a2tr" groups; the tail adds the 31st or 32nd.
+                let new = |tail: &str| {
+                    let secret = format!("{}{tail}", "a2tr".repeat(10));
+                    JsonWebTokenVerifier::<Claims>::new(
+                        DecodingKey::from_base64_secret(&secret).unwrap(),
+                        Validation::new(Algorithm::HS256),
+                    )
+                };
+
+                assert!(new("a2s=").is_ok());
+                assert_eq!(
+                    new("aw==").err(),
+                    Some(JsonWebTokenVerifierError::HmacSecretTooShort {
+                        required_bytes: 32,
+                        actual_bytes: 31,
+                    })
+                );
+            }
+
+            #[test]
+            fn hmac_key_with_only_asymmetric_algorithms_uses_the_32_byte_floor() {
+                let new = |len: usize| {
+                    JsonWebTokenVerifier::<Claims>::new(
+                        DecodingKey::from_secret(&vec![b'k'; len]).unwrap(),
+                        Validation::new(Algorithm::RS256),
+                    )
+                };
+
+                assert!(new(32).is_ok());
+                assert!(new(31).is_err());
             }
 
             #[test]
