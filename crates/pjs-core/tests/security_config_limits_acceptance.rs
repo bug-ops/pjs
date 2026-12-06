@@ -1,6 +1,11 @@
 //! Acceptance tests for #613 (parser enforces JSON limits), #614 (stricter
 //! `SecurityConfig::validate`).
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use core::assert_matches;
 use pjson_rs::config::ConfigError;
 use pjson_rs::{DomainError, LazyParser, SecurityConfig, Validate, ZeroCopyParser};

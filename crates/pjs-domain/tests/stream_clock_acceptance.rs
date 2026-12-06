@@ -3,6 +3,11 @@
 //! fake clock drives `created_at`, `updated_at`, `completed_at`, `duration()`
 //! and the timestamps of the frames the stream builds.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};

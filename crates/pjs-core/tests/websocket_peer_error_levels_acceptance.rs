@@ -7,6 +7,10 @@
 //! `ERROR`) cannot be provoked from a client; it needs an in-module unit test
 //! of `SocketErrorClass::of`.
 #![cfg(all(feature = "websocket-server", feature = "websocket-client"))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::io::Write;
 use std::net::SocketAddr;
@@ -110,7 +114,10 @@ async fn a_connection_reset_is_logged_at_info_as_a_peer_disconnect() {
     let tcp = raw_upgrade(addr).await;
 
     // Linger of zero makes the drop send an RST instead of a FIN.
-    #[allow(deprecated)]
+    #[expect(
+        deprecated,
+        reason = "set_linger is the only way to force an RST on drop"
+    )]
     tcp.set_linger(Some(Duration::ZERO)).expect("linger");
     drop(tcp);
     tokio::time::sleep(Duration::from_millis(400)).await;

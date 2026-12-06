@@ -3,6 +3,11 @@
 //! handling (session byte cap, depth cap, completion) and the `request_stream`
 //! option defaults.
 #![cfg(all(feature = "websocket-server", feature = "websocket-client"))]
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;

@@ -2,6 +2,11 @@
 //! #750-#753: heuristic boundaries, per-stream priority rules, `Hash for
 //! Frame`, frame decoding extras, and `chunk_patches_for_commit` at `usize::MAX`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 

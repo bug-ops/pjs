@@ -89,10 +89,15 @@ pub struct StreamerConfig {
     pub max_patch_size: NonZeroUsize,
 }
 
+const DEFAULT_MAX_PATCH_SIZE: NonZeroUsize = match NonZeroUsize::new(100) {
+    Some(size) => size,
+    None => unreachable!(),
+};
+
 impl Default for StreamerConfig {
     fn default() -> Self {
         Self {
-            max_patch_size: NonZeroUsize::new(100).expect("100 is non-zero"),
+            max_patch_size: DEFAULT_MAX_PATCH_SIZE,
         }
     }
 }

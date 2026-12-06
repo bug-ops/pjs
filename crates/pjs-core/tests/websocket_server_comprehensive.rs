@@ -11,6 +11,10 @@
 // Coverage target: 60%+ for Infrastructure Layer
 
 #![cfg(feature = "websocket-server")]
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use core::assert_matches;
 use pjson_rs::{

@@ -11,6 +11,10 @@
     feature = "compression",
     feature = "partial-parse"
 ))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use core::assert_matches;
 use std::error::Error as StdError;

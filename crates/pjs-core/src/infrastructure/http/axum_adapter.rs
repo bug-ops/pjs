@@ -450,6 +450,10 @@ impl From<SessionHealth> for SessionHealthResponse {
 /// [`create_pjs_router_with_rate_limit_and_auth`] — API key and JWT layers are
 /// available in [`crate::infrastructure::http::auth`]
 /// (`ApiKeyAuthLayer`, `JwtAuthLayer`).
+#[expect(
+    clippy::expect_used,
+    reason = "the default HttpServerConfig always yields a valid CORS layer"
+)]
 pub fn create_pjs_router<R, P, S>() -> Router<PjsAppState<R, P, S>>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
@@ -507,6 +511,10 @@ where
 /// [`RateLimitMiddleware::with_trusted_proxies`](crate::infrastructure::http::middleware::RateLimitMiddleware::with_trusted_proxies).
 /// Returns 429 Too Many Requests with Retry-After header when limit exceeded.
 /// Adds X-RateLimit-* headers per RFC 6585.
+#[expect(
+    clippy::expect_used,
+    reason = "the default HttpServerConfig always yields a valid CORS layer"
+)]
 pub fn create_pjs_router_with_rate_limit<R, P, S>(
     rate_limit_middleware: RateLimitMiddleware,
 ) -> Router<PjsAppState<R, P, S>>

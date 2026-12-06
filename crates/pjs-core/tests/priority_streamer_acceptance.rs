@@ -1,7 +1,12 @@
 //! Acceptance tests for #750: `PriorityStreamer` prices every `Set` and
 //! `Append` patch with the shared `compute_priority` heuristic, so a document
 //! is ordered the same way on every transport, and its frames still rebuild
-//! the input at any depth (spec 031).
+//! the input up to the maximum accepted depth (spec 031).
+
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use pjson_rs::domain::value_objects::{JsonPath, Priority};
 use pjson_rs::stream::JsonReconstructor;
@@ -184,10 +189,10 @@ fn deeply_nested(levels: usize) -> Value {
 }
 
 #[test]
-fn analyze_frames_rebuild_the_input_at_any_depth() {
+fn analyze_frames_rebuild_the_input_at_the_maximum_depth() {
     for document in [
         json!({"state": "ok", "o": {"id": [1, 2], "n": {"deep": [true]}}, "big": (0..120).collect::<Vec<_>>()}),
-        deeply_nested(200),
+        deeply_nested(126),
     ] {
         let mut plan = plan_of(&document);
         assert!(!patches(&plan).is_empty());

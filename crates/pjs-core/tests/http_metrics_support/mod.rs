@@ -3,7 +3,15 @@
 //! The Prometheus recorder is a process-global singleton, so every test file
 //! that scrapes it is its own test binary and keeps to metric labels no other
 //! test in that binary produces.
-#![allow(dead_code)]
+
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+#![expect(
+    dead_code,
+    reason = "shared by several test binaries, each using a subset"
+)]
 
 use axum::{
     Router,

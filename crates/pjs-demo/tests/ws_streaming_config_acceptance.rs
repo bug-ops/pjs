@@ -1,6 +1,11 @@
 //! Acceptance tests for #609 (per-stream config is applied, validated and defaulted) and
 //! #610 (`/metrics` totals are lifetime counters) on `websocket-streaming-server`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 

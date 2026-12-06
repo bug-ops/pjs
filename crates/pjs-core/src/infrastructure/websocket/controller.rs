@@ -265,6 +265,7 @@ async fn plan_stream_offloaded(
 ///
 /// A panic in `plan` is propagated to the caller. A cancelled blocking task
 /// (only while the runtime shuts down) leaves this future pending forever.
+#[expect(clippy::expect_used, reason = "the plan semaphore is never closed")]
 async fn offload_plan<F>(permits: Arc<Semaphore>, plan: F) -> Result<Plan, PlanError>
 where
     F: FnOnce() -> Result<Plan, PlanError> + Send + 'static,

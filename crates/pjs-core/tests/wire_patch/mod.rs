@@ -1,7 +1,12 @@
 //! Reference applier for the `StreamPatch` wire grammar, shared by the #624
 //! acceptance tests. It works on the raw JSON form `[op, path, arg]` so the
 //! tests do not depend on the Rust layout of `WirePatch`.
-#![allow(dead_code)]
+
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use serde_json::{Map, Value};
 

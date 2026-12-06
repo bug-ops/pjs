@@ -4,6 +4,10 @@
 //! `ShutdownSignal` with `serve_with_limits`. The delayed-callback hand-off race is a
 //! developer-owned `#[cfg(test)]` unit test in `server.rs`.
 #![cfg(all(feature = "http-server", feature = "websocket-server"))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::net::SocketAddr;
 use std::sync::Arc;

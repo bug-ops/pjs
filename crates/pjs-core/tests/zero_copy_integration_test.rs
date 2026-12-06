@@ -3,8 +3,6 @@
 //! These tests verify that the zero-copy parser works correctly with
 //! the rest of the PJS system and provides the expected performance benefits.
 
-#![allow(clippy::uninlined_format_args)]
-
 use pjson_rs::parser::{BufferSize, LazyJsonValue, LazyParser, ZeroCopyParser, global_buffer_pool};
 
 #[tokio::test]

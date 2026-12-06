@@ -4,6 +4,8 @@
 //! the priority-priced traversal (`extract_prioritized_patches`) and the
 //! chunking commit (`commit_patch_frames`).
 
+#![expect(clippy::expect_used, reason = "benchmark harness")]
+
 use criterion::{BatchSize, Criterion, Throughput, criterion_group, criterion_main};
 use pjson_rs_domain::Stream;
 use pjson_rs_domain::entities::stream::StreamConfig;

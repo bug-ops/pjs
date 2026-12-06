@@ -654,10 +654,10 @@ impl GatInMemoryStreamStore {
         }
 
         // Apply status filter
-        if let Some(statuses) = filter.statuses() {
-            if !statuses.as_slice().contains(stream.state()) {
-                return false;
-            }
+        if let Some(statuses) = filter.statuses()
+            && !statuses.as_slice().contains(stream.state())
+        {
+            return false;
         }
 
         // Apply time filter

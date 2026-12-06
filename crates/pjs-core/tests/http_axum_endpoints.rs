@@ -3,6 +3,10 @@
 //! Tests all 8 REST endpoints end-to-end using tower::ServiceExt::oneshot
 
 #![cfg(feature = "http-server")]
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 mod common;
 

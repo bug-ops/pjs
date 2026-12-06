@@ -2,6 +2,11 @@
 //! buffers before it fails on the budget, so one size class cannot starve the
 //! others. It still fails when checked-out buffers alone fill the budget.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs::config::{SecurityConfig, Validate};
 use pjson_rs::domain::DomainError;
 use pjson_rs::parser::{BufferPool, BufferSize, PooledBuffer};

@@ -689,6 +689,10 @@ pub enum SimdType {
     Neon,
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "Clone cannot return an error; allocation failure of a same-size block is treated as fatal"
+)]
 impl Clone for AlignedBuffer {
     fn clone(&self) -> Self {
         let mut new_buffer =
@@ -1500,13 +1504,10 @@ mod tests {
         // Note: We can't easily test incompatible alignments since the allocator
         // might provide better alignment than requested for performance reasons.
         // Instead, test the requested alignment vs required alignment directly.
-        #[allow(clippy::assertions_on_constants)]
-        {
-            assert!(64 >= 16); // SSE compatible
-            assert!(64 >= 32); // AVX2 compatible
-            assert!(64 >= 64); // AVX512 compatible
-            assert!(64 >= 16); // NEON compatible
-        }
+        let requested = buffer_64.alignment();
+        assert!(requested >= 16); // SSE compatible
+        assert!(requested >= 32); // AVX2 compatible
+        assert!(requested >= 64); // AVX512 compatible
 
         let buffer_16 = AlignedBuffer::new(1024, 16).unwrap();
 
@@ -1519,12 +1520,10 @@ mod tests {
 
         // Note: actual_alignment() might be higher than 16 due to allocator behavior
         // so we can't reliably test incompatibility. Instead verify logic:
-        #[allow(clippy::assertions_on_constants)]
-        {
-            assert!(16 >= 16); // SSE requirement met
-            assert!(16 < 32); // AVX2 requirement NOT met by requested alignment
-            assert!(16 < 64); // AVX512 requirement NOT met by requested alignment
-        }
+        let requested = buffer_16.alignment();
+        assert!(requested >= 16); // SSE requirement met
+        assert!(requested < 32); // AVX2 requirement NOT met by requested alignment
+        assert!(requested < 64); // AVX512 requirement NOT met by requested alignment
     }
 
     #[test]

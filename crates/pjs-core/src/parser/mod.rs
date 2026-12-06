@@ -10,6 +10,10 @@ pub use partial::{
     StreamingHint,
 };
 
+#[expect(
+    unsafe_code,
+    reason = "SimdAligned implements `Allocator` and AlignedBuffer exposes `set_len`; each block carries a SAFETY comment"
+)]
 pub mod buffer_pool;
 pub mod simd;
 pub mod zero_copy;

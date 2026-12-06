@@ -5,6 +5,11 @@
 //! concurrent connection attempt for an already-bound session instead of
 //! silently fanning the stream out to both.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::net::SocketAddr;
 
 use futures::StreamExt;

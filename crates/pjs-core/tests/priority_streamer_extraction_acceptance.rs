@@ -5,6 +5,11 @@
 //! algorithm reached at the same point. The previous algorithm is reproduced
 //! below as the oracle.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs::domain::value_objects::{JsonPath, Priority};
 use pjson_rs::stream::JsonReconstructor;
 use pjson_rs::stream::patch::WirePatch;
@@ -453,9 +458,9 @@ fn analyze_prices_appends_by_their_depth() {
 }
 
 #[test]
-fn analyze_frames_still_rebuild_a_deep_document_after_set_elimination() {
+fn analyze_frames_still_rebuild_a_maximum_depth_document_after_set_elimination() {
     let document = nested(
-        &["k"; 200],
+        &["k"; 126],
         json!({"list": (0..40).collect::<Vec<_>>(), "id": 1}),
     );
     let plan = plan_of(&document);

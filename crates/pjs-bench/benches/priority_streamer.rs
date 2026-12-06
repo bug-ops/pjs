@@ -2,6 +2,8 @@
 //!
 //! Wide: one object with many scalar leaves. Deep: a chain of nested objects.
 
+#![expect(clippy::expect_used, reason = "benchmark harness")]
+
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use pjson_rs::PriorityStreamer;
 use serde_json::{Map, Value, json};

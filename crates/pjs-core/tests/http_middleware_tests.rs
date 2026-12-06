@@ -10,6 +10,11 @@
 //! - `create_pjs_router_with_rate_limit_and_auth` — rate limit wraps auth
 
 #![cfg(feature = "http-server")]
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 mod common;
 

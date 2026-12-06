@@ -5,6 +5,8 @@
 //! - Zero Box<dyn Future> allocations
 //! - Lock-free DashMap operations
 
+#![expect(clippy::unwrap_used, reason = "benchmark harness")]
+
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use jiff::{SignedDuration, Timestamp};
 use pjson_rs::{

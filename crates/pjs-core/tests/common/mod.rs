@@ -2,7 +2,14 @@
 //!
 //! Provides reusable GAT-based mocks for testing across multiple test files
 
-#![allow(dead_code)]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+#![expect(
+    dead_code,
+    reason = "shared by several test binaries, each using a subset"
+)]
 
 use pjson_rs::domain::{
     aggregates::StreamSession,

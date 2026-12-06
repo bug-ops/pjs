@@ -4,6 +4,11 @@
 //!
 //! Driven through JSON only, so the assertions do not name the timestamp type.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs_domain::{DomainEvent, Frame};
 
 const STREAM: &str = "22222222-2222-4222-8222-222222222222";

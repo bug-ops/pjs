@@ -6,6 +6,10 @@
 //! time: the first poll is `Pending` exactly when planning goes off-thread, and
 //! `Ready` when it runs inline. No timing or tick counting is involved.
 #![cfg(feature = "websocket-server")]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::{future::Future, pin::pin, sync::mpsc, task::Poll, time::Duration};
 

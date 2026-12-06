@@ -5,6 +5,8 @@
 //! `aligned_buffer`: allocate/free, `extend_from_slice` fill and `reserve` growth,
 //! 1 KiB to 1 MiB.
 
+#![expect(clippy::expect_used, reason = "benchmark harness")]
+
 use criterion::{BatchSize, BenchmarkId, Criterion, criterion_group, criterion_main};
 use pjson_rs::parser::{BufferPool, BufferSize, buffer_pool::AlignedBuffer};
 use std::hint::black_box;

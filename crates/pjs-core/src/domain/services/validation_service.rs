@@ -492,7 +492,10 @@ impl ValidationService {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "recursive validator threads schema, path and limit state explicitly"
+    )]
     fn validate_array(
         &self,
         data: &JsonData,
@@ -558,6 +561,7 @@ impl ValidationService {
                 path_buffer.push_str(path);
                 path_buffer.push('[');
                 use std::fmt::Write;
+                #[expect(clippy::unwrap_used, reason = "fmt::Write for String never fails")]
                 write!(&mut path_buffer, "{}", i).unwrap();
                 path_buffer.push(']');
 

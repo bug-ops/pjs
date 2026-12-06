@@ -3,6 +3,12 @@
 //! `SessionConfig` has no inert `enable_compression`, and a `StreamSession`
 //! hands its injected clock to the streams it creates.
 
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 

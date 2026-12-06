@@ -4,6 +4,7 @@
 //! This crate provides zero-copy JSON parsing, priority-based streaming,
 //! and schema-aware compression.
 
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod application;

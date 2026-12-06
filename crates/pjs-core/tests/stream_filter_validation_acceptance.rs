@@ -3,6 +3,11 @@
 //! API frozen in the architect plan ("Frozen #604 API"); failures assert the
 //! `DomainError::InvalidInput` variant, not its text.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use core::assert_matches;
 use jiff::{SignedDuration, Timestamp};
 use pjson_rs::domain::DomainError;

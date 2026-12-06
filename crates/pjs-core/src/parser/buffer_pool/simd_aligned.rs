@@ -53,8 +53,10 @@ unsafe impl Allocator for SimdAligned {
     }
 
     unsafe fn deallocate(&self, ptr: NonNull<u8>, layout: Layout) {
-        // SAFETY: the caller guarantees `ptr` was allocated by `self` with `layout`.
-        unsafe { Global.deallocate(ptr, self.widen_allocated(layout)) }
+        // SAFETY: the caller guarantees `layout` is the one `ptr` was allocated with.
+        let layout = unsafe { self.widen_allocated(layout) };
+        // SAFETY: `ptr` was allocated by `self`, hence by `Global` with the widened layout.
+        unsafe { Global.deallocate(ptr, layout) }
     }
 
     unsafe fn grow(
@@ -64,9 +66,11 @@ unsafe impl Allocator for SimdAligned {
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
         let new_layout = self.widen(new_layout)?;
-        // SAFETY: the caller guarantees `ptr` is a block of `self` currently fitting
-        // `old_layout`, and `new_layout.size() >= old_layout.size()`; widening keeps both.
-        unsafe { Global.grow(ptr, self.widen_allocated(old_layout), new_layout) }
+        // SAFETY: the caller guarantees `old_layout` is the one `ptr` was allocated with.
+        let old_layout = unsafe { self.widen_allocated(old_layout) };
+        // SAFETY: `ptr` is a block of `self`, hence of `Global` fitting the widened
+        // `old_layout`; the size relation to `new_layout` is the caller's and widening keeps it.
+        unsafe { Global.grow(ptr, old_layout, new_layout) }
     }
 
     unsafe fn grow_zeroed(
@@ -76,8 +80,11 @@ unsafe impl Allocator for SimdAligned {
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
         let new_layout = self.widen(new_layout)?;
-        // SAFETY: same contract as `grow`.
-        unsafe { Global.grow_zeroed(ptr, self.widen_allocated(old_layout), new_layout) }
+        // SAFETY: the caller guarantees `old_layout` is the one `ptr` was allocated with.
+        let old_layout = unsafe { self.widen_allocated(old_layout) };
+        // SAFETY: `ptr` is a block of `self`, hence of `Global` fitting the widened
+        // `old_layout`; the size relation to `new_layout` is the caller's and widening keeps it.
+        unsafe { Global.grow_zeroed(ptr, old_layout, new_layout) }
     }
 
     unsafe fn shrink(
@@ -87,9 +94,11 @@ unsafe impl Allocator for SimdAligned {
         new_layout: Layout,
     ) -> Result<NonNull<[u8]>, AllocError> {
         let new_layout = self.widen(new_layout)?;
-        // SAFETY: the caller guarantees `ptr` is a block of `self` currently fitting
-        // `old_layout`, and `new_layout.size() <= old_layout.size()`; widening keeps both.
-        unsafe { Global.shrink(ptr, self.widen_allocated(old_layout), new_layout) }
+        // SAFETY: the caller guarantees `old_layout` is the one `ptr` was allocated with.
+        let old_layout = unsafe { self.widen_allocated(old_layout) };
+        // SAFETY: `ptr` is a block of `self`, hence of `Global` fitting the widened
+        // `old_layout`; the size relation to `new_layout` is the caller's and widening keeps it.
+        unsafe { Global.shrink(ptr, old_layout, new_layout) }
     }
 }
 

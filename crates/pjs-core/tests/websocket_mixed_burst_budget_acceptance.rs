@@ -3,6 +3,10 @@
 //! budget (burst of 5) three texts plus three pings exceed it, although
 //! neither kind alone would.
 #![cfg(all(feature = "websocket-server", feature = "websocket-client"))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::net::SocketAddr;
 use std::sync::Arc;

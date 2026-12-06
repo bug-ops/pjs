@@ -6,6 +6,11 @@
 //! `pub(super) fn exceeds_size(value: &Value, limit: usize) -> bool` in
 //! `planner.rs`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use super::planner::exceeds_size;
 use serde_json::{Value, json};
 

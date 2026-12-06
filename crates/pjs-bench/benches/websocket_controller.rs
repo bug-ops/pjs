@@ -14,6 +14,8 @@
 //!   500 connections from 1, 4, 8 and 16 concurrent tasks, the proxy for the
 //!   per-frame `release_sent` write lock.
 
+#![expect(clippy::expect_used, reason = "benchmark harness")]
+
 use std::{
     hint::black_box,
     sync::Arc,

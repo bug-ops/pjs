@@ -2,6 +2,10 @@
 //! disconnect without a closing handshake, invalid UTF-8 in a text frame) are
 //! not logged at `ERROR`; that level is kept for server-side faults.
 #![cfg(all(feature = "websocket-server", feature = "websocket-client"))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::io::Write;
 use std::net::SocketAddr;

@@ -342,24 +342,19 @@ where
             }
             handle.run_upkeep();
             let body = handle.render();
-            axum::response::Response::builder()
-                .status(axum::http::StatusCode::OK)
-                .header(
-                    axum::http::header::CONTENT_TYPE,
-                    "text/plain; version=0.0.4; charset=utf-8",
-                )
-                .body(axum::body::Body::from(body))
-                .unwrap_or_else(|_| {
-                    axum::response::Response::builder()
-                        .status(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
-                        .body(axum::body::Body::empty())
-                        .expect("infallible empty response")
-                })
+            let mut response = Response::new(axum::body::Body::from(body));
+            response.headers_mut().insert(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("text/plain; version=0.0.4; charset=utf-8"),
+            );
+            response
         }
-        Err(_) => axum::response::Response::builder()
-            .status(axum::http::StatusCode::INTERNAL_SERVER_ERROR)
-            .body(axum::body::Body::from("metrics recorder unavailable"))
-            .expect("infallible error response"),
+        Err(_) => {
+            let mut response =
+                Response::new(axum::body::Body::from("metrics recorder unavailable"));
+            *response.status_mut() = axum::http::StatusCode::INTERNAL_SERVER_ERROR;
+            response
+        }
     }
 }
 

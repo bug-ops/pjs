@@ -36,7 +36,10 @@ where
     event_publisher: Arc<P>,
     #[cfg_attr(
         not(all(feature = "compression", not(target_arch = "wasm32"))),
-        allow(dead_code)
+        expect(
+            dead_code,
+            reason = "read only by the compression-gated dictionary path"
+        )
     )]
     dictionary_store: Arc<dyn DictionaryStore>,
     frame_store: Arc<F>,

@@ -3,6 +3,11 @@
 //! with `u64` counters and one consistent timing source, and
 //! `ProcessResult::PatchesApplied` no longer carries a redundant `count`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs::Error;
 use pjson_rs::domain::value_objects::{JsonPath, Priority};
 use pjson_rs::error::FrameSequenceError;

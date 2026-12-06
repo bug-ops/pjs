@@ -2,6 +2,8 @@
 //!
 //! Simplified version that focuses on the core parsing capabilities
 
+#![expect(clippy::unwrap_used, reason = "benchmark harness")]
+
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use serde_json::Value;
 use std::hint::black_box;

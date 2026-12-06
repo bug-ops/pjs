@@ -5,6 +5,11 @@
 //! this drives the behavior end-to-end through the public router instead of
 //! unit-testing the parser directly.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::net::SocketAddr;
 use std::time::Duration;
 

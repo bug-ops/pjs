@@ -6,6 +6,11 @@
 //! bounded channel, with paused tokio time, so the tests are deterministic.
 //! Patch content is checked on the JSON wire form with a reference applier.
 #![cfg(feature = "websocket-server")]
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::collections::HashMap;
 use std::num::NonZeroU32;

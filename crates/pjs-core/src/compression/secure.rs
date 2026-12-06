@@ -197,7 +197,10 @@ pub struct SecureCompressedData {
 pub struct SecureCompressor {
     detector: CompressionBombDetector,
     codec: ByteCodec,
-    #[cfg_attr(not(feature = "compression"), allow(dead_code))]
+    #[cfg_attr(
+        not(feature = "compression"),
+        expect(dead_code, reason = "read only by the compression-gated codec path")
+    )]
     quality: CompressionQuality,
 }
 

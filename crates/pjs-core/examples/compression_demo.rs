@@ -3,8 +3,6 @@
 //! Shows how PJS protocol can optimize bandwidth usage through intelligent
 //! compression strategies based on JSON schema analysis.
 
-#![allow(clippy::uninlined_format_args)]
-
 use pjson_rs::{
     CompressionStrategy, Priority, SchemaAnalyzer, SchemaCompressor, StreamFrame,
     StreamingCompressor,
@@ -75,7 +73,7 @@ fn demo_basic_schema_analysis() -> Result<(), Box<dyn std::error::Error>> {
     let strategy = analyzer.analyze(&sample_data)?;
 
     println!("📊 Analyzed data structure:");
-    let products_len = sample_data["products"].as_array().unwrap().len();
+    let products_len = sample_data["products"].as_array().map_or(0, Vec::len);
     println!("   - Products: {products_len} items");
     println!("   - Detected strategy: {strategy:?}");
 
@@ -340,7 +338,7 @@ fn demo_realworld_patterns() -> Result<(), Box<dyn std::error::Error>> {
     println!("   - Original size: {} bytes", original_size);
     println!(
         "   - Users count: {}",
-        api_response["data"]["users"].as_array().unwrap().len()
+        api_response["data"]["users"].as_array().map_or(0, Vec::len)
     );
     println!("   - Detected strategy: {strategy:?}");
     println!("   - Optimized strategy: {:?}", optimized_strategy);

@@ -965,7 +965,6 @@ impl StreamSession {
                         continue;
                     };
                     stream.cancel()?;
-                    drop(stream);
                     self.add_stream_cancelled_event(stream_id);
                 }
 

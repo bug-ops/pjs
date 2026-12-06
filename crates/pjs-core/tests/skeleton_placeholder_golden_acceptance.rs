@@ -5,6 +5,11 @@
 //! shared `services::skeleton` function is pinned in
 //! `pjs-domain/tests/skeleton_service_acceptance.rs`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs::stream::priority::{PriorityStreamFrame, PriorityStreamer};
 use pjson_rs_domain::Stream;
 use pjson_rs_domain::entities::frame::FrameBody;

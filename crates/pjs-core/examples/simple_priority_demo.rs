@@ -2,8 +2,6 @@
 //!
 //! Demonstrates basic PJS functionality with working API
 
-#![allow(clippy::uninlined_format_args)]
-
 use pjson_rs::{Priority, StreamFrame, StreamProcessor, StreamProcessorConfig};
 use serde_json::json;
 
@@ -56,7 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "logs": []
             }
         }),
-        priority: Priority::new(100).unwrap(),
+        priority: Priority::new(100)?,
         metadata: std::collections::HashMap::new(),
     };
 
@@ -68,7 +66,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "charts": sample_data["dashboard"]["charts"]
             }
         }),
-        priority: Priority::new(70).unwrap(),
+        priority: Priority::new(70)?,
         metadata: std::collections::HashMap::new(),
     };
 
@@ -79,7 +77,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "logs": sample_data["dashboard"]["logs"]
             }
         }),
-        priority: Priority::new(30).unwrap(),
+        priority: Priority::new(30)?,
         metadata: std::collections::HashMap::new(),
     };
 

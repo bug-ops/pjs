@@ -3,6 +3,10 @@
 //! ignored; the key is never serialized.
 
 #![cfg(any(feature = "websocket-server", feature = "websocket-client"))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use pjson_rs::domain::SessionId;
 use pjson_rs::infrastructure::websocket::{MaxFrameSize, StreamOptions, WsMessage};

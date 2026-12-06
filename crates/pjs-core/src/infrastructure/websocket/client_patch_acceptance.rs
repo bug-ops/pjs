@@ -5,6 +5,11 @@
 //! `mod.rs`). It needs `ClientStreamSession`, `new`, `apply_patches` and the
 //! `reconstructed_*` fields to be `pub(super)`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use super::client::ClientStreamSession;
 use super::protocol::{Framing, WirePatch, apply_patch};
 use crate::domain::SessionId;

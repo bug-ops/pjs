@@ -7,6 +7,10 @@
 //! (same repository) each time it needs current values.
 
 #![cfg(all(feature = "http-server", feature = "metrics"))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 mod common;
 mod http_metrics_support;

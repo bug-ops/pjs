@@ -84,6 +84,8 @@
 //! fixture (`cargo bench -p pjs-bench --bench http_streaming -- --save-baseline <name>`)
 //! and compare with `--baseline <name>` afterward.
 
+#![expect(clippy::unwrap_used, reason = "benchmark harness")]
+
 use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use futures::{StreamExt, stream};
 use pjson_rs::domain::entities::Frame;

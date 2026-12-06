@@ -895,7 +895,7 @@ jobs:
   # Machine-checks the SAFETY invariants of the only `unsafe` in pjs-core
   # (raw alloc/realloc/dealloc, Send/Sync impls, set_len).
   miri:
-    name: Miri (buffer_pool, aligned_alloc)
+    name: Miri (buffer_pool)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [changes]
@@ -925,7 +925,7 @@ jobs:
       - name: Run Miri
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-ignore-leaks"
-        run: cargo miri test -p pjson-rs --lib -- parser::buffer_pool parser::aligned_alloc
+        run: cargo miri test -p pjson-rs --lib -- parser::buffer_pool
 
   # Report-only (#736, ADR-002): deliberately outside `ci-success` until the
   # run-to-run variance is measured and the limit is final.

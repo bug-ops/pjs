@@ -10,7 +10,7 @@ use crate::json_tree::{self, resolve_mut};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// Longest [`JsonPath`](crate::domain::JsonPath) a patch may carry.
+/// Longest [`JsonPath`] a patch may carry.
 ///
 /// Receivers refuse longer paths so a hostile peer cannot grow their state's
 /// nesting without bound (recursive drop would overflow the stack); the server

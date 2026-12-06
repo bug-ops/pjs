@@ -13,7 +13,7 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   RUST_BACKTRACE: short
-  RUSTFLAGS: "-D warnings"
+  CARGO_BUILD_WARNINGS: deny
   RUSTUP_MAX_RETRIES: 10
   # install-action tool pins; refresh together with the Actions bump
   CARGO_NEXTEST_VERSION: 0.9.152

@@ -5,6 +5,12 @@
 //! `None`. Each test decodes the literal into the real type and requires the
 //! re-encoding to be byte-identical.
 
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs_domain::{DomainEvent, Frame, Stream};
 use serde::{Serialize, de::DeserializeOwned};
 

@@ -1,6 +1,11 @@
 //! Acceptance tests for #755: `PriorityAssigner` is fixed by the heuristic
 //! config passed to `with_config` and scores exactly like `compute_priority`.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjs_wasm::priority_assignment::PriorityAssigner;
 use pjson_rs_domain::services::{PriorityHeuristicConfig, ValueShape, compute_priority};
 use pjson_rs_domain::value_objects::{JsonData, JsonPath, Priority};

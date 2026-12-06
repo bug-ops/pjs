@@ -255,11 +255,12 @@ mod inner {
     // ── Helpers ───────────────────────────────────────────────────────────────────
 
     /// Compute an HMAC-SHA256 tag for `data` under `key`.
+    #[expect(
+        clippy::expect_used,
+        reason = "HMAC accepts keys of any length, so new_from_slice cannot fail"
+    )]
     fn hmac_tag(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
-        let mut mac = HmacSha256::new_from_slice(key)
-            // PANIC: new_from_slice only fails for HMAC types that reject certain key lengths;
-            // HMAC-SHA256 accepts any key length, so this cannot fail.
-            .expect("HMAC-SHA256 accepts any key length");
+        let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
         mac.update(data);
         mac.finalize().into_bytes().into()
     }
@@ -318,12 +319,13 @@ mod inner {
     /// Build a `401 Unauthorized` response with a JSON body.
     fn unauthorized_response() -> Response<Body> {
         let body = serde_json::json!({ "error": "Unauthorized" }).to_string();
-        Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body))
-            // PANIC: the builder arguments are all static constants; this cannot fail.
-            .expect("static unauthorized response is always valid")
+        let mut response = Response::new(Body::from(body));
+        *response.status_mut() = StatusCode::UNAUTHORIZED;
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            header::HeaderValue::from_static("application/json"),
+        );
+        response
     }
 
     // ── Token verification port ───────────────────────────────────────────────────

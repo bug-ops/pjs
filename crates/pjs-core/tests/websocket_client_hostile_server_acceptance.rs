@@ -3,6 +3,10 @@
 //! session) and #702 (a 409 keeps the session only for the exact
 //! duplicate-session-id reply).
 #![cfg(feature = "websocket-client")]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::net::SocketAddr;
 use std::sync::Arc;

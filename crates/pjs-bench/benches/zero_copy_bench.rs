@@ -2,6 +2,8 @@
 //!
 //! Run with: cargo bench --bench zero_copy_bench
 
+#![expect(clippy::unwrap_used, reason = "benchmark harness")]
+
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use pjson_rs::parser::{LazyParser, ZeroCopyParser};
 use std::hint::black_box;

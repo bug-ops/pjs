@@ -1,6 +1,10 @@
 //! Acceptance test for #596: `POST /pjs/sessions` returns the aggregate's stored `expires_at`.
 
 #![cfg(feature = "http-server")]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 mod common;
 
