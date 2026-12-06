@@ -8,8 +8,8 @@ tags:
   - baseline
   - pjs
 created: 2026-05-01
-last-verified: 2026-11-15
-verified-head: dcf9b11
+last-verified: 2026-12-06
+verified-head: c2fd6d3
 status: living
 audience: contributors and agents working on PJS
 related:
@@ -55,7 +55,7 @@ Each pattern carries a **status** (Compliant, Partial, Drift) and an **enforceme
 ### Dependency direction (verified 2026-11-15)
 
 - `rg` over `crates/pjs-domain/src` finds no `tokio`, `axum`, `sonic`, `brotli`, `flate`, `jiter`, `reqwest`, `hyper` imports (only substring hits in doc comments).
-- `crates/pjs-core/src/domain/` contains `use tokio::` only inside `#[cfg(test)]` modules (`services/gat_orchestrator.rs`, `ports/gat.rs`, `ports/repositories.rs`). The former production leak (`ConnectionManager` with `tokio::sync::RwLock`) was deleted with the orphaned `PriorityService`/`TimeoutMonitor` chain in #254 (closes #251).
+- `crates/pjs-core/src/domain/` contains `use tokio::` only inside `#[cfg(test)]` modules (`ports/gat.rs`, `ports/repositories.rs`). The former production leak (`ConnectionManager` with `tokio::sync::RwLock`) was deleted with the orphaned `PriorityService`/`TimeoutMonitor` chain in #254 (closes #251).
 - `pjs-domain` is `std` only: the unsupported `no_std` mode and the `std` and `wasm` features were removed (#606).
 
 ### Known leaks
@@ -115,7 +115,7 @@ All `Stream` fields are private. `StreamMap::get_mut` is `pub` and can in princi
 
 ### 2.4 Domain events
 
-**Status:** Compliant. `DomainEvent` (`pjs-domain/src/events/mod.rs`) is a tagged enum (`#[serde(tag = "event_type", rename_all = "snake_case")]`; adding a variant changes the wire format). Variants cover session lifecycle (`SessionActivated/Closed/Expired/TimedOut/TimeoutExtended`), stream lifecycle (`StreamCreated/Started/Completed/Failed/Cancelled`, `StreamPaused/Resumed`), frame production (`SkeletonGenerated`, `PatchFramesGenerated`, `FramesBatched`), and operational events (`PriorityThresholdAdjusted`, `StreamConfigUpdated`, `PerformanceMetricsRecorded`, `BackpressureReceived`, `CreditsUpdated`).
+**Status:** Compliant. `DomainEvent` (`pjs-domain/src/events/mod.rs`) is a tagged enum (`#[serde(tag = "event_type", rename_all = "snake_case")]`; adding a variant changes the wire format). The 11 variants cover session lifecycle (`SessionActivated/Closed/TimedOut/TimeoutExtended`), stream lifecycle (`StreamCreated/Started/Completed/Failed/Cancelled`, `StreamConfigUpdated`) and frame batching (`FramesBatched`); every one is emitted, and `StreamCancelled` is raised when a session close or forced timeout cancels an active stream (#808). `DomainEventKind` is the `Copy` discriminant (`DomainEvent::kind()`, `as_str()` equals the serde tag) used by `InMemoryEventPublisher::events_by_type`.
 
 Events leave the application layer only through `EventPublisherGat::publish_batch`. The handler helper `save_and_publish` drains events **before** persisting the cloned session (so the stored copy has an empty buffer; #466/#467); events are dropped, not retried, if the save fails.
 
@@ -129,14 +129,13 @@ Events leave the application layer only through `EventPublisherGat::publish_batc
 | `StreamStoreGat` | entity (`Stream`), bypasses the aggregate; used by HTTP handlers | `domain/ports/gat.rs` |
 | `FrameStoreGat` | frame history per stream (production impl `InMemoryFrameStore`) | `domain/ports/gat.rs` |
 | `EventPublisherGat` | `DomainEvent` batches | `domain/ports/gat.rs` |
-| `EventStoreGat` | event persistence port with **no implementation** other than tests (D19) | `domain/ports/gat.rs` |
 | `DictionaryStore` | per-session zstd dictionary; **non-GAT** by design (`Pin<Box<dyn Future>>`), `NoopDictionaryStore` default | `domain/ports/dictionary_store.rs` |
 
 `StreamStoreGat` is a documented trade-off: HTTP handlers read/write single streams without loading the session. Prefer `StreamRepositoryGat` plus aggregate methods when session invariants matter.
 
 ### 2.6 Domain services
 
-**Status:** Compliant. `pjs-core/src/domain/services/`: `GatStreamingOrchestrator` (+ `GatOrchestratorFactory`, `OrchestratorConfig`, `HealthStatus`) in `gat_orchestrator.rs`, and `ValidationService` (schema validation with a per-instance regex cache capped at 64 entries). The priority heuristic lives in `pjs-domain/src/services/priority.rs` (`compute_priority`, `PriorityHeuristicConfig`) and is shared with WASM. `PriorityService` and `ConnectionManager` no longer exist.
+**Status:** Compliant. `pjs-core/src/domain/services/`: `ValidationService` (schema validation with a per-instance regex cache capped at 64 entries). The priority heuristic lives in `pjs-domain/src/services/priority.rs` (`compute_priority`, `PriorityHeuristicConfig`) and is shared with WASM. `PriorityService` and `ConnectionManager` no longer exist.
 
 ### 2.7 Strategic DDD
 
@@ -172,11 +171,11 @@ Mutating commands for an existing session use the repository's atomic read-modif
 
 ## 4. GAT-based async ports
 
-**Status:** Compliant. The project's signature pattern (requires `#![feature(impl_trait_in_assoc_type)]`).
+**Status:** Compliant. The project's signature pattern, now on stable Rust: return-position `impl Trait` in traits (#806); no `#![feature]` gate remains.
 
-`gat_port!` (`domain/macros.rs`, re-exported at crate level, uses the `pastey` crate via `$crate::__pastey`) turns `async fn` declarations into a `Send + Sync` trait with one `XxxFuture<'a>: Future<Output = DomainResult<T>> + Send + 'a` associated type per method, avoiding `async_trait` boxing.
+`gat_port!` (`domain/macros.rs`, re-exported at crate level) turns `async fn` declarations into a `Send + Sync` trait whose methods are `fn m(..) -> impl Future<Output = DomainResult<T>> + Send`, avoiding `async_trait` boxing; implementors write plain `async fn`.
 
-Where applied (`domain/ports/gat.rs`): 15 port traits. Ten are declared through `gat_port!` (`FrameSourceGat`, `FrameSinkGat`, `StreamRepositoryGat`, `FrameStoreGat`, `StreamStoreGat`, `EventPublisherGat`, `SessionMetricsGat`, `FrameRepositoryGat`, `EventStoreGat`, `FrameWriterGat`); five are hand-written GAT traits (`MetricsCollectorGat`, `SessionTransactionGat`, `CacheGat`, `WriterFactoryGat`, `ConnectionMonitorGat`); `FrameSinkGatExt` is an extension trait. Application handlers implement `CommandHandlerGat`/`QueryHandlerGat` with `impl Future` associated types.
+Where applied (`domain/ports/gat.rs`): four port traits declared through `gat_port!` (`StreamRepositoryGat`, `FrameStoreGat`, `StreamStoreGat`, `EventPublisherGat`); the 11 never-implemented ports and `FrameSinkGatExt` were removed (#807). Application handlers (`CommandHandlerGat`, `QueryHandlerGat`) and `pjs-domain`'s `EventSubscriber` use the same `impl Future + Send` method shape.
 
 The 1.82x claim (CLAUDE.md) is attributed to removing `async_trait` virtual dispatch; it is independent of the allocator ([[decisions/adr-001-allocator-decision]]).
 
@@ -292,7 +291,7 @@ Gating idiom: `#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
 **Status:** Compliant where present.
 
 - `tracing` macros are used across security-relevant and transport code (over 100 call sites in `pjs-core/src`, concentrated in `infrastructure/websocket/`, `http/serve.rs`, `compression/secure.rs`).
-- Feature `metrics`: process-global Prometheus recorder installed once via `OnceLock` (`infrastructure/http/metrics.rs`), `GET /metrics`, aggregate counter `pjs_frames_total` incremented in the `GenerateFrames`/`BatchGenerateFrames` handlers (HTTP throughput only, #239); no per-session labels.
+- Feature `metrics`: process-global Prometheus recorder installed once via `OnceLock` behind a `Mutex`-guarded install, retried on failure, with one named upkeep thread (`infrastructure/http/metrics.rs`, spec 065), `GET /metrics`, aggregate counter `pjs_frames_total` incremented in the `GenerateFrames`/`BatchGenerateFrames` handlers (HTTP throughput only, #239); no per-session labels.
 - Real uptime: `PjsAppState::with_stores` captures `Instant::now()` and passes it to `SystemQueryHandler::with_start_time` (#142).
 - `pjson_rs::global_allocator_name()` returns `"mimalloc"` or `"system"`.
 
@@ -310,7 +309,7 @@ Gating idiom: `#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
 - `CHANGELOG.md` is Keep-a-Changelog; pre-1.0 breaking changes are allowed without deprecation but must be marked BREAKING and carry `!`/`BREAKING CHANGE:` in the commit.
 - Conventional Commits per `.claude/rules/commits-and-issues.md`.
 
-CI observations: the publish job installs nightly (#617) and dependabot proposes semver-major updates (#616).
+CI observations: the whole pipeline runs on stable 1.100 except Miri and fuzz, which install one dated nightly (#813; the publish job no longer installs nightly), and dependabot proposes semver-major updates (#616).
 
 ---
 
@@ -352,8 +351,8 @@ Before a PR: `RUSTDOCFLAGS="--deny rustdoc::broken_intra_doc_links --deny rustdo
 | D16 | `domain/ports/dictionary_store.rs` imported `crate::compression::zstd` and `crate::Result` | `domain/ports/` | Low | **Resolved** (#605) |
 | D17 | `pjs-domain` `no_std` build fails; docs mention a nonexistent `serde` feature | `pjs-domain` | Low | **Resolved** (mode and features removed, #606) |
 | D18 | `SecurityConfig::validate` permissive; parser limits unenforced | `config/security.rs` | Medium | **Resolved** (#613, #614) |
-| D19 | `EventStoreGat` has no production implementation | `domain/ports/gat.rs` | Low | Open (design stub; matches section 19) |
-| D20 | A few non-test `unsafe` sites lack an adjacent SAFETY comment (for example `AlignedAllocator::realloc_aligned`/`dealloc_aligned` signatures, some `buffer_pool.rs` call sites); not exhaustively audited | `parser/aligned_alloc.rs`, `parser/buffer_pool.rs` | Low | **New, open** |
+| D19 | `EventStoreGat` has no production implementation | `domain/ports/gat.rs` | Low | **Resolved** (port removed, #807) |
+| D20 | A few non-test `unsafe` sites lacked an adjacent SAFETY comment | `parser/buffer_pool.rs` | Low | **Resolved**: `AlignedAllocator` is gone (#790); `pjson-rs` denies `unsafe_code` crate-wide with `parser::buffer_pool` as the single `#[expect(unsafe_code, reason)]` opt-in, and `clippy::undocumented_unsafe_blocks` is on (#809) |
 | D21 | No `#[cfg_attr(docsrs, doc(cfg(...)))]` on feature-gated API despite the rule | all crates | Low | **New, open** |
 | D22 | `pjson_rs::Error` is stringly typed; `StreamFilter::validate` never called | `error.rs`, `domain/ports/repositories.rs` | Medium | `Error` open (#599); filter validation resolved (#604) |
 | D23 | WebSocket transport never prioritizes; shared broadcast could drop other connections' frames | `infrastructure/websocket/` | Medium | Broadcast removed (#570); planner open (#624) |
@@ -379,7 +378,7 @@ Before a PR: `RUSTDOCFLAGS="--deny rustdoc::broken_intra_doc_links --deny rustdo
 ## 19. Not applied (consciously)
 
 - Strategic DDD (single bounded context).
-- Event sourcing: events are emitted but not persisted; `EventStoreGat` has no production implementation.
+- Event sourcing: events are emitted but not persisted; no event-store port exists (`EventStoreGat` was removed, #807).
 - CQRS read-model projections: queries hit the same repository as commands.
 - Strict "test through port" discipline: some tests use mocks bypassing ports.
 - Compile-time typestate for Stream/Session state machines.

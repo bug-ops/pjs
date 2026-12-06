@@ -94,7 +94,7 @@ Status: done.
 
 ### FR-043-008 Wire encoding helpers
 
-`serde_support` (doc-hidden) shall provide `#[serde(with = ...)]` modules: `priority` (bare `u8`, zero rejected on decode), `priority_map` (`HashMap<String, Priority>` as `u8` values, each validated), `session_id` and `stream_id` (UUID), `option_stream_id` and `option_session_id` (optional UUID; use with `#[serde(default)]`).
+`serde_support` (doc-hidden) shall provide `#[serde(with = ...)]` modules: `priority` (bare `u8`, zero rejected on decode), `priority_map` (`HashMap<String, Priority>` as `u8` values, each validated), `session_id` and `stream_id` (UUID), `option_session_id` (optional UUID; use with `#[serde(default)]`; `option_stream_id` was removed with its only user, #808).
 Status: done. Golden tests (`tests/serde_golden.rs`) decode literals into `Frame`, `Stream`, `DomainEvent` and require byte-identical re-encoding: priority as number, ids as UUID strings, `Option<StreamId>` omitted when `None`.
 
 ### FR-043-009 `StreamMap` wire format

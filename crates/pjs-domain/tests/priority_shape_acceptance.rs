@@ -2,6 +2,11 @@
 //! `ValueShape` instead of a `JsonData`, so callers holding other value types
 //! (for example `serde_json::Value`) reuse the one heuristic.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs_domain::services::{PriorityHeuristicConfig, ValueShape, compute_priority};
 use pjson_rs_domain::value_objects::{JsonData, JsonPath, Priority};
 use serde_json::json;

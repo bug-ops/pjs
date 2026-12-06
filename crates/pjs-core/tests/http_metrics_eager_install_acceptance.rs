@@ -3,10 +3,6 @@
 //! scrape are counted. Own binary: the recorder is process-global and this
 //! test must make the first scrape of the process.
 
-#![cfg_attr(
-    all(feature = "http-server", feature = "metrics"),
-    feature(impl_trait_in_assoc_type)
-)]
 #![cfg(all(feature = "http-server", feature = "metrics"))]
 
 mod common;

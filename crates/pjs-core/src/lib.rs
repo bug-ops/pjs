@@ -4,8 +4,7 @@
 //! This crate provides zero-copy JSON parsing, priority-based streaming,
 //! and schema-aware compression.
 
-#![feature(impl_trait_in_assoc_type)]
-#![cfg_attr(feature = "metrics", feature(once_cell_try))]
+#![deny(unsafe_code)]
 #![warn(missing_docs)]
 
 pub mod application;
@@ -26,10 +25,6 @@ mod test_support;
 // Global allocator diagnostics
 pub use global_alloc::global_allocator_name;
 
-/// Re-export of `pastey` for the `gat_port!` macro's expansion; not part of the public API.
-#[doc(hidden)]
-pub use pastey as __pastey;
-
 // Domain layer exports
 pub use domain::{
     DomainError,
@@ -44,14 +39,8 @@ pub use domain::{
     StreamId,
     StreamSession,
     // GAT-based domain ports (zero-cost async abstractions)
-    ports::{
-        EventPublisherGat, FrameSinkGat, FrameSinkGatExt, FrameSourceGat, StreamRepositoryGat,
-        StreamStoreGat,
-    },
-    services::{
-        GatOrchestratorFactory, GatStreamingOrchestrator, HealthStatus, OrchestratorConfig,
-        ValidationService,
-    },
+    ports::{EventPublisherGat, StreamRepositoryGat, StreamStoreGat},
+    services::ValidationService,
     value_objects::{
         JsonData, Schema, SchemaId, SchemaType, SchemaValidationError, SchemaValidationResult,
     },

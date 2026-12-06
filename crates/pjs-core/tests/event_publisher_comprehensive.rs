@@ -8,7 +8,11 @@
 //! - Channel-based event streaming
 
 use pjson_rs::{
-    domain::{events::DomainEvent, ports::EventPublisherGat, value_objects::SessionId},
+    domain::{
+        events::{DomainEvent, DomainEventKind},
+        ports::EventPublisherGat,
+        value_objects::SessionId,
+    },
     infrastructure::adapters::event_publisher::InMemoryEventPublisher,
 };
 use std::sync::{Arc, Mutex};
@@ -104,7 +108,7 @@ async fn test_publish_different_event_types() {
 async fn test_events_by_type_empty() {
     let publisher = InMemoryEventPublisher::new();
 
-    let events = publisher.events_by_type("session_activated");
+    let events = publisher.events_by_type(DomainEventKind::SessionActivated);
 
     assert_eq!(events.len(), 0);
 }
@@ -133,13 +137,13 @@ async fn test_events_by_type_filtering() {
     publisher.publish(event2).await.unwrap();
     publisher.publish(event3).await.unwrap();
 
-    let activated_events = publisher.events_by_type("session_activated");
+    let activated_events = publisher.events_by_type(DomainEventKind::SessionActivated);
 
     assert_eq!(activated_events.len(), 2);
     assert!(
         activated_events
             .iter()
-            .all(|e| e.event_type == "session_activated")
+            .all(|e| e.kind == DomainEventKind::SessionActivated)
     );
 }
 
@@ -438,7 +442,10 @@ async fn test_channel_receives_events() {
     assert!(received.is_ok());
     let stored_event = received.unwrap();
     assert!(stored_event.is_some());
-    assert_eq!(stored_event.unwrap().event_type, "session_activated");
+    assert_eq!(
+        stored_event.unwrap().kind,
+        DomainEventKind::SessionActivated
+    );
 }
 
 #[tokio::test]
@@ -492,8 +499,8 @@ async fn test_channel_preserves_event_order() {
         .unwrap()
         .unwrap();
 
-    assert_eq!(first.event_type, "session_activated");
-    assert_eq!(second.event_type, "session_closed");
+    assert_eq!(first.kind, DomainEventKind::SessionActivated);
+    assert_eq!(second.kind, DomainEventKind::SessionClosed);
 }
 
 // ============================================================================
@@ -900,12 +907,12 @@ async fn test_publish_batch_stamps_sequence_in_input_order() {
     assert!(
         stored[..batch_size / 2]
             .iter()
-            .all(|e| e.event_type == "session_activated")
+            .all(|e| e.kind == DomainEventKind::SessionActivated)
     );
     assert!(
         stored[batch_size / 2..]
             .iter()
-            .all(|e| e.event_type == "session_closed")
+            .all(|e| e.kind == DomainEventKind::SessionClosed)
     );
 }
 
@@ -955,10 +962,10 @@ async fn test_events_preserve_metadata() {
 
     publisher.publish(event).await.unwrap();
 
-    let stored_events = publisher.events_by_type("session_activated");
+    let stored_events = publisher.events_by_type(DomainEventKind::SessionActivated);
     assert_eq!(stored_events.len(), 1);
 
     let stored = &stored_events[0];
     assert_eq!(stored.session_id, Some(session_id));
-    assert_eq!(stored.event_type, "session_activated");
+    assert_eq!(stored.kind, DomainEventKind::SessionActivated);
 }

@@ -355,7 +355,7 @@ Contributions are welcome! Please read the [Contributing Guide](../../CONTRIBUTI
 ## Links
 
 - [PJS GitHub Repository](https://github.com/bug-ops/pjs)
-- [PJS Specification (draft)](../../docs/architecture/SPECIFICATION.md)
+- [PJS Specification](../../docs/architecture/SPECIFICATION.md)
 - [API Documentation](https://docs.rs/pjson-rs)
 - [wasm-bindgen Documentation](https://rustwasm.github.io/docs/wasm-bindgen/)
 

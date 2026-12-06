@@ -19,7 +19,7 @@ related:
 code:
   - crates/pjs-core/src/stream/priority.rs
   - crates/pjs-core/src/stream/mod.rs
-verified: 2026-11-18
+verified: 2026-12-06
 ---
 
 # Spec 045: Priority Stream Planning (skeleton + patches)
@@ -35,7 +35,7 @@ verified: 2026-11-18
 
 **Goal (as built).** `PriorityStreamer::analyze` turns one JSON value into a finite, ordered `StreamingPlan`: one Skeleton frame, then Patch frames in descending priority, then one Complete frame.
 
-**Out of scope.** Transport (HTTP/WS/SSE), compression ([[047-streaming-frame-compression/spec|spec 047]]), the wire protocol draft in `docs/architecture/SPECIFICATION.md` (see Drift in Open Questions), per-frame sequence numbers, error/heartbeat frames.
+**Out of scope.** Transport (HTTP/WS/SSE), compression ([[047-streaming-frame-compression/spec|spec 047]]), the architecture document `docs/architecture/SPECIFICATION.md` (informative; sections 3-8 and 11 describe the shipped protocol), per-frame sequence numbers, error/heartbeat frames.
 
 ## User Stories
 
@@ -93,11 +93,16 @@ When `StreamProcessor::process_frame` receives a `StreamFrame`, it shall seriali
 Status: done.
 Code: `stream/mod.rs`.
 
+### FR-011 Depth bound
+`analyze` shall begin with an iterative depth probe (no recursion). When the container nesting depth D (the root container is depth 1) exceeds `MAX_PATCH_PATH_DEPTH` (128, defined in `stream::patch`), it shall return `Err(PlanRejected(PlanError::PathTooDeep { depth: D, max: MAX_PATCH_PATH_DEPTH }))` before any recursive pass runs. A document of depth 128 or less is never rejected for depth, and anything `serde_json::from_str` accepts with its default recursion limit passes (#782).
+`PlanError::PathTooDeep` has two meanings: in the WebSocket planner it is the patch path length (cap 128); in `analyze` it is the container nesting depth, which rejects conservatively (an empty container at depth 129 is refused although its path length, 128, a client would accept). The variant and field docs in `error.rs` say so.
+Status: done. Code: `PriorityStreamer::check_depth`. Tests: depth 128 accepted, 129 rejected, parity with default `serde_json`.
+
 ## Non-Functional Requirements
 
 - NFR-CORR-001: `analyze` followed by in-order replay through `JsonReconstructor` shall reproduce the input for objects, nested arrays, arrays of arrays and top-level arrays. Verified by 14 `test_round_trip_*` tests in `stream/priority.rs`.
 - NFR-DET-001: for identical input and config the plan is identical (stable sort; key traversal follows `serde_json::Map` order).
-- NFR-SEC-001: `analyze` recursion is not depth-limited. `[NEEDS CLARIFICATION: callers must bound input depth before analyze; see spec 051]`.
+- NFR-SEC-001: `analyze` bounds container nesting at `MAX_PATCH_PATH_DEPTH` (FR-011) with an iterative probe before any recursion.
 - Performance: no dedicated benchmark for `analyze`. `[NEEDS CLARIFICATION]`.
 
 ## Data Model
@@ -120,7 +125,7 @@ Code: `stream/mod.rs`.
 | Array of 11..n elements | chunked by `max_patch_size`, one priority for all chunks |
 | `max_patch_size = 0` | unrepresentable: the field is a `NonZeroUsize` (#760) |
 | Frame larger than limit | `ProcessResult::FrameTooLarge`, not an `Err` |
-| `analyze` error | `Result` return exists but no code path in `analyze` currently returns `Err` |
+| Document nested deeper than 128 containers | `Err(PlanRejected(PathTooDeep))` (FR-011) |
 
 ## Success Criteria
 
@@ -140,7 +145,7 @@ Code: `stream/mod.rs`.
 3. Resolved (#626): a scalar root, or an object root with a key `JsonPath` cannot encode, is transmitted through a root `Set` patch at CRITICAL priority; the skeleton stays `null` for a scalar root.
 4. Resolved (#751): `PatchOperation` and its `Replace` and `Remove` are removed; patches use the `WirePatch` vocabulary.
 5. `Complete.checksum` is always `None`.
-6. Drift from `docs/architecture/SPECIFICATION.md` (sections 3.1-3.6): spec uses `@type/@seq/@priority` envelopes, JSON Pointer paths, ops `replace|add|remove|move|copy`, `@array_metadata`, error and heartbeat frames, `sha256` checksum. Implementation: externally tagged enum, `$.a[0]` paths, ops `set|merge|append|append_str` (`WirePatch`), no sequence numbers, no error/heartbeat frame, no array metadata. The draft is a design target, not what `pjson-rs` emits.
+6. Resolved: `docs/architecture/SPECIFICATION.md` sections 3-8 and 11 were rewritten to the shipped protocol (externally tagged enum, `$.a[0]` paths, ops `set|merge|append|append_str`); the former `@type` draft survives in git history only.
 7. Priority wire value is a bare `u8`; `StreamFrame.metadata` is `HashMap<String,String>` (stringly typed).
 
 ## See Also

@@ -93,7 +93,7 @@ mod tests {
             ports::{
                 EventPublisherGat, PriorityDistribution, SessionHealthSnapshot, SessionPagination,
                 SessionQueryCriteria, SessionQueryResult, StreamFilter, StreamRepositoryGat,
-                StreamStatistics, StreamStatus, StreamStoreGat,
+                StreamStatistics, StreamStoreGat, StreamTransition,
             },
             value_objects::{StreamId, TrainedDictionary},
         },
@@ -109,326 +109,193 @@ mod tests {
     }
 
     impl StreamRepositoryGat for MockRepo {
-        type FindSessionFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<Option<StreamSession>>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-        type SaveSessionFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-        type CreateStreamAtomicFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<(StreamId, Vec<DomainEvent>)>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-        type StartStreamAtomicFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<Vec<DomainEvent>>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-        type CompleteStreamAtomicFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<Vec<DomainEvent>>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-        type CreateStreamPatchFramesAtomicFuture<'a>
-            = impl std::future::Future<
-                Output = crate::domain::DomainResult<(
-                    Vec<crate::domain::entities::Frame>,
-                    Vec<DomainEvent>,
-                )>,
-            > + Send
-            + 'a
-        where
-            Self: 'a;
-        type BatchGenerateFramesAtomicFuture<'a>
-            = impl std::future::Future<
-                Output = crate::domain::DomainResult<(
-                    Vec<crate::domain::entities::Frame>,
-                    Vec<DomainEvent>,
-                )>,
-            > + Send
-            + 'a
-        where
-            Self: 'a;
-        type CloseSessionAtomicFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<Vec<DomainEvent>>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-        type RemoveSessionFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-        type FindActiveSessionsFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<Vec<StreamSession>>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-        type FindSessionsByCriteriaFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<SessionQueryResult>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-        type GetSessionHealthFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<SessionHealthSnapshot>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-        type SessionExistsFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<bool>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn find_session(&self, sid: SessionId) -> Self::FindSessionFuture<'_> {
-            async move { Ok(self.0.lock().get(&sid).cloned()) }
+        async fn find_session(
+            &self,
+            sid: SessionId,
+        ) -> crate::domain::DomainResult<Option<StreamSession>> {
+            Ok(self.0.lock().get(&sid).cloned())
         }
-        fn save_session(&self, s: StreamSession) -> Self::SaveSessionFuture<'_> {
-            async move {
-                self.0.lock().insert(s.id(), s);
-                Ok(())
-            }
+        async fn save_session(&self, s: StreamSession) -> crate::domain::DomainResult<()> {
+            self.0.lock().insert(s.id(), s);
+            Ok(())
         }
-        fn create_stream_atomic(
+        async fn create_stream_atomic(
             &self,
             sid: SessionId,
             source_data: crate::domain::value_objects::JsonData,
             config: Option<crate::domain::entities::stream::StreamConfig>,
-        ) -> Self::CreateStreamAtomicFuture<'_> {
-            async move {
-                let mut sessions = self.0.lock();
-                let session = sessions.get_mut(&sid).ok_or_else(|| {
-                    crate::domain::DomainError::SessionNotFound(format!("Session {sid} not found"))
-                })?;
-                let stream_id = session.create_stream_with_config(source_data, config)?;
-                Ok((stream_id, session.take_events().into_iter().collect()))
-            }
+        ) -> crate::domain::DomainResult<(StreamId, Vec<DomainEvent>)> {
+            let mut sessions = self.0.lock();
+            let session = sessions.get_mut(&sid).ok_or_else(|| {
+                crate::domain::DomainError::SessionNotFound(format!("Session {sid} not found"))
+            })?;
+            let stream_id = session.create_stream_with_config(source_data, config)?;
+            Ok((stream_id, session.take_events().into_iter().collect()))
         }
-        fn start_stream_atomic(
+        async fn start_stream_atomic(
             &self,
             sid: SessionId,
             stream_id: StreamId,
-        ) -> Self::StartStreamAtomicFuture<'_> {
-            async move {
-                let mut sessions = self.0.lock();
-                let session = sessions.get_mut(&sid).ok_or_else(|| {
-                    crate::domain::DomainError::SessionNotFound(format!("Session {sid} not found"))
-                })?;
-                session.start_stream(stream_id)?;
-                Ok(session.take_events().into_iter().collect())
-            }
+        ) -> crate::domain::DomainResult<Vec<DomainEvent>> {
+            let mut sessions = self.0.lock();
+            let session = sessions.get_mut(&sid).ok_or_else(|| {
+                crate::domain::DomainError::SessionNotFound(format!("Session {sid} not found"))
+            })?;
+            session.start_stream(stream_id)?;
+            Ok(session.take_events().into_iter().collect())
         }
-        fn complete_stream_atomic(
+        async fn complete_stream_atomic(
             &self,
             sid: SessionId,
             stream_id: StreamId,
-        ) -> Self::CompleteStreamAtomicFuture<'_> {
-            async move {
-                let mut sessions = self.0.lock();
-                let session = sessions.get_mut(&sid).ok_or_else(|| {
-                    crate::domain::DomainError::SessionNotFound(format!("Session {sid} not found"))
-                })?;
-                session.complete_stream(stream_id)?;
-                Ok(session.take_events().into_iter().collect())
-            }
+        ) -> crate::domain::DomainResult<Vec<DomainEvent>> {
+            let mut sessions = self.0.lock();
+            let session = sessions.get_mut(&sid).ok_or_else(|| {
+                crate::domain::DomainError::SessionNotFound(format!("Session {sid} not found"))
+            })?;
+            session.complete_stream(stream_id)?;
+            Ok(session.take_events().into_iter().collect())
         }
-        fn create_stream_patch_frames_atomic(
+        async fn create_stream_patch_frames_atomic(
             &self,
             sid: SessionId,
             stream_id: StreamId,
             priority_threshold: crate::domain::value_objects::Priority,
             max_frames: usize,
-        ) -> Self::CreateStreamPatchFramesAtomicFuture<'_> {
-            async move {
-                let mut sessions = self.0.lock();
-                let session = sessions.get_mut(&sid).ok_or_else(|| {
-                    crate::domain::DomainError::SessionNotFound(format!("Session {sid} not found"))
-                })?;
-                let frames = session.create_stream_patch_frames(
-                    stream_id,
-                    priority_threshold,
-                    max_frames,
-                )?;
-                Ok((frames, session.take_events().into_iter().collect()))
-            }
+        ) -> crate::domain::DomainResult<(Vec<crate::domain::entities::Frame>, Vec<DomainEvent>)>
+        {
+            let mut sessions = self.0.lock();
+            let session = sessions.get_mut(&sid).ok_or_else(|| {
+                crate::domain::DomainError::SessionNotFound(format!("Session {sid} not found"))
+            })?;
+            let frames =
+                session.create_stream_patch_frames(stream_id, priority_threshold, max_frames)?;
+            Ok((frames, session.take_events().into_iter().collect()))
         }
-        fn batch_generate_frames_atomic(
+        async fn batch_generate_frames_atomic(
             &self,
             sid: SessionId,
             priority_threshold: crate::domain::value_objects::Priority,
             max_frames: usize,
-        ) -> Self::BatchGenerateFramesAtomicFuture<'_> {
-            async move {
-                let mut sessions = self.0.lock();
-                let session = sessions.get_mut(&sid).ok_or_else(|| {
-                    crate::domain::DomainError::SessionNotFound(format!("Session {sid} not found"))
-                })?;
-                let extracted =
-                    session.extract_prioritized_patches_for_active_streams(priority_threshold);
-                let frames = session.commit_priority_frames(extracted, max_frames)?;
-                Ok((frames, session.take_events().into_iter().collect()))
-            }
+        ) -> crate::domain::DomainResult<(Vec<crate::domain::entities::Frame>, Vec<DomainEvent>)>
+        {
+            let mut sessions = self.0.lock();
+            let session = sessions.get_mut(&sid).ok_or_else(|| {
+                crate::domain::DomainError::SessionNotFound(format!("Session {sid} not found"))
+            })?;
+            let extracted =
+                session.extract_prioritized_patches_for_active_streams(priority_threshold);
+            let frames = session.commit_priority_frames(extracted, max_frames)?;
+            Ok((frames, session.take_events().into_iter().collect()))
         }
-        fn close_session_atomic(&self, sid: SessionId) -> Self::CloseSessionAtomicFuture<'_> {
-            async move {
-                let mut sessions = self.0.lock();
-                let session = sessions.get_mut(&sid).ok_or_else(|| {
-                    crate::domain::DomainError::SessionNotFound(format!("Session {sid} not found"))
-                })?;
-                session.close()?;
-                Ok(session.take_events().into_iter().collect())
-            }
+        async fn close_session_atomic(
+            &self,
+            sid: SessionId,
+        ) -> crate::domain::DomainResult<Vec<DomainEvent>> {
+            let mut sessions = self.0.lock();
+            let session = sessions.get_mut(&sid).ok_or_else(|| {
+                crate::domain::DomainError::SessionNotFound(format!("Session {sid} not found"))
+            })?;
+            session.close()?;
+            Ok(session.take_events().into_iter().collect())
         }
-        fn remove_session(&self, sid: SessionId) -> Self::RemoveSessionFuture<'_> {
-            async move {
-                self.0.lock().remove(&sid);
-                Ok(())
-            }
+        async fn remove_session(&self, sid: SessionId) -> crate::domain::DomainResult<()> {
+            self.0.lock().remove(&sid);
+            Ok(())
         }
-        fn find_active_sessions(&self) -> Self::FindActiveSessionsFuture<'_> {
-            async move { Ok(self.0.lock().values().cloned().collect()) }
+        async fn find_active_sessions(&self) -> crate::domain::DomainResult<Vec<StreamSession>> {
+            Ok(self.0.lock().values().cloned().collect())
         }
-        fn find_sessions_by_criteria(
+        async fn find_sessions_by_criteria(
             &self,
             _: SessionQueryCriteria,
             p: SessionPagination,
-        ) -> Self::FindSessionsByCriteriaFuture<'_> {
-            async move {
-                let all: Vec<_> = self.0.lock().values().cloned().collect();
-                let total = all.len();
-                let page: Vec<_> = all.into_iter().skip(p.offset()).take(p.limit()).collect();
-                let has_more = p.offset() + page.len() < total;
-                Ok(SessionQueryResult {
-                    sessions: page,
-                    total_count: total,
-                    has_more,
-                    query_duration_ms: 0,
-                    scan_limit_reached: false,
-                })
-            }
+        ) -> crate::domain::DomainResult<SessionQueryResult> {
+            let all: Vec<_> = self.0.lock().values().cloned().collect();
+            let total = all.len();
+            let page: Vec<_> = all.into_iter().skip(p.offset()).take(p.limit()).collect();
+            let has_more = p.offset() + page.len() < total;
+            Ok(SessionQueryResult {
+                sessions: page,
+                total_count: total,
+                has_more,
+                query_duration_ms: 0,
+                scan_limit_reached: false,
+            })
         }
-        fn get_session_health(&self, session_id: SessionId) -> Self::GetSessionHealthFuture<'_> {
-            async move {
-                Ok(SessionHealthSnapshot {
-                    session_id,
-                    is_healthy: true,
-                    active_streams: 0,
-                    total_frames: 0,
-                    last_activity: Timestamp::now(),
-                    error_rate: 0.0,
-                    metrics: HashMap::new(),
-                })
-            }
+        async fn get_session_health(
+            &self,
+            session_id: SessionId,
+        ) -> crate::domain::DomainResult<SessionHealthSnapshot> {
+            Ok(SessionHealthSnapshot {
+                session_id,
+                is_healthy: true,
+                active_streams: 0,
+                total_frames: 0,
+                last_activity: Timestamp::now(),
+                error_rate: 0.0,
+                metrics: HashMap::new(),
+            })
         }
-        fn session_exists(&self, sid: SessionId) -> Self::SessionExistsFuture<'_> {
-            async move { Ok(self.0.lock().contains_key(&sid)) }
+        async fn session_exists(&self, sid: SessionId) -> crate::domain::DomainResult<bool> {
+            Ok(self.0.lock().contains_key(&sid))
         }
     }
 
     struct MockPublisher;
     impl EventPublisherGat for MockPublisher {
-        type PublishFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-        type PublishBatchFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn publish(&self, _: DomainEvent) -> Self::PublishFuture<'_> {
-            async move { Ok(()) }
+        async fn publish(&self, _: DomainEvent) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
-        fn publish_batch(&self, _: Vec<DomainEvent>) -> Self::PublishBatchFuture<'_> {
-            async move { Ok(()) }
+        async fn publish_batch(&self, _: Vec<DomainEvent>) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
     }
 
     struct MockStore;
     impl StreamStoreGat for MockStore {
-        type StoreStreamFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-        type GetStreamFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<Option<Stream>>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-        type DeleteStreamFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-        type ListStreamsForSessionFuture<'a>
-            =
-            impl std::future::Future<Output = crate::domain::DomainResult<Vec<Stream>>> + Send + 'a
-        where
-            Self: 'a;
-        type FindStreamsBySessionFuture<'a>
-            =
-            impl std::future::Future<Output = crate::domain::DomainResult<Vec<Stream>>> + Send + 'a
-        where
-            Self: 'a;
-        type UpdateStreamStatusFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-        type GetStreamStatisticsFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<StreamStatistics>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-
-        fn store_stream(&self, _: Stream) -> Self::StoreStreamFuture<'_> {
-            async move { Ok(()) }
+        async fn store_stream(&self, _: Stream) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
-        fn get_stream(&self, _: StreamId) -> Self::GetStreamFuture<'_> {
-            async move { Ok(None) }
+        async fn get_stream(&self, _: StreamId) -> crate::domain::DomainResult<Option<Stream>> {
+            Ok(None)
         }
-        fn delete_stream(&self, _: StreamId) -> Self::DeleteStreamFuture<'_> {
-            async move { Ok(()) }
+        async fn delete_stream(&self, _: StreamId) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
-        fn list_streams_for_session(&self, _: SessionId) -> Self::ListStreamsForSessionFuture<'_> {
-            async move { Ok(vec![]) }
+        async fn list_streams_for_session(
+            &self,
+            _: SessionId,
+        ) -> crate::domain::DomainResult<Vec<Stream>> {
+            Ok(vec![])
         }
-        fn find_streams_by_session(
+        async fn find_streams_by_session(
             &self,
             _: SessionId,
             _: StreamFilter,
-        ) -> Self::FindStreamsBySessionFuture<'_> {
-            async move { Ok(vec![]) }
+        ) -> crate::domain::DomainResult<Vec<Stream>> {
+            Ok(vec![])
         }
-        fn update_stream_status(
+        async fn update_stream_status(
             &self,
             _: StreamId,
-            _: StreamStatus,
-        ) -> Self::UpdateStreamStatusFuture<'_> {
-            async move { Ok(()) }
+            _: StreamTransition,
+        ) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
-        fn get_stream_statistics(&self, _: StreamId) -> Self::GetStreamStatisticsFuture<'_> {
-            async move {
-                Ok(StreamStatistics {
-                    total_frames: 0,
-                    total_bytes: 0,
-                    priority_distribution: PriorityDistribution::default(),
-                    avg_frame_size: 0.0,
-                    creation_time: Timestamp::now(),
-                    completion_time: None,
-                    processing_duration: None,
-                })
-            }
+        async fn get_stream_statistics(
+            &self,
+            _: StreamId,
+        ) -> crate::domain::DomainResult<StreamStatistics> {
+            Ok(StreamStatistics {
+                total_frames: 0,
+                total_bytes: 0,
+                priority_distribution: PriorityDistribution::default(),
+                avg_frame_size: 0.0,
+                creation_time: Timestamp::now(),
+                completion_time: None,
+                processing_duration: None,
+            })
         }
     }
 

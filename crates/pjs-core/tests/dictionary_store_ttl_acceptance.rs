@@ -1,6 +1,10 @@
 //! Acceptance tests for #762 item 3 (track A): a `ttl` too large for `u64`
 //! milliseconds means "never expire", it does not wrap into a short ttl.
 #![cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::sync::Arc;
 use std::thread::sleep;

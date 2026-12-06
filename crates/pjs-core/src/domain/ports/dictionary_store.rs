@@ -1,10 +1,11 @@
 //! Port: resolve trained zstd dictionaries by session id.
 //!
-//! Intentionally **not** under `ports::gat` — the GAT pattern is reserved for
-//! hot-path ports where allocation cost matters. This port is invoked at most
-//! once per HTTP dictionary request and once per sample submission. A boxed
-//! future avoids pulling in `async-trait` as a dependency while staying
-//! compatible with the project's nightly-first ethos.
+//! Intentionally **not** declared with `gat_port!` — the statically dispatched
+//! `impl Future` ports are reserved for hot-path ports where allocation cost
+//! matters. This port is invoked at most once per HTTP dictionary request and
+//! once per sample submission, and it must stay object-safe (`dyn
+//! DictionaryStore`), which return-position `impl Trait` does not allow. A boxed
+//! future keeps it object-safe without pulling in `async-trait`.
 
 use std::future::Future;
 use std::pin::Pin;

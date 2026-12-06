@@ -3,8 +3,6 @@
 //! This example shows how the zero-copy parser can parse JSON with minimal
 //! memory allocations, providing better performance for large documents.
 
-#![allow(clippy::uninlined_format_args)]
-
 use pjson_rs::parser::{BufferSize, LazyJsonValue, LazyParser, ZeroCopyParser, global_buffer_pool};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

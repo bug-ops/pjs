@@ -1,5 +1,9 @@
 //! Acceptance tests for #597: `PjsWebSocketClient::connect` lifecycle.
 #![cfg(feature = "websocket-client")]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use core::assert_matches;
 use std::net::SocketAddr;

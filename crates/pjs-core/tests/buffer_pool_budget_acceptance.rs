@@ -2,6 +2,11 @@
 //! hands out plus the bytes it retains, `PoolStats` memory counters are real,
 //! and sizing past the largest class is an error instead of a silent clamp.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::thread::sleep;
 use std::time::Duration;
 

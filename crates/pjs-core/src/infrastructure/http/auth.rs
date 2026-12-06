@@ -29,10 +29,22 @@
 //! every cross-origin `POST` from a browser client. The CORS layer is applied outside
 //! both routers in `apply_common_layers`, providing belt-and-suspenders coverage.
 //!
+//! ## Token verification and post-quantum status
+//!
+//! [`JwtAuthLayer`] delegates signature checking to a [`TokenVerifier`], so the
+//! signature scheme is replaceable and no `jsonwebtoken` type appears in the layer API.
+//! The bundled `JsonWebTokenVerifier` adapter (feature `http-auth-jwt`) supports:
+//!
+//! - **HS256/HS384/HS512 with a secret of at least 256 bits**: symmetric, post-quantum
+//!   safe, and the recommended choice.
+//! - **RS\*, PS\*, ES\*, EdDSA**: classical-only, so a cryptographically relevant quantum
+//!   computer could recover the issuer key and forge tokens. An ML-DSA (RFC 9964)
+//!   verifier can be supplied as another [`TokenVerifier`] without breaking this API.
+//!
 //! # Feature gates
 //!
 //! The entire module is gated behind `#[cfg(feature = "http-server")]`.
-//! `JwtAuthLayer` is additionally gated behind `#[cfg(feature = "http-auth-jwt")]`.
+//! `JsonWebTokenVerifier` is additionally gated behind `#[cfg(feature = "http-auth-jwt")]`.
 
 #[cfg(feature = "http-server")]
 mod inner {
@@ -243,11 +255,12 @@ mod inner {
     // ── Helpers ───────────────────────────────────────────────────────────────────
 
     /// Compute an HMAC-SHA256 tag for `data` under `key`.
+    #[expect(
+        clippy::expect_used,
+        reason = "HMAC accepts keys of any length, so new_from_slice cannot fail"
+    )]
     fn hmac_tag(key: &[u8; 32], data: &[u8]) -> [u8; 32] {
-        let mut mac = HmacSha256::new_from_slice(key)
-            // PANIC: new_from_slice only fails for HMAC types that reject certain key lengths;
-            // HMAC-SHA256 accepts any key length, so this cannot fail.
-            .expect("HMAC-SHA256 accepts any key length");
+        let mut mac = HmacSha256::new_from_slice(key).expect("HMAC accepts any key length");
         mac.update(data);
         mac.finalize().into_bytes().into()
     }
@@ -306,216 +319,285 @@ mod inner {
     /// Build a `401 Unauthorized` response with a JSON body.
     fn unauthorized_response() -> Response<Body> {
         let body = serde_json::json!({ "error": "Unauthorized" }).to_string();
-        Response::builder()
-            .status(StatusCode::UNAUTHORIZED)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body))
-            // PANIC: the builder arguments are all static constants; this cannot fail.
-            .expect("static unauthorized response is always valid")
+        let mut response = Response::new(Body::from(body));
+        *response.status_mut() = StatusCode::UNAUTHORIZED;
+        response.headers_mut().insert(
+            header::CONTENT_TYPE,
+            header::HeaderValue::from_static("application/json"),
+        );
+        response
     }
 
-    // ── JWT layer (feature-gated) ─────────────────────────────────────────────────
+    // ── Token verification port ───────────────────────────────────────────────────
 
-    #[cfg(feature = "http-auth-jwt")]
-    pub use jwt::{JwtAuthLayer, JwtAuthService, JwtConfig};
+    /// Marker error returned by a [`TokenVerifier`] when a token must not be accepted.
+    ///
+    /// It deliberately carries no detail: the layer maps every rejection to the same
+    /// `401 Unauthorized` body, so verifier internals (key ids, expiry, signature
+    /// errors) are never reflected to the client.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+    #[error("token rejected")]
+    pub struct TokenRejected;
 
-    #[cfg(feature = "http-auth-jwt")]
-    mod jwt {
-        //! JWT authentication layer.
-        //!
-        //! # Algorithm choice
-        //!
-        //! > **Performance note:** RS256 (RSA) verification throughput is approximately
-        //! > 100× lower than HS256. At high request rates (≥ 1 000 req/s), RS256 will
-        //! > saturate a CPU core. HS256 is recommended for production load profiles unless
-        //! > asymmetric key distribution is a hard requirement.
-        //!
-        //! # Usage
-        //!
-        //! ```rust,ignore
-        //! use pjson_rs::infrastructure::http::auth::{JwtAuthLayer, JwtConfig};
-        //! use jsonwebtoken::{DecodingKey, Validation, Algorithm};
-        //!
-        //! let config = JwtConfig {
-        //!     decoding_key: DecodingKey::from_secret(b"my-secret"),
-        //!     validation: Validation::new(Algorithm::HS256),
-        //! };
-        //! let layer = JwtAuthLayer::<MyClaims>::new(config);
-        //! ```
+    /// Port through which [`JwtAuthLayer`] validates a Bearer token.
+    ///
+    /// The layer owns request handling (header extraction, `OPTIONS` bypass, the
+    /// `401` response); an implementor owns the cryptography. This keeps the
+    /// signature scheme replaceable, so an ML-DSA verifier (RFC 9964) can be added
+    /// without changing the layer or its public API.
+    ///
+    /// # Contract
+    ///
+    /// - `token` is the raw value after `Bearer `, validated as UTF-8 by the caller.
+    /// - Return `Ok(())` only for a token that is authentic and currently valid.
+    /// - Verification runs on the request path: it must be synchronous, bounded in
+    ///   time, and must not panic on attacker-controlled input.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs::infrastructure::http::auth::{TokenRejected, TokenVerifier};
+    ///
+    /// struct StaticToken(&'static str);
+    ///
+    /// impl TokenVerifier for StaticToken {
+    ///     fn verify(&self, token: &str) -> Result<(), TokenRejected> {
+    ///         if token == self.0 { Ok(()) } else { Err(TokenRejected) }
+    ///     }
+    /// }
+    ///
+    /// let verifier = StaticToken("opaque-token");
+    /// assert_eq!(verifier.verify("opaque-token"), Ok(()));
+    /// assert_eq!(verifier.verify("other"), Err(TokenRejected));
+    /// ```
+    pub trait TokenVerifier: Send + Sync + 'static {
+        /// Verify `token`, returning [`TokenRejected`] when it must not be accepted.
+        fn verify(&self, token: &str) -> Result<(), TokenRejected>;
+    }
 
-        use axum::{
-            body::Body,
-            http::{Method, Request, Response, StatusCode, header},
-        };
-        use jsonwebtoken::{DecodingKey, Validation};
-        use serde::de::DeserializeOwned;
-        use std::{
-            future::Future,
-            marker::PhantomData,
-            pin::Pin,
-            sync::Arc,
-            task::{Context, Poll},
-        };
-        use tower::{Layer, Service};
+    // ── JWT layer ─────────────────────────────────────────────────────────────────
 
-        /// Configuration for [`JwtAuthLayer`].
-        ///
-        /// Callers are responsible for configuring the [`Validation`] struct to match
-        /// their issuer, audience, and algorithm requirements before passing it here.
-        pub struct JwtConfig {
-            /// Key used to verify JWT signatures.
-            pub decoding_key: DecodingKey,
-            /// Validation parameters (algorithm, issuer, audience, expiry, etc.).
-            pub validation: Validation,
-        }
+    /// Tower [`Layer`] that enforces Bearer token authentication through a
+    /// [`TokenVerifier`].
+    ///
+    /// Only `Authorization: Bearer <token>` is checked; `X-PJS-API-Key` is not
+    /// accepted. Any verifier failure, a missing header, or a non-UTF-8 token yields
+    /// `401 Unauthorized` with `{"error":"Unauthorized"}`.
+    ///
+    /// `OPTIONS` requests are passed through without authentication (same as
+    /// [`ApiKeyAuthLayer`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs::infrastructure::http::auth::{JwtAuthLayer, TokenRejected, TokenVerifier};
+    ///
+    /// struct AllowAll;
+    ///
+    /// impl TokenVerifier for AllowAll {
+    ///     fn verify(&self, _token: &str) -> Result<(), TokenRejected> {
+    ///         Ok(())
+    ///     }
+    /// }
+    ///
+    /// let _layer = JwtAuthLayer::new(AllowAll);
+    /// ```
+    pub struct JwtAuthLayer<V> {
+        verifier: Arc<V>,
+    }
 
-        /// Tower [`Layer`] that enforces JWT Bearer token authentication.
-        ///
-        /// Only `Authorization: Bearer <token>` is checked; `X-PJS-API-Key` is not
-        /// accepted for JWT auth.
-        ///
-        /// Claims type `C` must be [`DeserializeOwned`] + [`Send`] + [`Sync`].
-        /// The decoded claims are **discarded** — this layer only validates the token.
-        /// If you need access to claims downstream, attach them via request extensions
-        /// in a separate extractor layer.
-        ///
-        /// `OPTIONS` requests are passed through without authentication (same as
-        /// [`super::ApiKeyAuthLayer`]).
-        pub struct JwtAuthLayer<C> {
-            inner: Arc<JwtState>,
-            _claims: PhantomData<fn() -> C>,
-        }
-
-        impl<C> Clone for JwtAuthLayer<C> {
-            fn clone(&self) -> Self {
-                Self {
-                    inner: self.inner.clone(),
-                    _claims: PhantomData,
-                }
+    impl<V> Clone for JwtAuthLayer<V> {
+        fn clone(&self) -> Self {
+            Self {
+                verifier: self.verifier.clone(),
             }
         }
+    }
 
-        struct JwtState {
+    impl<V: TokenVerifier> JwtAuthLayer<V> {
+        /// Construct a layer that validates Bearer tokens with `verifier`.
+        pub fn new(verifier: V) -> Self {
+            Self {
+                verifier: Arc::new(verifier),
+            }
+        }
+    }
+
+    impl<S, V: TokenVerifier> Layer<S> for JwtAuthLayer<V> {
+        type Service = JwtAuthService<S, V>;
+
+        fn layer(&self, inner: S) -> Self::Service {
+            JwtAuthService {
+                inner,
+                verifier: self.verifier.clone(),
+            }
+        }
+    }
+
+    /// The [`Service`] produced by [`JwtAuthLayer`].
+    pub struct JwtAuthService<S, V> {
+        inner: S,
+        verifier: Arc<V>,
+    }
+
+    impl<S: Clone, V> Clone for JwtAuthService<S, V> {
+        fn clone(&self) -> Self {
+            Self {
+                inner: self.inner.clone(),
+                verifier: self.verifier.clone(),
+            }
+        }
+    }
+
+    impl<S, V> Service<Request<Body>> for JwtAuthService<S, V>
+    where
+        S: Service<Request<Body>, Response = Response<Body>> + Clone + Send + 'static,
+        S::Future: Send + 'static,
+        V: TokenVerifier,
+    {
+        type Response = Response<Body>;
+        type Error = S::Error;
+        type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+        fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+            self.inner.poll_ready(cx)
+        }
+
+        fn call(&mut self, req: Request<Body>) -> Self::Future {
+            // CORS preflight bypass — see ApiKeyAuthService for rationale.
+            if req.method() == Method::OPTIONS {
+                let fut = self.inner.call(req);
+                return Box::pin(fut);
+            }
+
+            let verifier = self.verifier.clone();
+            let mut inner = self.inner.clone();
+
+            Box::pin(async move {
+                let accepted = extract_bearer(&req)
+                    .and_then(|token| std::str::from_utf8(token).ok())
+                    .is_some_and(|token| verifier.verify(token).is_ok());
+                if accepted {
+                    inner.call(req).await
+                } else {
+                    Ok(unauthorized_response())
+                }
+            })
+        }
+    }
+
+    /// Extract a Bearer token from the `Authorization` header.
+    ///
+    /// Returns borrowed bytes from the header value — no allocation.
+    fn extract_bearer(req: &Request<Body>) -> Option<&[u8]> {
+        req.headers()
+            .get(header::AUTHORIZATION)?
+            .as_bytes()
+            .strip_prefix(b"Bearer ")
+    }
+
+    // ── jsonwebtoken adapter (feature-gated) ──────────────────────────────────────
+
+    #[cfg(feature = "http-auth-jwt")]
+    pub use jsonwebtoken_adapter::{JsonWebTokenVerifier, NoCryptoProvider};
+
+    #[cfg(feature = "http-auth-jwt")]
+    mod jsonwebtoken_adapter {
+        use super::{TokenRejected, TokenVerifier};
+        use jsonwebtoken::{DecodingKey, Validation, crypto::CryptoProvider};
+        use serde::de::DeserializeOwned;
+        use std::{fmt, marker::PhantomData};
+
+        /// `jsonwebtoken` has no process-default crypto provider, so verification
+        /// would panic. Returned by [`JsonWebTokenVerifier::new`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+        #[error(
+            "jsonwebtoken has no default crypto provider; call \
+             jsonwebtoken::crypto::CryptoProvider::install_default() first"
+        )]
+        pub struct NoCryptoProvider;
+
+        /// [`TokenVerifier`] adapter over the `jsonwebtoken` crate.
+        ///
+        /// Claims type `C` must be [`DeserializeOwned`]; decoded claims are
+        /// **discarded** — the adapter only validates the token. Callers configure the
+        /// [`Validation`] (algorithm, issuer, audience, expiry) before passing it in.
+        ///
+        /// # Algorithm choice and post-quantum status
+        ///
+        /// - `HS256`/`HS384`/`HS512` with a secret of at least 256 bits is symmetric and
+        ///   post-quantum safe. It is the recommended choice, and about 100x cheaper to
+        ///   verify than RS256 — at 1 000 req/s or more RS256 saturates a CPU core.
+        /// - `RS*`, `PS*`, `ES*` and `EdDSA` are classical-only: a cryptographically
+        ///   relevant quantum computer can recover the issuer key from its public key
+        ///   and forge tokens. Use them only when asymmetric key distribution is a hard
+        ///   requirement, and track the ML-DSA (RFC 9964) verifier follow-up to #804.
+        ///
+        /// # Examples
+        ///
+        /// ```
+        /// use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+        /// use pjson_rs::infrastructure::http::auth::{JsonWebTokenVerifier, JwtAuthLayer};
+        /// use serde::Deserialize;
+        ///
+        /// #[derive(Deserialize)]
+        /// struct Claims {
+        ///     exp: u64,
+        /// }
+        ///
+        /// let secret = b"a-secret-of-at-least-32-bytes!!!";
+        /// let verifier = JsonWebTokenVerifier::<Claims>::new(
+        ///     DecodingKey::from_secret(secret)?,
+        ///     Validation::new(Algorithm::HS256),
+        /// )?;
+        /// let _layer = JwtAuthLayer::new(verifier);
+        /// # Ok::<(), Box<dyn std::error::Error>>(())
+        /// ```
+        pub struct JsonWebTokenVerifier<C> {
             decoding_key: DecodingKey,
             validation: Validation,
-        }
-
-        impl<C> JwtAuthLayer<C>
-        where
-            C: DeserializeOwned + Send + Sync + 'static,
-        {
-            /// Construct from a [`JwtConfig`].
-            pub fn new(config: JwtConfig) -> Self {
-                Self {
-                    inner: Arc::new(JwtState {
-                        decoding_key: config.decoding_key,
-                        validation: config.validation,
-                    }),
-                    _claims: PhantomData,
-                }
-            }
-        }
-
-        impl<S, C> Layer<S> for JwtAuthLayer<C>
-        where
-            C: DeserializeOwned + Send + Sync + 'static,
-        {
-            type Service = JwtAuthService<S, C>;
-
-            fn layer(&self, inner: S) -> Self::Service {
-                JwtAuthService {
-                    inner,
-                    state: self.inner.clone(),
-                    _claims: PhantomData,
-                }
-            }
-        }
-
-        /// The [`Service`] produced by [`JwtAuthLayer`].
-        pub struct JwtAuthService<S, C> {
-            inner: S,
-            state: Arc<JwtState>,
             _claims: PhantomData<fn() -> C>,
         }
 
-        impl<S, C> Clone for JwtAuthService<S, C>
-        where
-            S: Clone,
-        {
-            fn clone(&self) -> Self {
-                Self {
-                    inner: self.inner.clone(),
-                    state: self.state.clone(),
+        impl<C> JsonWebTokenVerifier<C> {
+            /// Construct from a decoding key and validation parameters.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`NoCryptoProvider`] when `jsonwebtoken` has no process-default
+            /// crypto provider. That happens when a downstream crate enables a second
+            /// `jsonwebtoken` backend (for example `rust_crypto` next to `aws_lc_rs`);
+            /// without a default, every token verification would panic. Call
+            /// `jsonwebtoken::crypto::CryptoProvider::install_default()` first.
+            pub fn new(
+                decoding_key: DecodingKey,
+                validation: Validation,
+            ) -> Result<Self, NoCryptoProvider> {
+                if CryptoProvider::try_get_default().is_none() {
+                    return Err(NoCryptoProvider);
+                }
+                Ok(Self {
+                    decoding_key,
+                    validation,
                     _claims: PhantomData,
-                }
-            }
-        }
-
-        impl<S, C> Service<Request<Body>> for JwtAuthService<S, C>
-        where
-            S: Service<Request<Body>, Response = Response<Body>> + Clone + Send + 'static,
-            S::Future: Send + 'static,
-            C: DeserializeOwned + Send + Sync + 'static,
-        {
-            type Response = Response<Body>;
-            type Error = S::Error;
-            type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
-
-            fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
-                self.inner.poll_ready(cx)
-            }
-
-            fn call(&mut self, req: Request<Body>) -> Self::Future {
-                // CORS preflight bypass — see ApiKeyAuthService for rationale.
-                if req.method() == Method::OPTIONS {
-                    let fut = self.inner.call(req);
-                    return Box::pin(fut);
-                }
-
-                let state = self.state.clone();
-                let mut inner = self.inner.clone();
-
-                Box::pin(async move {
-                    let token = match extract_bearer(&req) {
-                        Some(t) => t,
-                        None => return Ok(jwt_unauthorized_response()),
-                    };
-
-                    let token_str = match std::str::from_utf8(token) {
-                        Ok(s) => s,
-                        Err(_) => return Ok(jwt_unauthorized_response()),
-                    };
-
-                    match jsonwebtoken::decode::<C>(
-                        token_str,
-                        &state.decoding_key,
-                        &state.validation,
-                    ) {
-                        Ok(_) => inner.call(req).await,
-                        Err(_) => Ok(jwt_unauthorized_response()),
-                    }
                 })
             }
         }
 
-        /// Extract a Bearer token from the `Authorization` header.
-        ///
-        /// Returns borrowed bytes from the [`HeaderValue`] — no allocation.
-        fn extract_bearer(req: &Request<Body>) -> Option<&[u8]> {
-            req.headers()
-                .get(header::AUTHORIZATION)?
-                .as_bytes()
-                .strip_prefix(b"Bearer ")
+        impl<C> fmt::Debug for JsonWebTokenVerifier<C> {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct("JsonWebTokenVerifier")
+                    .field("decoding_key", &"[redacted]")
+                    .finish_non_exhaustive()
+            }
         }
 
-        fn jwt_unauthorized_response() -> Response<Body> {
-            let body = serde_json::json!({ "error": "Unauthorized" }).to_string();
-            Response::builder()
-                .status(StatusCode::UNAUTHORIZED)
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(body))
-                // PANIC: static builder arguments; cannot fail.
-                .expect("static unauthorized response is always valid")
+        impl<C: DeserializeOwned + 'static> TokenVerifier for JsonWebTokenVerifier<C> {
+            fn verify(&self, token: &str) -> Result<(), TokenRejected> {
+                jsonwebtoken::decode::<C>(token, &self.decoding_key, &self.validation)
+                    .map(drop)
+                    .map_err(|_| TokenRejected)
+            }
         }
     }
 
@@ -579,6 +661,165 @@ mod inner {
         #[test]
         fn valid_multiple_keys_are_accepted() {
             assert!(ApiKeyConfig::new(&["key-one", "key-two", "key-three"]).is_ok());
+        }
+
+        // ── Token verifier layer ─────────────────────────────────────────────────
+
+        struct ExactToken(&'static str);
+
+        impl TokenVerifier for ExactToken {
+            fn verify(&self, token: &str) -> Result<(), TokenRejected> {
+                if token == self.0 {
+                    Ok(())
+                } else {
+                    Err(TokenRejected)
+                }
+            }
+        }
+
+        fn ok_service() -> tower::util::ServiceFn<OkFn> {
+            tower::service_fn(|_req: Request<Body>| {
+                std::future::ready(Ok::<_, std::convert::Infallible>(
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .body(Body::empty())
+                        .unwrap(),
+                ))
+            })
+        }
+
+        async fn status_with<V: TokenVerifier>(
+            verifier: V,
+            method: Method,
+            authorization: Option<&str>,
+        ) -> StatusCode {
+            let mut svc = JwtAuthLayer::new(verifier).layer(ok_service());
+            let mut builder = Request::builder().method(method);
+            if let Some(value) = authorization {
+                builder = builder.header("Authorization", value);
+            }
+            let req = builder.body(Body::empty()).unwrap();
+            svc.ready().await.unwrap().call(req).await.unwrap().status()
+        }
+
+        #[tokio::test]
+        async fn custom_verifier_accepts_valid_token() {
+            let status = status_with(ExactToken("good"), Method::GET, Some("Bearer good")).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+
+        #[tokio::test]
+        async fn custom_verifier_rejects_invalid_token() {
+            let status = status_with(ExactToken("good"), Method::GET, Some("Bearer bad")).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED);
+        }
+
+        #[tokio::test]
+        async fn verifier_missing_or_non_bearer_header_returns_401() {
+            let missing = status_with(ExactToken("good"), Method::GET, None).await;
+            let basic = status_with(ExactToken("good"), Method::GET, Some("Basic good")).await;
+            assert_eq!(missing, StatusCode::UNAUTHORIZED);
+            assert_eq!(basic, StatusCode::UNAUTHORIZED);
+        }
+
+        #[tokio::test]
+        async fn verifier_not_called_for_options() {
+            struct Panics;
+            impl TokenVerifier for Panics {
+                fn verify(&self, _token: &str) -> Result<(), TokenRejected> {
+                    panic!("verifier must not run for OPTIONS");
+                }
+            }
+            let status = status_with(Panics, Method::OPTIONS, None).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+
+        #[tokio::test]
+        async fn non_utf8_token_returns_401() {
+            let mut svc = JwtAuthLayer::new(ExactToken("good")).layer(ok_service());
+            let req = Request::builder()
+                .header(
+                    "Authorization",
+                    axum::http::HeaderValue::from_bytes(b"Bearer \xff\xfe").unwrap(),
+                )
+                .body(Body::empty())
+                .unwrap();
+            let resp = svc.ready().await.unwrap().call(req).await.unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        // The `NoCryptoProvider` path needs both `jsonwebtoken` backends enabled (or none),
+        // which this workspace's manifest cannot express, so only the success path is tested.
+        #[cfg(feature = "http-auth-jwt")]
+        mod hs256 {
+            use super::*;
+            use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
+            use serde::{Deserialize, Serialize};
+
+            const SECRET: &[u8] = b"test-secret-of-at-least-32-bytes";
+            const FAR_FUTURE: u64 = 4_102_444_800;
+
+            #[derive(Serialize, Deserialize)]
+            struct Claims {
+                exp: u64,
+            }
+
+            fn verifier(secret: &[u8]) -> JsonWebTokenVerifier<Claims> {
+                JsonWebTokenVerifier::new(
+                    DecodingKey::from_secret(secret).unwrap(),
+                    Validation::new(Algorithm::HS256),
+                )
+                .unwrap()
+            }
+
+            fn token(secret: &[u8], exp: u64) -> String {
+                jsonwebtoken::encode(
+                    &Header::new(Algorithm::HS256),
+                    &Claims { exp },
+                    &EncodingKey::from_secret(secret).unwrap(),
+                )
+                .unwrap()
+            }
+
+            #[test]
+            fn new_succeeds_with_single_backend_feature() {
+                let result = JsonWebTokenVerifier::<Claims>::new(
+                    DecodingKey::from_secret(SECRET).unwrap(),
+                    Validation::new(Algorithm::HS256),
+                );
+                assert!(result.is_ok());
+            }
+
+            #[tokio::test]
+            async fn valid_hs256_token_returns_200() {
+                let bearer = format!("Bearer {}", token(SECRET, FAR_FUTURE));
+                let status = status_with(verifier(SECRET), Method::GET, Some(&bearer)).await;
+                assert_eq!(status, StatusCode::OK);
+            }
+
+            #[tokio::test]
+            async fn wrong_secret_returns_401() {
+                let bearer = format!(
+                    "Bearer {}",
+                    token(b"another-secret-of-32-bytes!!!!!", FAR_FUTURE)
+                );
+                let status = status_with(verifier(SECRET), Method::GET, Some(&bearer)).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+            }
+
+            #[tokio::test]
+            async fn expired_token_returns_401() {
+                let bearer = format!("Bearer {}", token(SECRET, 1));
+                let status = status_with(verifier(SECRET), Method::GET, Some(&bearer)).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+            }
+
+            #[tokio::test]
+            async fn garbage_token_returns_401() {
+                let status =
+                    status_with(verifier(SECRET), Method::GET, Some("Bearer not.a.jwt")).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED);
+            }
         }
 
         // ── Helper to build a test service ───────────────────────────────────────
@@ -730,7 +971,10 @@ mod inner {
 
 // Re-export everything from the inner module under the feature gate.
 #[cfg(feature = "http-server")]
-pub use inner::{ApiKeyAuthLayer, ApiKeyAuthService, ApiKeyConfig, AuthConfigError};
+pub use inner::{
+    ApiKeyAuthLayer, ApiKeyAuthService, ApiKeyConfig, AuthConfigError, JwtAuthLayer,
+    JwtAuthService, TokenRejected, TokenVerifier,
+};
 
 #[cfg(all(feature = "http-server", feature = "http-auth-jwt"))]
-pub use inner::{JwtAuthLayer, JwtAuthService, JwtConfig};
+pub use inner::{JsonWebTokenVerifier, NoCryptoProvider};

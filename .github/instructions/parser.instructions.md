@@ -36,7 +36,7 @@ See `crates/pjs-bench/README.md` for the A/B procedure. Criterion flags need an 
 
 - The workspace denies `unsafe_op_in_unsafe_fn`; every `unsafe` block is explicit and carries a SAFETY comment
 - 100% test coverage for any unsafe code
-- Changes to `buffer_pool.rs` or `aligned_alloc.rs` must pass Miri: `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-ignore-leaks" cargo miri test -p pjson-rs --lib -- parser::buffer_pool parser::aligned_alloc` (the CI `miri` job)
+- Changes to `buffer_pool.rs` must pass Miri: `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-ignore-leaks" cargo miri test -p pjson-rs --lib -- parser::buffer_pool` (the CI `miri` job)
 - Bounded buffer-pool allocations to prevent DoS
 
 ## Security Requirements
@@ -52,7 +52,7 @@ Changes to these require benchmarking:
 
 - `simd/` - SIMD classification and dispatch
 - `zero_copy.rs` - Zero-copy string handling
-- `buffer_pool.rs`, `aligned_alloc.rs` - Aligned buffer management
+- `buffer_pool.rs` - Aligned buffer management
 - Token iteration paths
 
 CI also runs a report-only instruction-count benchmark (`gungraun_parser`, Linux) that never gates a merge.

@@ -14,10 +14,9 @@ pub mod websocket;
 
 pub use adapters::{
     GatInMemoryStreamRepository, GatInMemoryStreamStore, InMemoryEventPublisher,
-    InMemoryFrameStore, InMemoryMetricsCollector, InMemoryStore, MAX_HEALTH_METRICS,
-    MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET, MAX_RESULTS_LIMIT, MAX_SCAN_LIMIT,
-    PerformanceMetrics, SessionMetrics, SessionStore, StoredEvent, StreamMetrics, StreamStore,
-    TimestampedMetrics,
+    InMemoryFrameStore, InMemoryStore, MAX_HEALTH_METRICS, MAX_PAGINATION_LIMIT,
+    MAX_PAGINATION_OFFSET, MAX_RESULTS_LIMIT, MAX_SCAN_LIMIT, SessionStore, StoredEvent,
+    StreamStore,
 };
 pub use bounded_channel::{
     ByteBoundedSender, Envelope, SendError, TrySendError, byte_bounded_channel,

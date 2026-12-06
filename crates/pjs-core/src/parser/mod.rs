@@ -1,6 +1,5 @@
 //! JSON parsing module: zero-copy lazy values, optional streaming
-//! partial-parse support, and the supporting buffer pool / aligned
-//! allocator infrastructure.
+//! partial-parse support, and the supporting SIMD-aligned buffer pool.
 
 #[cfg(feature = "partial-parse")]
 pub mod partial;
@@ -11,12 +10,14 @@ pub use partial::{
     StreamingHint,
 };
 
-pub mod aligned_alloc;
+#[expect(
+    unsafe_code,
+    reason = "SimdAligned implements `Allocator` and AlignedBuffer exposes `set_len`; each block carries a SAFETY comment"
+)]
 pub mod buffer_pool;
 pub mod simd;
 pub mod zero_copy;
 
-pub use aligned_alloc::{AlignedAllocator, aligned_allocator};
 pub use buffer_pool::{
     BufferPool, BufferSize, PoolConfig, PooledBuffer, SimdType, global_buffer_pool,
 };

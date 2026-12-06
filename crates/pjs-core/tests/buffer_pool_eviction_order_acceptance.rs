@@ -2,6 +2,11 @@
 //! evicts only the idle bytes it needs, largest size class first, and keeps
 //! the smaller idle classes for reuse.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs::config::{SecurityConfig, Validate};
 use pjson_rs::parser::{BufferPool, BufferSize, PooledBuffer};
 

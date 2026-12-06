@@ -1,6 +1,12 @@
 //! Acceptance tests for #754: `SessionQueryCriteria` filters on `SessionState`
 //! values, so an invalid state cannot be expressed and matching is exact.
 
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs::domain::DomainError;
 use pjson_rs::domain::aggregates::{StreamSession, stream_session::SessionConfig};
 use pjson_rs::domain::events::SessionState;

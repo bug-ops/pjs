@@ -1,3 +1,4 @@
+#![expect(clippy::unwrap_used, reason = "benchmark harness")]
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use jiff::Timestamp;
 use pjson_rs_domain::events::DomainEvent;

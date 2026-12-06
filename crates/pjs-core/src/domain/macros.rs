@@ -5,9 +5,10 @@
 //!
 //! # Overview
 //!
-//! GAT (Generic Associated Types) traits require verbose type declarations
-//! for each async method. The `gat_port!` macro converts ergonomic async fn
-//! syntax into proper GAT trait definitions.
+//! The `gat_port!` macro converts ergonomic `async fn` syntax into trait
+//! methods returning `impl Future<..> + Send` (return-position `impl Trait` in
+//! traits, stable). Dispatch stays static and monomorphized, and implementors
+//! may write plain `async fn`.
 //!
 //! # Example
 //!
@@ -27,20 +28,15 @@
 //!
 //! ```ignore
 //! pub trait MyPort: Send + Sync {
-//!     type ProcessFuture<'a>: Future<Output = DomainResult<()>> + Send + 'a
-//!     where Self: 'a;
-//!     fn process(&self, item: Item) -> Self::ProcessFuture<'_>;
-//!
-//!     type FetchFuture<'a>: Future<Output = DomainResult<Option<Item>>> + Send + 'a
-//!     where Self: 'a;
-//!     fn fetch(&self, id: u64) -> Self::FetchFuture<'_>;
+//!     fn process(&self, item: Item) -> impl Future<Output = DomainResult<()>> + Send;
+//!     fn fetch(&self, id: u64) -> impl Future<Output = DomainResult<Option<Item>>> + Send;
 //! }
 //! ```
 
 /// Macro for declaring GAT-based domain ports with async fn syntax
 ///
-/// Converts ergonomic async fn declarations into proper GAT traits with
-/// associated future types. All methods return `DomainResult<T>`.
+/// Converts ergonomic async fn declarations into traits whose methods return
+/// `impl Future + Send`. All methods return `DomainResult<T>`.
 ///
 /// # Syntax
 ///
@@ -58,17 +54,15 @@
 ///
 /// # Generated Code
 ///
-/// For each `async fn method_name(...)` the macro generates:
-/// 1. An associated type `MethodNameFuture<'a>` (PascalCase) with proper bounds
-/// 2. A method `fn method_name(...)` returning that future type
+/// For each `async fn method_name(...)` the macro generates
+/// `fn method_name(...) -> impl Future<Output = DomainResult<T>> + Send;`.
 ///
 /// # Features
 ///
 /// - Supports both `&self` and `&mut self` receivers
 /// - Preserves all doc comments and attributes
 /// - Automatically adds `Send + Sync` supertrait to the trait
-/// - Uses unique lifetime `'gat_lt` to avoid conflicts
-/// - All futures are `Send + 'a` bounded
+/// - Every returned future is `Send` and captures all argument lifetimes
 #[macro_export]
 macro_rules! gat_port {
     (
@@ -83,19 +77,10 @@ macro_rules! gat_port {
         $(#[$trait_meta])*
         $vis trait $trait_name: ::std::marker::Send + ::std::marker::Sync {
             $(
-                $crate::__pastey::paste! {
-                    $(#[$method_meta])*
-                    #[doc = ""]
-                    #[doc = concat!("Future type for `", stringify!($method), "` method")]
-                    type [<$method:camel Future>]<'a>: ::std::future::Future<
-                        Output = $crate::domain::DomainResult<$ret>
-                    > + ::std::marker::Send + 'a
-                    where
-                        Self: 'a;
-                }
-
                 $(#[$method_meta])*
-                fn $method( $($args)* ) -> $crate::__pastey::paste! { Self::[<$method:camel Future>]<'_> };
+                fn $method( $($args)* ) -> impl ::core::future::Future<
+                    Output = $crate::domain::DomainResult<$ret>
+                > + ::core::marker::Send;
             )*
         }
     };
@@ -107,7 +92,6 @@ pub use gat_port;
 #[cfg(test)]
 mod tests {
     use crate::domain::DomainResult;
-    use std::future::Future;
 
     // Test that gat_port! generates valid trait definitions
     gat_port! {
@@ -147,30 +131,19 @@ mod tests {
         }
     }
 
-    // Mock implementation to verify generated trait is implementable
     struct MockUnitPort;
 
     impl TestUnitPort for MockUnitPort {
-        type DoSomethingFuture<'a>
-            = impl Future<Output = DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn do_something(&self) -> Self::DoSomethingFuture<'_> {
-            async move { Ok(()) }
+        async fn do_something(&self) -> DomainResult<()> {
+            Ok(())
         }
     }
 
     struct MockArgsPort;
 
     impl TestArgsPort for MockArgsPort {
-        type ProcessFuture<'a>
-            = impl Future<Output = DomainResult<String>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn process(&self, _id: u64, name: String) -> Self::ProcessFuture<'_> {
-            async move { Ok(name) }
+        async fn process(&self, _id: u64, name: String) -> DomainResult<String> {
+            Ok(name)
         }
     }
 
@@ -179,16 +152,9 @@ mod tests {
     }
 
     impl TestMutPort for MockMutPort {
-        type MutateFuture<'a>
-            = impl Future<Output = DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn mutate(&mut self, value: i32) -> Self::MutateFuture<'_> {
-            async move {
-                self.value = value;
-                Ok(())
-            }
+        async fn mutate(&mut self, value: i32) -> DomainResult<()> {
+            self.value = value;
+            Ok(())
         }
     }
 
@@ -197,25 +163,13 @@ mod tests {
     }
 
     impl TestMixedPort for MockMixedPort {
-        type ReadFuture<'a>
-            = impl Future<Output = DomainResult<String>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn read(&self) -> Self::ReadFuture<'_> {
-            async move { Ok(self.data.clone()) }
+        async fn read(&self) -> DomainResult<String> {
+            Ok(self.data.clone())
         }
 
-        type WriteFuture<'a>
-            = impl Future<Output = DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn write(&mut self, data: String) -> Self::WriteFuture<'_> {
-            async move {
-                self.data = data;
-                Ok(())
-            }
+        async fn write(&mut self, data: String) -> DomainResult<()> {
+            self.data = data;
+            Ok(())
         }
     }
 

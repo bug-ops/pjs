@@ -57,8 +57,8 @@ verified: 2026-11-15
 | `http-server` (default) | `infrastructure::http` (router, handlers, middleware, `auth`, `serve`, `streaming`), deps `axum` (with `ws`), `tokio-util`, `tower`, `tower-http`, `hyper`, `hyper-util`, `subtle`, `hmac`, `sha2`, `getrandom`, `headers-accept`, `mediatype`, `async-stream` | |
 | `websocket-server` (default) | `http-server` | Gates `infrastructure::websocket` server module and `SecureWebSocketHandler` (re-exported at crate root); test target `websocket_security` (#598) |
 | `websocket-client` (default) | `tokio-tungstenite`, `url`; `websocket::client` | Builds on its own (#598); wire test target requires `websocket-server` + `websocket-client` |
-| `http-auth-jwt` | `http-server` + `jsonwebtoken`; `JwtAuthLayer`, `JwtConfig` | Not accepted by router constructors |
-| `metrics` | `http-server` + `metrics` + `metrics-exporter-prometheus`; `/metrics` route; `pjs_frames_total`, request series, state gauges, `pjs_websocket_connections` (needs `websocket-server`), `pjs_rate_limited_total`, `pjs_bytes_sent_total` (spec 065) | Sets `feature(once_cell_try)` |
+| `http-auth-jwt` | `http-server` + `jsonwebtoken`; `JsonWebTokenVerifier` adapter for `JwtAuthLayer<V: TokenVerifier>` | Not accepted by router constructors |
+| `metrics` | `http-server` + `metrics` + `metrics-exporter-prometheus`; `/metrics` route; `pjs_frames_total`, request series, state gauges, `pjs_websocket_connections` (needs `websocket-server`), `pjs_rate_limited_total`, `pjs_bytes_sent_total` (spec 065) | No nightly feature gate |
 | `compression` (default) | dictionary route `GET /pjs/sessions/{id}/dictionary` (not wasm32) | zstd dictionary training |
 | `http-client` | none | Listed in README.md and `.claude/CLAUDE.md`; absent from `Cargo.toml` and code |
 
@@ -102,7 +102,7 @@ See [[062-http-serve-connection-limits/spec|062]]: header timeout 10 s, duration
 | Session sweep | every 60 s, max age 3600 s (backstop; streams end earlier via the deadline) | `SESSION_CLEANUP_INTERVAL`, `SESSION_MAX_AGE` |
 | Plan frames / bytes | 4096 frames; `2 * data + 4096 * 256` bytes; envelope reserve 256 B; min `max_frame_size` 1024 | `MAX_PLAN_FRAMES`, `ENVELOPE_RESERVE`, `MIN_FRAME_SIZE` (`planner.rs`) |
 | Connection plan budget | `max(16 MiB, 2 * inbound max_frame_size + 4096 * 256)`; default controller 16 MiB | `connection_plan_budget_for`, `DEFAULT_CONNECTION_PLAN_BUDGET` |
-| Patch path depth | 128 segments (planner value depth 123) | `MAX_PATCH_PATH_DEPTH` |
+| Patch path depth | 128 segments (planner value depth 123; `analyze` container depth 128) | `stream::patch::MAX_PATCH_PATH_DEPTH` |
 | Stream stall / deadline / pacing | 30 s per enqueue; `120 s + plan_bytes / 64 KiB/s`; total pacing 30 s | `STREAM_STALL_TIMEOUT`, `STREAM_GRACE`, `MIN_STREAM_THROUGHPUT`, `PACING_BUDGET` |
 | Adaptive delay | 10 ms fast; 0.5 x avg ack ms if avg > 100 ms; max 1 s (then raised to the `client_fps` floor and capped at 30 s / frames) | `ClientMetrics`, `MAX_ADAPTIVE_FRAME_DELAY`, `paced_delay` |
 | Client sessions | 1024; idle TTL 300 s; 16 MiB per session | `WebSocketClientConfig` |
@@ -125,7 +125,7 @@ Not applicable; constants and config structs are listed in their owning specs.
 | Case | Behaviour |
 |---|---|
 | Build with `websocket-client` only | builds (#598) |
-| Build with `metrics` on stable | fails (`once_cell_try`); project is nightly-only anyway |
+| Build with `metrics` on stable | builds (no nightly gate since #806) |
 | `jemalloc`/`mimalloc` | unrelated to this layer; mutually exclusive per CLAUDE.md |
 
 ## Success Criteria

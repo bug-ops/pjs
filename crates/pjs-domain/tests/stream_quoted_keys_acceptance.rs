@@ -2,6 +2,11 @@
 //! `.`, `[`, `]` or the empty key with ordinary quoted-path `Set` patches
 //! instead of a root `Set` or a verbatim skeleton subtree.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::collections::BTreeSet;
 
 use pjson_rs_domain::Stream;

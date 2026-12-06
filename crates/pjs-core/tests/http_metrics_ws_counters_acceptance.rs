@@ -5,15 +5,6 @@
 //!
 //! Counters only grow, so assertions are lower bounds on what each test did.
 
-#![cfg_attr(
-    all(
-        feature = "http-server",
-        feature = "metrics",
-        feature = "websocket-server",
-        feature = "websocket-client"
-    ),
-    feature(impl_trait_in_assoc_type)
-)]
 #![cfg(all(
     feature = "http-server",
     feature = "metrics",

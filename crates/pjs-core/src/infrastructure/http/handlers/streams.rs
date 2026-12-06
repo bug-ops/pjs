@@ -234,8 +234,8 @@ where
 /// # Not a live tail
 ///
 /// This endpoint streams **one already-materialized page**, not a persistent
-/// subscription — a live tail would need a `FrameSourceGat`-backed port that does
-/// not exist in production today. Its value over [`get_stream_frames`] is content
+/// subscription — a live tail would need a frame-source port, which does not exist
+/// today. Its value over [`get_stream_frames`] is content
 /// negotiation, chunked incremental delivery instead of one contiguous buffer, and
 /// exercising this crate's streaming serialization path on live traffic.
 ///

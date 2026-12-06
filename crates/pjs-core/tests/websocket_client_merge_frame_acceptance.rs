@@ -2,6 +2,10 @@
 //! value; the byte cap, key overwrite accounting and non-object replacement keep
 //! their behaviour through a scripted server.
 #![cfg(feature = "websocket-client")]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;

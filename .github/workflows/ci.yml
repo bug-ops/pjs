@@ -29,6 +29,8 @@ env:
   SCCACHE_SKIP_CACHE_CHECK: "true"
   # CI tool pins; refresh together with the Actions bump
   CARGO_FUZZ_VERSION: 0.13.2
+  # Dated nightly for the jobs that need it (cargo-fuzz sanitizers, Miri); the single place to bump
+  NIGHTLY_TOOLCHAIN: nightly-2026-11-12
   CARGO_HACK_VERSION: 0.6.46
   CARGO_LLVM_COV_VERSION: 0.9.1
   CARGO_NEXTEST_VERSION: 0.9.152
@@ -66,6 +68,7 @@ jobs:
               - 'crates/pjs-domain/**'
               - 'crates/pjs-wasm/**'
               - 'crates/pjs-demo/**'
+              - 'crates/pjs-bench/**'
               - 'fuzz/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -162,6 +165,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
         with:
+          toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -214,6 +218,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -835,7 +841,11 @@ jobs:
           shared-key: "feature-matrix"
           cache-on-failure: true
 
+      # --no-dev-deps makes cargo warn about unused workspace/dev dependencies;
+      # rustc lints stay denied through the global RUSTFLAGS.
       - name: Check each feature
+        env:
+          CARGO_BUILD_WARNINGS: warn
         run: cargo hack check -p pjson-rs -p pjson-rs-domain --each-feature --no-dev-deps --keep-going
 
       # --no-dev-deps skips test targets, so a test that does not compile under
@@ -853,8 +863,8 @@ jobs:
           RUSTFLAGS: "-D warnings --cfg pjs_bench"
         run: cargo check -p pjs-bench --bench client_apply_patches
 
-  # Only the crates that build on stable have a meaningful MSRV; pjson-rs needs
-  # nightly and carries no rust-version.
+  # pjson-rs-domain and pjs-wasm declare rust-version 1.89 (workspace.package);
+  # pjson-rs (1.100) is covered by the main jobs running on rust-toolchain.toml.
   msrv:
     name: MSRV (1.89)
     runs-on: ubuntu-latest
@@ -884,10 +894,10 @@ jobs:
       - name: Check pjs-wasm MSRV (wasm32)
         run: cargo +1.89 check -p pjs-wasm --target wasm32-unknown-unknown --locked
 
-  # Machine-checks the SAFETY invariants of the only `unsafe` in pjs-core
-  # (raw alloc/realloc/dealloc, Send/Sync impls, set_len).
+  # Machine-checks the SAFETY invariants of the `unsafe` in pjs-core's
+  # parser::buffer_pool (set_len over a Vec with the SimdAligned allocator).
   miri:
-    name: Miri (buffer_pool, aligned_alloc)
+    name: Miri (buffer_pool)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [changes]
@@ -905,6 +915,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
         with:
+          toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
           components: miri, rust-src
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -917,7 +928,7 @@ jobs:
       - name: Run Miri
         env:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-ignore-leaks"
-        run: cargo miri test -p pjson-rs --lib -- parser::buffer_pool parser::aligned_alloc
+        run: cargo miri test -p pjson-rs --lib -- parser::buffer_pool
 
   # Report-only (#736, ADR-002): deliberately outside `ci-success` until the
   # run-to-run variance is measured and the limit is final.

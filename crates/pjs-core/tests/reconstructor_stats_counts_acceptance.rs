@@ -2,6 +2,11 @@
 //! `ReconstructionStats` getter counts its own thing (distinct values per
 //! counter), and the per-second rates divide by the stats duration.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::time::Duration;
 
 use pjson_rs::domain::value_objects::{JsonPath, Priority};

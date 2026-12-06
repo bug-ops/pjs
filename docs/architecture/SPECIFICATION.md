@@ -1,25 +1,24 @@
 # Priority JSON Streaming Protocol (PJS)
 
-Version: 1.0-draft  
-Status: Draft Specification  
-Authors: [Contributors]  
-Date: 2025
+Version: 0.8 (describes `pjson-rs` 0.8.0 as shipped)  
+Status: Informative architecture document; the code and the per-capability documents under `specs/` are authoritative
 
 ## Implementation Status
 
-This document is the draft design of the protocol. The reference implementation (`pjson-rs` 0.8) follows it in spirit but not in every detail. Where they differ, the code and the per-capability documents under `specs/` are authoritative (the shipped WebSocket format is `specs/websocket/067-websocket-wire-protocol/spec.md`; HTTP streaming is `specs/http/063-http-streaming-negotiation/spec.md`).
+Sections 3 to 8 and 11 describe the protocol as `pjson-rs` 0.8 ships it. The original draft design (`@type` envelopes, JSON Pointer paths, `op: replace`) was never implemented and is no longer described here; it survives in the git history of this file. Sections 1, 2, 9 and 10 are design background. Where this document and the code differ, the code and the documents under `specs/` win (WebSocket: `specs/websocket/067-websocket-wire-protocol/spec.md`; HTTP streaming: `specs/http/063-http-streaming-negotiation/spec.md`).
 
-| Topic | This draft | Reference implementation (0.8) |
-|-------|-----------|--------------------------------|
-| Priority range | 0-255 | 1-255; zero is rejected by the `Priority` type. Named levels: `CRITICAL` 100, `HIGH` 80, `MEDIUM` 50, `LOW` 25, `BACKGROUND` 10 |
-| Frame types | `skeleton`, `patch`, `complete`, `error`, `heartbeat` | `Skeleton`, `Patch`, `Complete`, `Error` (typed `FrameBody`); keep-alive on WebSocket is `Ping`/`Pong` |
-| Frame envelope | `@`-prefixed fields (`@type`, `@seq`, ...) | WebSocket: `{"type": "<Variant>", "data": {...}}` (`WsMessage`); HTTP: one frame JSON object per NDJSON line or SSE `data:` event |
-| Patch operations | `replace`, `add`, `remove`, `move`, `copy` | `WirePatch` arrays `[op, path, arg]` with `set`, `merge`, `append`, `append_str` |
-| Path addressing | JSON Pointer (RFC 6901), optional JSON Path | Domain `JsonPath`: text `$.key[0]` or `$["a.b"]` (quoted segment for any key that is not plain); on the WebSocket wire an array of segments (string = key, integer = index), at most 128 segments |
-| Content negotiation | `Accept: application/pjs+json`, `PJS-*` headers | `GET /pjs/sessions/{sid}/streams/{stid}/frames/stream` selects SSE (`text/event-stream`) or NDJSON (`application/x-ndjson`, also the fallback) from `Accept`; no 406 |
-| Relative paths (`@base_path`), array chunk metadata, checksums | Specified below | Not implemented |
+Shipped behavior at a glance:
 
-Sections 3 to 8 and 11 describe the draft design and are kept for reference.
+| Topic | Shipped in 0.8 |
+|-------|----------------|
+| Priority range | 1-255; zero is rejected by the `Priority` type. Named levels: `CRITICAL` 100, `HIGH` 80, `MEDIUM` 50, `LOW` 25, `BACKGROUND` 10 |
+| Frame types | `Skeleton`, `Patch`, `Complete`, `Error` (typed `FrameBody`); keep-alive on WebSocket is `Ping`/`Pong` |
+| WebSocket envelope | `{"type": "<Variant>", "data": {...}}` (`WsMessage`), one JSON document per text frame |
+| HTTP envelope | One frame JSON object per NDJSON line or per SSE `data:` event |
+| Patch operations | WebSocket `WirePatch` arrays `[op, path, arg]` with `set`, `merge`, `append`, `append_str`; HTTP patch frames carry `set` only |
+| Path addressing | Domain `JsonPath`: text `$.key[0]` or `$["a.b"]`; on the WebSocket wire an array of segments (string = key, integer = index), at most 128 segments |
+| Content negotiation | `GET /pjs/sessions/{sid}/streams/{stid}/frames/stream` selects SSE or NDJSON from `Accept`; no 406 |
+| Not implemented | A dedicated `application/pjs+json` media type and `PJS-*` headers, relative paths, array chunk metadata, `move`/`copy`/`remove` patch operations |
 
 ## Abstract
 
@@ -46,7 +45,7 @@ PJS solves these problems by:
 ### 1.2 Design Principles
 
 1. **Progressive Enhancement** - Works with standard JSON, enhances when both sides support PJS
-2. **Standards-Based** - Uses JSON Pointer (RFC 6901) or JSON Path for addressing
+2. **Typed Addressing** - Paths are structured segments (`JsonPath`), so any object key is expressible without escaping
 3. **Transport Agnostic** - Works over HTTP/1.1, HTTP/2, WebSocket, or raw TCP
 4. **Backwards Compatible** - Falls back to regular JSON for non-PJS clients
 
@@ -55,8 +54,8 @@ PJS solves these problems by:
 - **Skeleton** - Initial JSON structure with empty/default values
 - **Patch** - Update to specific paths in the skeleton
 - **Frame** - Single transmission unit in the protocol
-- **Priority** - Numeric value (0-255 in this draft; 1-255 in the implementation) indicating transmission order
-- **JSON Pointer** - Path to a value in JSON document (RFC 6901)
+- **Priority** - Numeric value from 1 to 255 indicating transmission order; higher is sent first
+- **JsonPath** - Typed path to a value in a JSON document: a sequence of object keys and array indexes
 
 ## 2. Protocol Overview
 
@@ -66,7 +65,7 @@ PJS solves these problems by:
 Client                          Server
   |                                |
   |--------- Request ------------->|
-  |        (with PJS accept)       |
+  |     (Accept or StreamInit)     |
   |                                |
   |<-------- Skeleton -------------|
   |        (structure only)        |
@@ -90,416 +89,346 @@ Client                          Server
 
 ### 2.2 Content Negotiation
 
-Client indicates PJS support via HTTP headers:
+HTTP clients choose the framing with the standard `Accept` header; PJS defines no custom media type or headers:
 
 ```http
-GET /api/data HTTP/1.1
-Accept: application/pjs+json, application/json
-PJS-Version: 1.0
-PJS-Features: skeleton, patches, compression
+GET /pjs/sessions/{session_id}/streams/{stream_id}/frames/stream HTTP/1.1
+Accept: text/event-stream
 ```
 
-Server responds with:
+| `Accept` prefers | Response `Content-Type` |
+|------------------|-------------------------|
+| `text/event-stream` | `text/event-stream` |
+| `application/x-ndjson` | `application/x-ndjson` |
+| anything else, or no header | `application/x-ndjson` |
 
-```http
-HTTP/1.1 200 OK
-Content-Type: application/pjs+json
-PJS-Version: 1.0
-PJS-Strategy: skeleton-first
-```
+The route never answers 406. WebSocket clients negotiate nothing: they send `StreamInit` with their options (section 6.3).
 
 ## 3. Frame Format
 
+A frame is one transmission unit. The same four frame kinds appear on every transport; the envelope around them depends on the transport (section 3.7).
+
 ### 3.1 Frame Structure
 
-Each frame is a JSON object with metadata and payload:
-
-```typescript
-interface Frame {
-  "@type": FrameType;           // Frame type identifier
-  "@seq": number;                // Sequence number
-  "@priority"?: number;          // Priority (0-255 in this draft, 1-255 implemented; higher = more important)
-  "@timestamp"?: number;         // Unix timestamp in milliseconds
-  // Frame-specific fields
-}
-
-enum FrameType {
-  "skeleton",    // Initial structure
-  "patch",       // Data patch
-  "complete",    // Stream complete
-  "error",       // Error frame
-  "heartbeat"    // Keep-alive
-}
-```
-
-### 3.2 Skeleton Frame
-
-Transmits the initial document structure:
+A frame encodes as a JSON object with these fields, shown here as returned by the HTTP frame endpoints:
 
 ```json
 {
-  "@type": "skeleton",
-  "@seq": 0,
-  "@priority": 255,
-  "@schema_version": "1.0",
-  "data": {
-    "user": {
-      "id": null,
-      "name": "",
-      "profile": {
-        "bio": "",
-        "stats": {
-          "followers": 0,
-          "posts": 0
-        }
-      },
-      "posts": []
-    }
-  }
+  "stream_id": "0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11",
+  "frame_type": "Skeleton",
+  "priority": 100,
+  "sequence": 0,
+  "timestamp": "2026-11-18T10:15:30.123456Z",
+  "payload": {},
+  "metadata": {}
+}
+```
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `stream_id` | UUID string | Stream the frame belongs to |
+| `frame_type` | `"Skeleton"`, `"Patch"`, `"Complete"` or `"Error"` | Selects the shape of `payload` |
+| `priority` | integer 1-255 | Transmission priority; higher is more important |
+| `sequence` | integer | Position of the frame within the stream |
+| `timestamp` | RFC 3339 string | Creation time |
+| `payload` | object | Frame-specific content (sections 3.2 to 3.5) |
+| `metadata` | object of strings | Free-form string attributes; empty by default |
+
+Decoding validates the frame: the payload must match `frame_type`, and `Skeleton`, `Complete` and `Error` frames must carry a critical priority (100 or above).
+
+### 3.2 Skeleton Frame
+
+The initial document structure. The `payload` is the skeleton document itself:
+
+```json
+{
+  "stream_id": "0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11",
+  "frame_type": "Skeleton",
+  "priority": 100,
+  "sequence": 0,
+  "timestamp": "2026-11-18T10:15:30.123456Z",
+  "payload": {"user": {"id": null, "name": "", "posts": []}},
+  "metadata": {}
 }
 ```
 
 ### 3.3 Patch Frame
 
-Updates specific paths in the document:
+Updates paths in the document. The `payload` holds a non-empty `patches` array; each entry sets a value at a text path:
 
 ```json
 {
-  "@type": "patch",
-  "@seq": 1,
-  "@priority": 100,
-  "@patches": [
-    {
-      "op": "replace",
-      "path": "/user/id",
-      "value": 12345
-    },
-    {
-      "op": "replace",
-      "path": "/user/name",
-      "value": "Alice Johnson"
-    }
-  ]
-}
-```
-
-Supported operations:
-
-- `replace` - Replace value at path
-- `add` - Add value to object or append to array
-- `remove` - Remove value at path
-- `move` - Move value from one path to another
-- `copy` - Copy value from one path to another
-
-### 3.4 Array Streaming
-
-For large arrays, special handling is provided:
-
-```json
-{
-  "@type": "patch",
-  "@seq": 2,
-  "@priority": 50,
-  "@array_metadata": {
-    "path": "/user/posts",
-    "total_items": 1000,
-    "chunk_index": 0,
-    "chunk_size": 10
+  "stream_id": "0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11",
+  "frame_type": "Patch",
+  "priority": 80,
+  "sequence": 1,
+  "timestamp": "2026-11-18T10:15:30.125000Z",
+  "payload": {
+    "patches": [
+      {"path": "$.user.id", "operation": "set", "value": 12345},
+      {"path": "$.user.name", "operation": "set", "value": "Alice Johnson"}
+    ]
   },
-  "@patches": [
-    {
-      "op": "add",
-      "path": "/user/posts/-",
-      "value": [
-        {"id": 1, "title": "Post 1"},
-        {"id": 2, "title": "Post 2"}
-      ]
-    }
-  ]
+  "metadata": {}
 }
 ```
 
-### 3.5 Complete Frame
+The only operation in an HTTP patch frame is `set`: it replaces the value at `path`. The WebSocket carries a richer set (section 3.6).
 
-Signals successful stream completion:
+### 3.4 Complete Frame
+
+Signals successful stream completion. `payload` is `{}` or carries an optional `checksum` string:
 
 ```json
 {
-  "@type": "complete",
-  "@seq": 99,
-  "@stats": {
-    "total_frames": 100,
-    "total_bytes": 45678,
-    "duration_ms": 234
-  },
-  "@checksum": "sha256:abcd1234..."
+  "stream_id": "0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11",
+  "frame_type": "Complete",
+  "priority": 100,
+  "sequence": 3,
+  "timestamp": "2026-11-18T10:15:30.200000Z",
+  "payload": {},
+  "metadata": {}
 }
 ```
 
-### 3.6 Error Frame
+### 3.5 Error Frame
 
-Communicates errors during streaming:
+Communicates an error during streaming. `payload` carries a `message` and an optional machine-readable `code`:
 
 ```json
 {
-  "@type": "error",
-  "@seq": 5,
-  "@error": {
-    "code": "PATCH_FAILED",
-    "message": "Invalid path: /user/invalid",
-    "recoverable": true
-  }
+  "stream_id": "0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11",
+  "frame_type": "Error",
+  "priority": 100,
+  "sequence": 4,
+  "timestamp": "2026-11-18T10:15:30.210000Z",
+  "payload": {"message": "stream failed", "code": "INTERNAL"},
+  "metadata": {}
 }
 ```
+
+### 3.6 Patch Operations
+
+The WebSocket carries patches as `WirePatch` arrays `[op, path, arg]`:
+
+| `op` | `arg` | Effect at `path` |
+|------|-------|------------------|
+| `set` | any JSON value | Replaces the value; path `[]` replaces the whole document; a missing key in a parent object is inserted; a parent array needs an existing index |
+| `merge` | object | Shallow insert or replace of each entry into the object at `path` |
+| `append` | array | Appends the elements to the array at `path` |
+| `append_str` | string | Appends the string to the string at `path` |
+
+```json
+["merge", [], {"a": 1}]
+["append", ["items"], [1, 2]]
+["set", ["users", 0, "name"], "x"]
+```
+
+Wrong arity, an unknown `op`, a wrong argument kind, a wrong segment kind and a negative or non-integer index are decode errors.
+
+### 3.7 Envelopes per Transport
+
+| Transport | What carries a frame |
+|-----------|----------------------|
+| HTTP NDJSON | One frame object (section 3.1) per line |
+| HTTP SSE | One frame object per `data:` event |
+| WebSocket | A `WsMessage` (section 6.3); content travels in `StreamFrame` and `StreamPatch` messages rather than the object of section 3.1 |
 
 ## 4. Priority System
 
 ### 4.1 Priority Levels
 
-Priorities range from 0 to 255 in this draft (the implementation accepts 1 to 255), with suggested bands:
+`Priority` is a validated non-zero 8-bit value, so the range is 1 to 255 and zero cannot be constructed. The named levels are:
 
-| Priority Range | Category | Use Case |
-|---------------|----------|----------|
-| 200-255 | Critical | IDs, status flags, error states |
-| 150-199 | High | Names, titles, key identifiers |
-| 100-149 | Normal | Main content, descriptions |
-| 50-99 | Low | Metadata, stats, counts |
-| 0-49 | Background | Historical data, logs, archives |
+| Constant | Value | Typical use |
+|----------|-------|-------------|
+| `Priority::CRITICAL` | 100 | IDs, status flags, skeletons, completion and error frames |
+| `Priority::HIGH` | 80 | Names, titles, key identifiers; the WebSocket default for unmapped keys |
+| `Priority::MEDIUM` | 50 | Main content, descriptions |
+| `Priority::LOW` | 25 | Metadata, stats, counts |
+| `Priority::BACKGROUND` | 10 | Historical data, logs, archives |
 
-### 4.2 Priority Inheritance
+Any value in between is valid; `Priority::is_critical` is true from 100 upward.
 
-Nested structures inherit parent priority unless explicitly overridden:
+### 4.2 Priority Assignment
 
-```javascript
-{
-  "user": {                    // Priority: 100
-    "id": 123,                // Inherits: 100
-    "profile": {              // Inherits: 100
-      "bio": "...",           // Inherits: 100
-      "@priority": 30,        // Override for this subtree
-      "interests": [...]      // Priority: 30
-    }
-  }
-}
+Priorities are assigned by top-level key. On the WebSocket the client supplies a `priority_mapping` in its `StreamInit` options; a key that is not in the mapping gets `Priority::HIGH`:
+
+```json
+{"max_frame_size": 65536, "client_fps": null, "priority_mapping": {"id": 100, "profile": 50, "logs": 10}}
 ```
 
-### 4.3 Dynamic Priority Adjustment
+The server sends frames highest priority first and in a stable order within one priority. Nested structures do not inherit or override priorities, and priorities do not change after the plan is built.
 
-Server may adjust priorities based on:
+### 4.3 Pacing
 
-- Network conditions (RTT, bandwidth)
-- Client capabilities
-- Data freshness requirements
-- Business rules
+`client_fps` (a positive integer or `null`) sets a minimum interval between frames, and `FrameAck` messages feed an adaptive delay on the server. Both apply on the WebSocket only.
 
 ## 5. Path Addressing
 
-### 5.1 JSON Pointer (RFC 6901)
+### 5.1 JsonPath Text Form
 
-Primary addressing method:
+The domain type `JsonPath` renders as text in HTTP frames and in logs:
 
-```js
-/user/profile/bio           -> user.profile.bio
-/posts/0/title              -> posts[0].title
-/stats/total_users          -> stats.total_users
-/items/-                    -> append to items array
+```text
+$.user.profile.bio      -> user.profile.bio
+$.posts[0].title        -> posts[0].title
+$["a.b"]                -> the key "a.b" at the root
 ```
 
-### 5.2 JSON Path (Optional)
+Keys that are not plain identifiers use the quoted-segment form, so any key is expressible.
 
-Extended addressing for complex queries:
+### 5.2 Array Form on the WebSocket
 
-```js
-$.user.posts[*].title       -> all post titles
-$.user.posts[?(@.public)]   -> public posts only
-$.user.posts[-1]            -> last post
-```
-
-### 5.3 Relative Paths
-
-Within a patch batch, relative paths are supported:
+Patches on the WebSocket carry the path as an array of segments: a JSON string addresses an object key and a JSON integer addresses an array index.
 
 ```json
-{
-  "@type": "patch",
-  "@base_path": "/user/profile",
-  "@patches": [
-    {"op": "replace", "path": "/bio", "value": "..."},
-    {"op": "replace", "path": "/avatar", "value": "..."}
-  ]
-}
+["users", 0, "name"]
 ```
+
+`"0"` (a key) differs from `0` (an index). The empty array addresses the whole document.
+
+### 5.3 Limits
+
+A path has at most 128 segments (`MAX_PATCH_PATH_DEPTH`). Decoding does not check the length: a receiver refuses a longer path when it applies the patch (`PathTooDeep`) and drops the stream, and the server never plans one.
 
 ## 6. Transport Bindings
 
-### 6.1 HTTP/1.1 with Chunked Transfer
+### 6.1 HTTP: NDJSON
+
+`GET /pjs/sessions/{session_id}/streams/{stream_id}/frames/stream` answers with one frame object per line:
 
 ```http
 HTTP/1.1 200 OK
-Content-Type: application/pjs+json
-Transfer-Encoding: chunked
+Content-Type: application/x-ndjson
+Cache-Control: no-cache
+X-Total-Count: 2
 
-1a\r\n
-{"@type":"skeleton"...}\n
-\r\n
-15\r\n
-{"@type":"patch"...}\n
-\r\n
-0\r\n
-\r\n
+{"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Skeleton","priority":100,"sequence":0,"timestamp":"2026-11-18T10:15:30.123456Z","payload":{"user":{"id":null}},"metadata":{}}
+{"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Patch","priority":80,"sequence":1,"timestamp":"2026-11-18T10:15:30.125000Z","payload":{"patches":[{"path":"$.user.id","operation":"set","value":12345}]},"metadata":{}}
 ```
 
-### 6.2 HTTP/2 with Server Push
+The route accepts the same query parameters as `GET .../frames` (`since_sequence`, `priority`, `limit`). It serializes one already-materialised page of frames, one frame at a time; it is not a live subscription.
 
-Each frame can be pushed as a separate stream with priority hints.
+### 6.2 HTTP: Server-Sent Events
+
+With `Accept: text/event-stream` each frame becomes one event. There are no `id:`, `event:` or `retry:` fields, so close the `EventSource` after the `Complete` frame:
+
+```http
+HTTP/1.1 200 OK
+Content-Type: text/event-stream
+Cache-Control: no-cache
+X-Accel-Buffering: no
+
+data: {"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Skeleton","priority":100,"sequence":0,"timestamp":"2026-11-18T10:15:30.123456Z","payload":{},"metadata":{}}
+
+```
 
 ### 6.3 WebSocket
 
-Frames sent as individual WebSocket messages:
+The WebSocket transport is where the priority stream is produced live. Messages are `WsMessage` values: UTF-8 JSON in text frames, shaped `{"type": "<Variant>", "data": {...}}`. Binary frames are not part of the protocol.
 
-```js
-ws.onmessage = (event) => {
-  const frame = JSON.parse(event.data);
-  processFrame(frame);
-};
+| `type` | Direction | `data` fields |
+|--------|-----------|---------------|
+| `StreamInit` | client to server | `session_id`, `data` (the document to stream), `options` |
+| `StreamFrame` | server to client | `session_id`, `frame_id`, `priority`, `payload`, `is_complete` |
+| `StreamPatch` | server to client | `session_id`, `frame_id`, `priority`, `patches`, `is_complete` |
+| `FrameAck` | client to server | `session_id`, `frame_id`, `processing_time_ms` |
+| `StreamComplete` | server to client | `session_id` |
+| `StreamCancel` | client to server | `session_id` |
+| `Error` | both | `session_id` (or `null`), `error`, `code` |
+| `Ping`, `Pong` | both | `timestamp` |
+
+`options` accepts `max_frame_size` (required, at least 1024), `client_fps`, `priority_mapping` and `framing` (`"merge"` by default, or `"patch"`). Example `StreamInit`:
+
+```json
+{"type":"StreamInit","data":{"session_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","data":{"critical":{"id":1}},"options":{"max_frame_size":65536,"client_fps":null,"priority_mapping":null}}}
 ```
 
-### 6.4 Server-Sent Events (SSE)
+The server answers with the planned frames in priority order, each holding one priority, with `frame_id` counting from 0 and `is_complete: true` on the last, followed by `StreamComplete`:
 
-```http
-event: frame
-data: {"@type":"skeleton","data":{...}}
+- **Merge framing** (default): every frame is a `StreamFrame` whose `payload` holds top-level entries. The client shallow-merges each payload into its document.
+- **Patch framing** (`"framing": "patch"`): every frame is a `StreamPatch` whose `patches` are `WirePatch` arrays (section 3.6).
 
-event: frame
-data: {"@type":"patch","@patches":[...]}
-
-event: complete
-data: {"@type":"complete"}
+```json
+{"type":"StreamFrame","data":{"session_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_id":0,"priority":80,"payload":{"critical":{"id":1}},"is_complete":true}}
+{"type":"StreamComplete","data":{"session_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11"}}
 ```
+
+Session ids are chosen by the client and scoped to its connection. Invalid options are answered with an `Error` message (code 400) and no session. The full error table and close codes are in `specs/websocket/067-websocket-wire-protocol/spec.md`.
 
 ## 7. Client Implementation
 
 ### 7.1 State Management
 
+A client keeps one document and applies each frame to it in arrival order. The TypeScript client in `crates/pjs-js-client` and the Rust `JsonReconstructor` follow this model. A minimal merge-framing client over the WebSocket:
+
 ```ts
-class PJSClient {
-  private skeleton: any = null;
-  private document: any = null;
-  private patches: Map<number, Patch[]> = new Map();
-  
-  processFrame(frame: Frame): void {
-    switch(frame["@type"]) {
-      case "skeleton":
-        this.skeleton = frame.data;
-        this.document = JSON.parse(JSON.stringify(frame.data));
-        this.onSkeletonReceived(this.skeleton);
-        break;
-        
-      case "patch":
-        this.applyPatches(frame["@patches"]);
-        this.onPatchApplied(frame["@patches"], frame["@priority"]);
-        break;
-        
-      case "complete":
-        this.onComplete(this.document);
-        break;
-    }
+type WsMessage =
+  | { type: "StreamFrame"; data: { session_id: string; frame_id: number; priority: number; payload: Record<string, unknown>; is_complete: boolean } }
+  | { type: "StreamComplete"; data: { session_id: string } }
+  | { type: "Error"; data: { session_id: string | null; error: string; code: number } };
+
+const document: Record<string, unknown> = {};
+
+ws.onmessage = (event) => {
+  const message = JSON.parse(event.data) as WsMessage;
+  switch (message.type) {
+    case "StreamFrame":
+      Object.assign(document, message.data.payload); // shallow merge of top-level keys
+      render(document, message.data.priority);
+      break;
+    case "StreamComplete":
+      onComplete(document);
+      break;
+    case "Error":
+      onError(message.data.code, message.data.error);
+      break;
   }
-  
-  private applyPatches(patches: Patch[]): void {
-    for (const patch of patches) {
-      applyPatch(this.document, patch);
-    }
-  }
-}
+};
 ```
+
+For patch framing, apply each `WirePatch` with the operations of section 3.6 instead of `Object.assign`.
 
 ### 7.2 Progressive Rendering
 
-```js
-client.onSkeletonReceived = (skeleton) => {
-  // Render UI with loading states
-  renderUIStructure(skeleton);
-};
+Frames arrive highest priority first, so the first frames carry the data worth rendering immediately. Use the `priority` of each frame to decide how urgently to update the UI:
 
-client.onPatchApplied = (patches, priority) => {
-  if (priority >= 200) {
-    // Critical update - render immediately
-    updateUIImmediate(patches);
-  } else if (priority >= 100) {
-    // Normal update - batch with next frame
-    requestAnimationFrame(() => updateUI(patches));
+```js
+function render(document, priority) {
+  if (priority >= 100) {
+    updateUIImmediate(document);
+  } else if (priority >= 50) {
+    requestAnimationFrame(() => updateUI(document));
   } else {
-    // Low priority - update in background
-    requestIdleCallback(() => updateUI(patches));
+    requestIdleCallback(() => updateUI(document));
   }
-};
+}
 ```
 
 ## 8. Server Implementation
 
 ### 8.1 Priority Extraction
 
-```rust
-trait PriorityExtractor {
-    fn extract_priority(&self, path: &str, value: &Value) -> u8;
-}
-
-struct DefaultPriorityExtractor;
-
-impl PriorityExtractor for DefaultPriorityExtractor {
-    fn extract_priority(&self, path: &str, value: &Value) -> u8 {
-        match path {
-            p if p.ends_with("/id") => 250,
-            p if p.ends_with("/name") || p.ends_with("/title") => 200,
-            p if p.contains("/stats/") => 150,
-            p if p.contains("/content") => 100,
-            p if p.contains("/metadata") => 50,
-            _ => 100
-        }
-    }
-}
-```
+On the WebSocket the server derives a frame's priority from the client's `priority_mapping`, keyed by top-level key, and falls back to `Priority::HIGH`. The server computes no heuristic priorities from key names or values.
 
 ### 8.2 Streaming Pipeline
 
-```rust
-async fn stream_json<W: AsyncWrite>(
-    data: Value,
-    writer: &mut W,
-    config: PJSConfig
-) -> Result<()> {
-    let skeleton = generate_skeleton(&data, config.skeleton_depth);
-    let patches = extract_patches(&data, &skeleton, &config.priority_extractor);
-    
-    // Send skeleton
-    write_frame(writer, Frame::Skeleton(skeleton)).await?;
-    
-    // Group and send patches by priority
-    for (priority, patch_group) in group_by_priority(patches) {
-        write_frame(writer, Frame::Patch {
-            priority,
-            patches: patch_group
-        }).await?;
-        
-        // Optional: Flush after critical patches
-        if priority >= 200 {
-            writer.flush().await?;
-        }
-    }
-    
-    // Send completion
-    write_frame(writer, Frame::Complete).await?;
-    
-    Ok(())
-}
-```
+The WebSocket server runs this pipeline for each `StreamInit`:
+
+1. Validate the options and the session id (nil and duplicate ids are rejected).
+2. Plan the frames: split an object root by top-level key, assign priorities, group by priority, and cap each frame at `max_frame_size`.
+3. Check the plan against the per-connection budgets (live sessions, plan size, frame count, path depth).
+4. Send the frames highest priority first, paced by `client_fps` and the adaptive delay fed by `FrameAck`.
+5. Send `StreamComplete`; the session id is reusable afterwards.
+
+The HTTP route has no planner: it serializes frames already stored for a stream (section 6.1). To embed the WebSocket server, mount `create_websocket_router` with an `AxumWebSocketTransport` as state (see `crates/pjs-core/examples/js_client_ws_fixture.rs`).
 
 ## 9. Performance Considerations
 
 ### 9.1 Benchmarks
 
-Expected performance improvements:
+Design targets for the approach, not measurements of a specific release (see `crates/pjs-bench` for measured numbers):
 
 | Metric | Traditional JSON | PJS | Improvement |
 |--------|-----------------|-----|-------------|
@@ -523,13 +452,12 @@ Expected performance improvements:
 
 Servers MUST validate all paths to prevent:
 
-- Path traversal attacks
-- Infinite loops in circular references
-- Memory exhaustion from deep nesting
+- Memory exhaustion from deep nesting (the reference implementation caps WebSocket patch paths at 128 segments)
+- Patches addressing locations that do not exist in the document (a `set` into a missing array index is refused)
 
 ### 10.2 Size Limits
 
-Recommended limits:
+Recommended limits for implementations of this design:
 
 - Maximum frame size: 1MB
 - Maximum path depth: 100
@@ -548,88 +476,53 @@ PJS frames should be authenticated using standard transport security:
 
 ## 11. Examples
 
-### 11.1 E-commerce Product Listing
+### 11.1 E-commerce Product Listing (WebSocket, merge framing)
 
-```javascript
-// Request
-GET /api/products?category=electronics
-Accept: application/pjs+json
-PJS-Priority-Hint: price,title,thumbnail
+The client asks for totals first, then products, then filters, by mapping top-level keys to priorities:
 
-// Response frames
-// Frame 1: Skeleton
-{
-  "@type": "skeleton",
-  "data": {
-    "products": [],
-    "total": 0,
-    "filters": {}
-  }
-}
-
-// Frame 2: Critical data (IDs and titles)
-{
-  "@type": "patch",
-  "@priority": 200,
-  "@patches": [
-    {"op": "replace", "path": "/total", "value": 1247},
-    {"op": "add", "path": "/products/-", "value": [
-      {"id": 1, "title": "iPhone 15", "price": null, "image": null},
-      {"id": 2, "title": "Samsung S24", "price": null, "image": null}
-    ]}
-  ]
-}
-
-// Frame 3: Prices (high priority for e-commerce)
-{
-  "@type": "patch",
-  "@priority": 180,
-  "@patches": [
-    {"op": "replace", "path": "/products/0/price", "value": 999},
-    {"op": "replace", "path": "/products/1/price", "value": 899}
-  ]
-}
-
-// Frame 4: Images (lower priority)
-{
-  "@type": "patch",
-  "@priority": 100,
-  "@patches": [
-    {"op": "replace", "path": "/products/0/image", "value": "https://..."},
-    {"op": "replace", "path": "/products/1/image", "value": "https://..."}
-  ]
-}
+```json
+{"type":"StreamInit","data":{"session_id":"7d1f2a40-6c8e-4b0a-9a55-1c0e4f3d2b10","data":{"total":1247,"products":[{"id":1,"title":"Phone A","price":999}],"filters":{"brand":["A","B"]}},"options":{"max_frame_size":65536,"client_fps":null,"priority_mapping":{"total":100,"products":80,"filters":25}}}}
 ```
 
-### 11.2 Real-time Dashboard
+The server replies in priority order:
 
-```javascript
-// Initial connection
-ws = new WebSocket("wss://api.example.com/dashboard");
-ws.send(JSON.stringify({
-  "type": "subscribe",
-  "accept": "application/pjs+json",
-  "priorities": {
-    "metrics.errors": 255,
-    "metrics.requests": 200,
-    "metrics.latency": 150,
-    "logs": 50
-  }
-}));
-
-// Continuous streaming
-ws.onmessage = (event) => {
-  const frame = JSON.parse(event.data);
-  
-  if (frame["@priority"] >= 200) {
-    // Update critical metrics immediately
-    updateCriticalMetrics(frame["@patches"]);
-  } else {
-    // Buffer and batch lower priority updates
-    bufferUpdate(frame);
-  }
-};
+```json
+{"type":"StreamFrame","data":{"session_id":"7d1f2a40-6c8e-4b0a-9a55-1c0e4f3d2b10","frame_id":0,"priority":100,"payload":{"total":1247},"is_complete":false}}
+{"type":"StreamFrame","data":{"session_id":"7d1f2a40-6c8e-4b0a-9a55-1c0e4f3d2b10","frame_id":1,"priority":80,"payload":{"products":[{"id":1,"title":"Phone A","price":999}]},"is_complete":false}}
+{"type":"StreamFrame","data":{"session_id":"7d1f2a40-6c8e-4b0a-9a55-1c0e4f3d2b10","frame_id":2,"priority":25,"payload":{"filters":{"brand":["A","B"]}},"is_complete":true}}
+{"type":"StreamComplete","data":{"session_id":"7d1f2a40-6c8e-4b0a-9a55-1c0e4f3d2b10"}}
 ```
+
+In merge framing the unit of splitting is the top-level key, so `products` arrives as one value. Use patch framing when the client should update parts of a nested structure.
+
+### 11.2 Real-time Dashboard (WebSocket, patch framing)
+
+Setting `"framing": "patch"` makes the server send `StreamPatch` messages. Each patch is `[op, path, arg]`:
+
+```json
+{"type":"StreamInit","data":{"session_id":"c2b7f0de-3a41-4d6e-8f10-5b9e7a1c4d22","data":{"metrics":{"errors":3,"requests":1200},"logs":["boot"]},"options":{"max_frame_size":65536,"client_fps":30,"priority_mapping":{"metrics":100,"logs":10},"framing":"patch"}}}
+```
+
+```json
+{"type":"StreamPatch","data":{"session_id":"c2b7f0de-3a41-4d6e-8f10-5b9e7a1c4d22","frame_id":0,"priority":100,"patches":[["merge",[],{"metrics":{"errors":3,"requests":1200}}]],"is_complete":false}}
+{"type":"StreamPatch","data":{"session_id":"c2b7f0de-3a41-4d6e-8f10-5b9e7a1c4d22","frame_id":1,"priority":10,"patches":[["merge",[],{"logs":["boot"]}]],"is_complete":true}}
+{"type":"StreamComplete","data":{"session_id":"c2b7f0de-3a41-4d6e-8f10-5b9e7a1c4d22"}}
+```
+
+The client acknowledges each frame so the server can adapt its pacing:
+
+```json
+{"type":"FrameAck","data":{"session_id":"c2b7f0de-3a41-4d6e-8f10-5b9e7a1c4d22","frame_id":0,"processing_time_ms":4}}
+```
+
+### 11.3 Reading Frames over HTTP
+
+```bash
+curl -N -H 'Accept: application/x-ndjson' \
+  http://localhost:3000/pjs/sessions/$SESSION_ID/streams/$STREAM_ID/frames/stream
+```
+
+Each output line is one frame object as in section 3.1. Use `Accept: text/event-stream` to receive the same frames as SSE events.
 
 ## 12. Reference Implementation
 
@@ -639,23 +532,13 @@ Reference implementations are available at:
 
 ## 13. Appendices
 
-### Appendix A: MIME Type Registration
+### Appendix A: Media Types
 
-```mime
-Type name: application
-Subtype name: pjs+json
-Required parameters: none
-Optional parameters: 
-  version: Protocol version (default "1.0")
-  strategy: Streaming strategy (skeleton-first, progressive, delta)
-```
+`pjson-rs` 0.8 registers no PJS-specific media type. HTTP responses use `application/x-ndjson` and `text/event-stream`; WebSocket messages are JSON text frames. A dedicated `application/pjs+json` type was part of the original draft and is not implemented.
 
 ### Appendix B: Related Standards
 
-- RFC 6901 - JSON Pointer
-- RFC 6902 - JSON Patch
 - RFC 7159 - JSON Data Interchange Format
-- RFC 9535 - JSON Path
 - RFC 7540 - HTTP/2
 - W3C Server-Sent Events
 
@@ -663,3 +546,4 @@ Optional parameters:
 
 - v1.0-draft (2025-05): Initial draft specification
 - 2026-11: Added the Implementation Status section describing where `pjson-rs` 0.8 differs from this draft
+- 2026-12: Rewrote sections 3 to 8 and 11 to the shipped protocol (`WsMessage`, `WirePatch`, `JsonPath`, HTTP NDJSON and SSE framing); the draft design is no longer described (#794)

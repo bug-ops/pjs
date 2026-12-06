@@ -15,7 +15,7 @@ status: moc
 > [!abstract]
 > Map of Content for all PJS specifications. Specs 001-037 were originally written as issue-driven specs and were re-verified against the code on 2026-11-15; specs 038-079 document existing functionality as built (living specs). Status values: `implemented`, `partial`, `draft`, `obsolete`.
 
-Counts across 79 spec folders: 54 implemented, 19 partial, 0 draft, 6 obsolete.
+Counts across 79 spec folders: 56 implemented, 17 partial, 0 draft, 6 obsolete.
 
 ## Project Foundation
 
@@ -24,9 +24,10 @@ Counts across 79 spec folders: 54 implemented, 19 partial, 0 draft, 6 obsolete.
 - [[testing-strategy]] - test layers, CI gates, regression guards
 - [[decisions/adr-001-allocator-decision|ADR-001 allocator]] - mimalloc opt-in decision
 - [[decisions/adr-002-instruction-count-bench-gate|ADR-002 bench gate]] - accepted gungraun instruction-count regression gate (report-only CI job)
+- [[decisions/adr-003-stable-default-toolchain|ADR-003 stable toolchain]] - stable Rust 1.100 default; nightly only for Miri and fuzz (#813)
 - [[requirements/BRD-pjs-2026-11-15|BRD]] / [[requirements/SRS-pjs-2026-11-15|SRS]] / [[requirements/NFR-pjs-2026-11-15|NFR]] - reverse-engineered requirements
 - [[023-implementation-roadmap/spec|023 Implementation roadmap (retrospective)]]
-- [`docs/architecture/SPECIFICATION.md`](../docs/architecture/SPECIFICATION.md) - wire protocol draft (differs from implemented wire form, see [[045-priority-stream-planning/spec|045]])
+- [`docs/architecture/SPECIFICATION.md`](../docs/architecture/SPECIFICATION.md) - informative protocol description, aligned with the shipped wire form ([[045-priority-stream-planning/spec|045]], [[067-websocket-wire-protocol/spec|067]])
 
 ## Parsing and memory
 
@@ -59,8 +60,8 @@ Counts across 79 spec folders: 54 implemented, 19 partial, 0 draft, 6 obsolete.
 | 055 | [[055-application-commands/spec\|Application Commands and Command Handlers]] | implemented |  |  |
 | 056 | [[056-application-queries-dto/spec\|Application Queries, Query Handlers, Pagination and DTOs]] | implemented |  |  |
 | 057 | [[057-in-memory-repositories/spec\|In-Memory Repository, Stream Store, Frame Store and Limits]] | implemented |  |  |
-| 058 | [[058-event-metrics-dictionary-adapters/spec\|Event Publisher, Metrics Collector and Dictionary Store Adapters]] | partial |  |  |
-| 059 | [[059-crate-api-errors-features/spec\|Crate Public API Surface, `pjson_rs::Error` and Feature-Flag Matrix]] | partial |  |  |
+| 058 | [[058-event-metrics-dictionary-adapters/spec\|Event Publisher and Dictionary Store Adapters]] | implemented |  |  |
+| 059 | [[059-crate-api-errors-features/spec\|Crate Public API Surface, `pjson_rs::Error` and Feature-Flag Matrix]] | implemented |  |  |
 
 ## Streaming, compression and security
 
@@ -150,8 +151,6 @@ Specs whose work is not complete (`draft` or `partial`); see each Verification c
 | 049 | [[049-secure-byte-compression/spec\|Secure Byte Compression (Layer B)]] | partial |
 | 051 | [[051-security-limits-and-validated-config/spec\|Security Limits and Validated Configuration]] | partial |
 | 054 | [[054-domain-services/spec\|Domain Services]] | partial |
-| 058 | [[058-event-metrics-dictionary-adapters/spec\|Event Publisher, Metrics Collector and Dictionary Store Adapters]] | partial |
-| 059 | [[059-crate-api-errors-features/spec\|Crate Public API Surface, `pjson_rs::Error` and Feature-Flag Matrix]] | partial |
 | 061 | [[061-http-middleware-stack/spec\|HTTP middleware stack: layers, rate limiting, auth, security headers]] | partial |
 | 064 | [[064-http-axum-extension/spec\|`PjsExtension`: bolt-on PJS routes for existing axum apps]] | obsolete |
 | 065 | [[065-http-prometheus-metrics/spec\|Prometheus `/metrics` endpoint]] | partial |

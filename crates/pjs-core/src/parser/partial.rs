@@ -593,6 +593,10 @@ fn walk_number(jiter: &mut Tokens<'_>, peek: Peek, pre: usize, path: &JsonPath) 
             // decimal that f64::from_str can attempt); detect overflow via
             // is_infinite() and emit a rich diagnostic.
             let original = b.to_string();
+            #[expect(
+                clippy::expect_used,
+                reason = "a BigInt's decimal rendering always parses as f64"
+            )]
             let converted: f64 = original
                 .parse()
                 .expect("BigInt produces parseable decimal for f64::from_str");
@@ -671,12 +675,19 @@ fn walk_array(
     // dead initialization; the first loop iteration either completes (and
     // updates it) or returns early, so `pre_open` is never actually read.
     // The assignment is intentional to keep a consistent type.
-    #[allow(unused_assignments)]
+    #[expect(
+        unused_assignments,
+        reason = "initial value is overwritten before any read"
+    )]
     let mut cursor_after_last_complete = pre_open;
     let mut next_peek = Some(first_peek);
     let mut all_diagnostics: Vec<ParseDiagnostic> = vec![];
 
     loop {
+        #[expect(
+            clippy::expect_used,
+            reason = "loop invariant: set before every iteration"
+        )]
         let peek = next_peek.take().expect("loop invariant: always set at top");
         let child_path = path.append_index(items.len());
 
@@ -769,6 +780,10 @@ fn walk_object(
     let mut all_diagnostics: Vec<ParseDiagnostic> = vec![];
 
     loop {
+        #[expect(
+            clippy::expect_used,
+            reason = "loop invariant: set before every iteration"
+        )]
         let key = next_key.take().expect("loop invariant: always set at top");
         let child_path = path.append_key(&key);
 
@@ -954,6 +969,7 @@ fn build_streaming_hint(
 
             if is_truncated && !all_paths.is_empty() {
                 // The last leaf in depth-first order is at the truncation boundary.
+                #[expect(clippy::expect_used, reason = "guarded by `!all_paths.is_empty()`")]
                 let tentative = all_paths.pop().expect("non-empty vec");
                 hint.stable_paths = all_paths;
                 hint.tentative_paths = vec![tentative];

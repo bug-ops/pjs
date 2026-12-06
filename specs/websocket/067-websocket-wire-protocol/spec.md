@@ -22,13 +22,13 @@ code:
   - crates/pjs-core/src/infrastructure/websocket/server.rs
   - crates/pjs-domain/src/serde_support.rs
   - fuzz/fuzz_targets/ws_message_decode.rs
-verified: 2026-11-18
+verified: 2026-12-06
 ---
 
 # WebSocket wire protocol (`WsMessage`)
 
 > [!info] Scope
-> Exact JSON framing used on the `/ws` transport as implemented in `pjson-rs`. It is distinct from the draft PJS wire protocol in `docs/architecture/SPECIFICATION.md` and from the demo server's own `ClientCommand` protocol (`crates/pjs-demo`).
+> Exact JSON framing used on the `/ws` transport as implemented in `pjson-rs`. `docs/architecture/SPECIFICATION.md` (informative; sections 3-8 and 11 describe this protocol) is aligned with it. It is distinct from the demo server's own `ClientCommand` protocol (`crates/pjs-demo`).
 
 ## Overview
 
@@ -126,7 +126,7 @@ A `StreamPatch.patches` entry (`WirePatch`, defined in `pjson_rs::stream::patch`
 | `append` | array | elements appended to the array at `path` |
 | `append_str` | string | appended to the string at `path` |
 
-`path` is the domain `JsonPath` (`WirePath`/`WireSegment` were removed in #698); its wire form is an array of segments: a JSON string addresses an object key, a JSON integer an array index (decoded through `usize::try_from`). Any key (including `.`, `[`, `]` and `""`) is therefore expressible and `"0"` differs from `0`. A path may have at most `MAX_PATCH_PATH_DEPTH` = 128 segments: decoding does not check the length, a receiver refuses a longer path when it applies the patch (`PatchError::PathTooDeep`) and drops the stream, and the server never plans one. Wrong arity, unknown op, wrong argument kind, wrong segment kind, and negative or non-integer indexes are decode errors. The server ignores a client-sent `StreamPatch` (FR-008).
+`path` is the domain `JsonPath` (`WirePath`/`WireSegment` were removed in #698); its wire form is an array of segments: a JSON string addresses an object key, a JSON integer an array index (decoded through `usize::try_from`). Any key (including `.`, `[`, `]` and `""`) is therefore expressible and `"0"` differs from `0`. A path may have at most `MAX_PATCH_PATH_DEPTH` = 128 segments (the constant lives in the ungated `stream::patch` module so `PriorityStreamer::analyze` can use it without the websocket features; `infrastructure::websocket` re-exports it, so the public path is unchanged, #782): decoding does not check the length, a receiver refuses a longer path when it applies the patch (`PatchError::PathTooDeep`) and drops the stream, and the server never plans one. Wrong arity, unknown op, wrong argument kind, wrong segment kind, and negative or non-integer indexes are decode errors. The server ignores a client-sent `StreamPatch` (FR-008).
 
 Example: `["merge",[],{"a":1}]`, `["append",["items"],[1,2]]`, `["set",["users",0,"name"],"x"]`.
 

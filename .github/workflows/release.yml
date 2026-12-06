@@ -13,7 +13,7 @@ env:
   CARGO_INCREMENTAL: 0
   CARGO_NET_RETRY: 10
   RUST_BACKTRACE: short
-  RUSTFLAGS: "-D warnings"
+  CARGO_BUILD_WARNINGS: deny
   RUSTUP_MAX_RETRIES: 10
   # install-action tool pins; refresh together with the Actions bump
   CARGO_NEXTEST_VERSION: 0.9.152
@@ -140,10 +140,50 @@ jobs:
         uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: auth
 
+      # A re-run after a partial publish must not fail on crates already in the
+      # index (#787), so those are excluded; the sparse index is the source of truth.
       - name: Publish crates to crates.io
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-        run: cargo publish --workspace --locked
+        run: |
+          set -euo pipefail
+          crates="$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '.workspace_members as $m | .packages[] | select(.id as $i | $m | index($i)) | select(.publish != []) | [.name, .version] | @tsv')"
+          if [[ -z "$crates" ]]; then
+            echo "::error::no publishable workspace crates found"
+            exit 1
+          fi
+          excludes=()
+          pending=0
+          while IFS=$'\t' read -r name version; do
+            lower="$(tr '[:upper:]' '[:lower:]' <<< "$name")"
+            case ${#lower} in
+              1) path="1/$lower" ;;
+              2) path="2/$lower" ;;
+              3) path="3/${lower:0:1}/$lower" ;;
+              *) path="${lower:0:2}/${lower:2:2}/$lower" ;;
+            esac
+            status="$(curl -sS --retry 5 --retry-all-errors -o "$RUNNER_TEMP/index-entry" -w '%{http_code}' "https://index.crates.io/$path")"
+            if [[ "$status" == 200 ]]; then
+              published="$(jq -s --arg v "$version" 'any(.[]; .vers == $v)' "$RUNNER_TEMP/index-entry")"
+            elif [[ "$status" == 404 ]]; then
+              published=false
+            else
+              echo "::error::index lookup for $name returned HTTP $status"
+              exit 1
+            fi
+            if [[ "$published" == true ]]; then
+              echo "$name@$version is already on crates.io, excluding"
+              excludes+=(--exclude "$name")
+            else
+              pending=$((pending + 1))
+            fi
+          done <<< "$crates"
+          if [[ "$pending" -eq 0 ]]; then
+            echo "Every workspace crate is already published, nothing to do"
+            exit 0
+          fi
+          cargo publish --workspace --locked "${excludes[@]}"
 
   # Publish WASM bindings to npm via Trusted Publishing (provenance)
   # Setup: https://docs.npmjs.com/generating-provenance-statements

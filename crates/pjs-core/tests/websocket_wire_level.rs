@@ -5,6 +5,10 @@
 //! code paths (protocol upgrade, frame routing, connection cleanup) that
 //! struct-level unit tests in `websocket_server_comprehensive.rs` cannot reach.
 #![cfg(all(feature = "websocket-server", feature = "websocket-client"))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use core::assert_matches;
 use std::net::SocketAddr;

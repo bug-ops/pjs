@@ -43,24 +43,17 @@ where
 {
     type Response = SessionResponse;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, query: GetSessionQuery) -> ApplicationResult<Self::Response> {
+        let session = self
+            .repository
+            .find_session(query.session_id.into())
+            .await
+            .map_err(ApplicationError::Domain)?
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!("Session {} not found", query.session_id))
+            })?;
 
-    fn handle(&self, query: GetSessionQuery) -> Self::HandleFuture<'_> {
-        async move {
-            let session = self
-                .repository
-                .find_session(query.session_id.into())
-                .await
-                .map_err(ApplicationError::Domain)?
-                .ok_or_else(|| {
-                    ApplicationError::NotFound(format!("Session {} not found", query.session_id))
-                })?;
-
-            Ok(SessionResponse { session })
-        }
+        Ok(SessionResponse { session })
     }
 }
 
@@ -70,31 +63,24 @@ where
 {
     type Response = SessionsResponse;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, query: GetActiveSessionsQuery) -> ApplicationResult<Self::Response> {
+        const MAX_PAGE_SIZE: usize = 100;
+        let limit = query.limit.unwrap_or(MAX_PAGE_SIZE).min(MAX_PAGE_SIZE);
+        let offset = query.offset.unwrap_or(0);
 
-    fn handle(&self, query: GetActiveSessionsQuery) -> Self::HandleFuture<'_> {
-        async move {
-            const MAX_PAGE_SIZE: usize = 100;
-            let limit = query.limit.unwrap_or(MAX_PAGE_SIZE).min(MAX_PAGE_SIZE);
-            let offset = query.offset.unwrap_or(0);
+        let pagination = SessionPagination::new(offset, limit)?;
 
-            let pagination = SessionPagination::new(offset, limit)?;
+        let result = self
+            .repository
+            .find_sessions_by_criteria(SessionQueryCriteria::default(), pagination)
+            .await
+            .map_err(ApplicationError::Domain)?;
 
-            let result = self
-                .repository
-                .find_sessions_by_criteria(SessionQueryCriteria::default(), pagination)
-                .await
-                .map_err(ApplicationError::Domain)?;
-
-            Ok(SessionsResponse {
-                sessions: result.sessions,
-                total_count: result.total_count,
-                has_more: result.has_more,
-            })
-        }
+        Ok(SessionsResponse {
+            sessions: result.sessions,
+            total_count: result.total_count,
+            has_more: result.has_more,
+        })
     }
 }
 
@@ -104,26 +90,19 @@ where
 {
     type Response = HealthResponse;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, query: GetSessionHealthQuery) -> ApplicationResult<Self::Response> {
+        let session = self
+            .repository
+            .find_session(query.session_id.into())
+            .await
+            .map_err(ApplicationError::Domain)?
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!("Session {} not found", query.session_id))
+            })?;
 
-    fn handle(&self, query: GetSessionHealthQuery) -> Self::HandleFuture<'_> {
-        async move {
-            let session = self
-                .repository
-                .find_session(query.session_id.into())
-                .await
-                .map_err(ApplicationError::Domain)?
-                .ok_or_else(|| {
-                    ApplicationError::NotFound(format!("Session {} not found", query.session_id))
-                })?;
+        let health = session.health_check();
 
-            let health = session.health_check();
-
-            Ok(HealthResponse { health })
-        }
+        Ok(HealthResponse { health })
     }
 }
 
@@ -133,70 +112,63 @@ where
 {
     type Response = SessionsResponse;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, query: SearchSessionsQuery) -> ApplicationResult<Self::Response> {
+        const MAX_PAGE_SIZE: usize = 100;
+        let limit = query.limit.unwrap_or(MAX_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE);
+        let offset = query
+            .offset
+            .unwrap_or(0)
+            .min(crate::domain::config::MAX_PAGINATION_OFFSET);
 
-    fn handle(&self, query: SearchSessionsQuery) -> Self::HandleFuture<'_> {
-        async move {
-            const MAX_PAGE_SIZE: usize = 100;
-            let limit = query.limit.unwrap_or(MAX_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE);
-            let offset = query
-                .offset
-                .unwrap_or(0)
-                .min(crate::domain::config::MAX_PAGINATION_OFFSET);
+        // With no explicit state filter, default to the same active-only
+        // scope the legacy `find_active_sessions()` provided (state ==
+        // Active and not expired), so the endpoint's default result set
+        // is unchanged. An explicit `filters.state` opts out of that
+        // default and matches only the requested state(s), expired or not.
+        let (state, exclude_expired) = match query.filters.state {
+            Some(state) => (state, false),
+            None => (SessionState::Active, true),
+        };
 
-            // With no explicit state filter, default to the same active-only
-            // scope the legacy `find_active_sessions()` provided (state ==
-            // Active and not expired), so the endpoint's default result set
-            // is unchanged. An explicit `filters.state` opts out of that
-            // default and matches only the requested state(s), expired or not.
-            let (state, exclude_expired) = match query.filters.state {
-                Some(state) => (state, false),
-                None => (SessionState::Active, true),
-            };
-
-            let mut criteria = SessionQueryCriteria::builder()
-                .exclude_expired(exclude_expired)
-                .states(vec![state]);
-            if let Some(after) = query.filters.created_after {
-                criteria = criteria.created_after(after);
-            }
-            if let Some(before) = query.filters.created_before {
-                criteria = criteria.created_before(before);
-            }
-            if let Some(pattern) = query.filters.client_info {
-                criteria = criteria.client_info_pattern(pattern);
-            }
-            if let Some(active) = query.filters.has_active_streams {
-                criteria = criteria.has_active_streams(active);
-            }
-            let criteria = criteria.build()?;
-
-            let sort_by = query.sort_by;
-            let sort_order = match query.sort_order {
-                Some(SortOrder::Descending) => RepoSortOrder::Descending,
-                _ => RepoSortOrder::Ascending,
-            };
-
-            let mut pagination = SessionPagination::new(offset, limit)?;
-            if let Some(sort_by) = sort_by {
-                pagination = pagination.with_sort(sort_by, sort_order);
-            }
-
-            let result = self
-                .repository
-                .find_sessions_by_criteria(criteria, pagination)
-                .await
-                .map_err(ApplicationError::Domain)?;
-
-            Ok(SessionsResponse {
-                sessions: result.sessions,
-                total_count: result.total_count,
-                has_more: result.has_more,
-            })
+        let mut criteria = SessionQueryCriteria::builder()
+            .exclude_expired(exclude_expired)
+            .states(vec![state]);
+        if let Some(after) = query.filters.created_after {
+            criteria = criteria.created_after(after);
         }
+        if let Some(before) = query.filters.created_before {
+            criteria = criteria.created_before(before);
+        }
+        if let Some(pattern) = query.filters.client_info {
+            criteria = criteria.client_info_pattern(pattern);
+        }
+        if let Some(active) = query.filters.has_active_streams {
+            criteria = criteria.has_active_streams(active);
+        }
+        let criteria = criteria.build()?;
+
+        let sort_by = query.sort_by;
+        let sort_order = match query.sort_order {
+            Some(SortOrder::Descending) => RepoSortOrder::Descending,
+            _ => RepoSortOrder::Ascending,
+        };
+
+        let mut pagination = SessionPagination::new(offset, limit)?;
+        if let Some(sort_by) = sort_by {
+            pagination = pagination.with_sort(sort_by, sort_order);
+        }
+
+        let result = self
+            .repository
+            .find_sessions_by_criteria(criteria, pagination)
+            .await
+            .map_err(ApplicationError::Domain)?;
+
+        Ok(SessionsResponse {
+            sessions: result.sessions,
+            total_count: result.total_count,
+            has_more: result.has_more,
+        })
     }
 }
 
@@ -206,37 +178,30 @@ where
 {
     type Response = SessionStatsResponse;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, query: GetSessionStatsQuery) -> ApplicationResult<Self::Response> {
+        let session = self
+            .repository
+            .find_session(query.session_id.into())
+            .await
+            .map_err(ApplicationError::Domain)?
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!("Session {} not found", query.session_id))
+            })?;
 
-    fn handle(&self, query: GetSessionStatsQuery) -> Self::HandleFuture<'_> {
-        async move {
-            let session = self
-                .repository
-                .find_session(query.session_id.into())
-                .await
-                .map_err(ApplicationError::Domain)?
-                .ok_or_else(|| {
-                    ApplicationError::NotFound(format!("Session {} not found", query.session_id))
-                })?;
+        let streams = session.streams();
+        let active_stream_count = streams.values().filter(|s| s.is_active()).count();
 
-            let streams = session.streams();
-            let active_stream_count = streams.values().filter(|s| s.is_active()).count();
-
-            Ok(SessionStatsResponse {
-                session_id: session.id().into(),
-                stats: session.stats().clone(),
-                stream_count: streams.len(),
-                active_stream_count,
-                created_at: session.created_at(),
-                updated_at: session.updated_at(),
-                duration_ms: session
-                    .duration()
-                    .and_then(|d| i64::try_from(d.as_millis()).ok()),
-            })
-        }
+        Ok(SessionStatsResponse {
+            session_id: session.id().into(),
+            stats: session.stats().clone(),
+            stream_count: streams.len(),
+            active_stream_count,
+            created_at: session.created_at(),
+            updated_at: session.updated_at(),
+            duration_ms: session
+                .duration()
+                .and_then(|d| i64::try_from(d.as_millis()).ok()),
+        })
     }
 }
 
@@ -277,31 +242,24 @@ where
 {
     type Response = StreamResponse;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, query: GetStreamQuery) -> ApplicationResult<Self::Response> {
+        let session = self
+            .session_repository
+            .find_session(query.session_id.into())
+            .await
+            .map_err(ApplicationError::Domain)?
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!("Session {} not found", query.session_id))
+            })?;
 
-    fn handle(&self, query: GetStreamQuery) -> Self::HandleFuture<'_> {
-        async move {
-            let session = self
-                .session_repository
-                .find_session(query.session_id.into())
-                .await
-                .map_err(ApplicationError::Domain)?
-                .ok_or_else(|| {
-                    ApplicationError::NotFound(format!("Session {} not found", query.session_id))
-                })?;
+        let stream = session
+            .stream(query.stream_id.into())
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!("Stream {} not found", query.stream_id))
+            })?
+            .clone();
 
-            let stream = session
-                .stream(query.stream_id.into())
-                .ok_or_else(|| {
-                    ApplicationError::NotFound(format!("Stream {} not found", query.stream_id))
-                })?
-                .clone();
-
-            Ok(StreamResponse { stream })
-        }
+        Ok(StreamResponse { stream })
     }
 }
 
@@ -313,31 +271,24 @@ where
 {
     type Response = StreamsResponse;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, query: GetStreamsForSessionQuery) -> ApplicationResult<Self::Response> {
+        let session = self
+            .session_repository
+            .find_session(query.session_id.into())
+            .await
+            .map_err(ApplicationError::Domain)?
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!("Session {} not found", query.session_id))
+            })?;
 
-    fn handle(&self, query: GetStreamsForSessionQuery) -> Self::HandleFuture<'_> {
-        async move {
-            let session = self
-                .session_repository
-                .find_session(query.session_id.into())
-                .await
-                .map_err(ApplicationError::Domain)?
-                .ok_or_else(|| {
-                    ApplicationError::NotFound(format!("Session {} not found", query.session_id))
-                })?;
+        let streams: Vec<Stream> = session
+            .streams()
+            .values()
+            .filter(|stream| query.include_inactive || stream.is_active())
+            .cloned()
+            .collect();
 
-            let streams: Vec<Stream> = session
-                .streams()
-                .values()
-                .filter(|stream| query.include_inactive || stream.is_active())
-                .cloned()
-                .collect();
-
-            Ok(StreamsResponse { streams })
-        }
+        Ok(StreamsResponse { streams })
     }
 }
 
@@ -349,58 +300,51 @@ where
 {
     type Response = FramesResponse;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
-
-    fn handle(&self, query: GetStreamFramesQuery) -> Self::HandleFuture<'_> {
-        async move {
-            let session = self
-                .session_repository
-                .find_session(query.session_id.into())
-                .await
-                .map_err(ApplicationError::Domain)?
-                .ok_or_else(|| {
-                    ApplicationError::NotFound(format!("Session {} not found", query.session_id))
-                })?;
-
-            // Validate stream exists within the session.
-            session.stream(query.stream_id.into()).ok_or_else(|| {
-                ApplicationError::NotFound(format!("Stream {} not found", query.stream_id))
+    async fn handle(&self, query: GetStreamFramesQuery) -> ApplicationResult<Self::Response> {
+        let session = self
+            .session_repository
+            .find_session(query.session_id.into())
+            .await
+            .map_err(ApplicationError::Domain)?
+            .ok_or_else(|| {
+                ApplicationError::NotFound(format!("Session {} not found", query.session_id))
             })?;
 
-            // Cap requested page size to MAX_FRAMES_PAGE_SIZE so a client cannot
-            // ask for an unbounded response. Honor None as "give me everything
-            // up to the cap".
-            let limit = Some(
-                query
-                    .limit
-                    .map(|l| l.min(MAX_FRAMES_PAGE_SIZE))
-                    .unwrap_or(MAX_FRAMES_PAGE_SIZE),
-            );
-            let priority_filter = query
-                .priority_filter
-                .map(crate::domain::value_objects::Priority::try_from)
-                .transpose()
-                .map_err(ApplicationError::Domain)?;
+        // Validate stream exists within the session.
+        session.stream(query.stream_id.into()).ok_or_else(|| {
+            ApplicationError::NotFound(format!("Stream {} not found", query.stream_id))
+        })?;
 
-            let page = self
-                .frame_store
-                .get_frames(
-                    query.stream_id.into(),
-                    query.since_sequence,
-                    priority_filter,
-                    limit,
-                )
-                .await
-                .map_err(ApplicationError::Domain)?;
+        // Cap requested page size to MAX_FRAMES_PAGE_SIZE so a client cannot
+        // ask for an unbounded response. Honor None as "give me everything
+        // up to the cap".
+        let limit = Some(
+            query
+                .limit
+                .map(|l| l.min(MAX_FRAMES_PAGE_SIZE))
+                .unwrap_or(MAX_FRAMES_PAGE_SIZE),
+        );
+        let priority_filter = query
+            .priority_filter
+            .map(crate::domain::value_objects::Priority::try_from)
+            .transpose()
+            .map_err(ApplicationError::Domain)?;
 
-            Ok(FramesResponse {
-                frames: page.frames,
-                total_count: page.total_matching,
-            })
-        }
+        let page = self
+            .frame_store
+            .get_frames(
+                query.stream_id.into(),
+                query.since_sequence,
+                priority_filter,
+                limit,
+            )
+            .await
+            .map_err(ApplicationError::Domain)?;
+
+        Ok(FramesResponse {
+            frames: page.frames,
+            total_count: page.total_matching,
+        })
     }
 }
 
@@ -450,66 +394,59 @@ where
 {
     type Response = SystemStatsResponse;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, _query: GetSystemStatsQuery) -> ApplicationResult<Self::Response> {
+        let sessions = self
+            .repository
+            .find_active_sessions()
+            .await
+            .map_err(ApplicationError::Domain)?;
 
-    fn handle(&self, _query: GetSystemStatsQuery) -> Self::HandleFuture<'_> {
-        async move {
-            let sessions = self
-                .repository
-                .find_active_sessions()
-                .await
-                .map_err(ApplicationError::Domain)?;
+        let total_sessions = sessions.len() as u64;
+        let active_sessions = sessions.iter().filter(|s| s.is_active()).count() as u64;
 
-            let total_sessions = sessions.len() as u64;
-            let active_sessions = sessions.iter().filter(|s| s.is_active()).count() as u64;
+        let mut total_streams = 0u64;
+        let mut active_streams = 0u64;
+        let mut total_frames = 0u64;
+        let mut total_bytes = 0u64;
+        let mut total_duration_ms = 0f64;
+        let mut completed_sessions = 0u64;
 
-            let mut total_streams = 0u64;
-            let mut active_streams = 0u64;
-            let mut total_frames = 0u64;
-            let mut total_bytes = 0u64;
-            let mut total_duration_ms = 0f64;
-            let mut completed_sessions = 0u64;
+        for session in &sessions {
+            let stats = session.stats();
+            total_streams += stats.total_streams;
+            active_streams += stats.active_streams;
+            total_frames += stats.total_frames;
+            total_bytes += stats.total_bytes;
 
-            for session in &sessions {
-                let stats = session.stats();
-                total_streams += stats.total_streams;
-                active_streams += stats.active_streams;
-                total_frames += stats.total_frames;
-                total_bytes += stats.total_bytes;
-
-                if let Some(duration) = session.duration() {
-                    total_duration_ms += duration.as_millis() as f64;
-                    completed_sessions += 1;
-                }
+            if let Some(duration) = session.duration() {
+                total_duration_ms += duration.as_millis() as f64;
+                completed_sessions += 1;
             }
-
-            let average_session_duration_seconds = if completed_sessions > 0 {
-                total_duration_ms / completed_sessions as f64 / 1000.0
-            } else {
-                0.0
-            };
-
-            // Floor to 1 to avoid divide-by-zero when the query runs immediately on startup.
-            let uptime_seconds = self.started_at.elapsed().as_secs().max(1);
-            let frames_per_second = total_frames as f64 / uptime_seconds as f64;
-            let bytes_per_second = total_bytes as f64 / uptime_seconds as f64;
-
-            Ok(SystemStatsResponse {
-                total_sessions,
-                active_sessions,
-                total_streams,
-                active_streams,
-                total_frames,
-                total_bytes,
-                average_session_duration_seconds,
-                frames_per_second,
-                bytes_per_second,
-                uptime_seconds,
-            })
         }
+
+        let average_session_duration_seconds = if completed_sessions > 0 {
+            total_duration_ms / completed_sessions as f64 / 1000.0
+        } else {
+            0.0
+        };
+
+        // Floor to 1 to avoid divide-by-zero when the query runs immediately on startup.
+        let uptime_seconds = self.started_at.elapsed().as_secs().max(1);
+        let frames_per_second = total_frames as f64 / uptime_seconds as f64;
+        let bytes_per_second = total_bytes as f64 / uptime_seconds as f64;
+
+        Ok(SystemStatsResponse {
+            total_sessions,
+            active_sessions,
+            total_streams,
+            active_streams,
+            total_frames,
+            total_bytes,
+            average_session_duration_seconds,
+            frames_per_second,
+            bytes_per_second,
+            uptime_seconds,
+        })
     }
 }
 
@@ -518,7 +455,9 @@ mod tests {
     use super::*;
     use crate::domain::{
         aggregates::{StreamSession, stream_session::SessionConfig},
-        ports::{PriorityDistribution, StreamFilter, StreamStatistics, StreamStatus, TimeProvider},
+        ports::{
+            PriorityDistribution, StreamFilter, StreamStatistics, StreamTransition, TimeProvider,
+        },
         value_objects::{SessionId, StreamId},
     };
     use crate::test_support::MockRepository;
@@ -528,105 +467,60 @@ mod tests {
     struct MockStreamStore;
 
     impl StreamStoreGat for MockStreamStore {
-        type StoreStreamFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type GetStreamFuture<'a>
-            = impl std::future::Future<
-                Output = crate::domain::DomainResult<Option<crate::domain::entities::Stream>>,
-            > + Send
-            + 'a
-        where
-            Self: 'a;
-
-        type DeleteStreamFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type ListStreamsForSessionFuture<'a>
-            = impl std::future::Future<
-                Output = crate::domain::DomainResult<Vec<crate::domain::entities::Stream>>,
-            > + Send
-            + 'a
-        where
-            Self: 'a;
-
-        type FindStreamsBySessionFuture<'a>
-            = impl std::future::Future<
-                Output = crate::domain::DomainResult<Vec<crate::domain::entities::Stream>>,
-            > + Send
-            + 'a
-        where
-            Self: 'a;
-
-        type UpdateStreamStatusFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type GetStreamStatisticsFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<StreamStatistics>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-
-        fn store_stream(
+        async fn store_stream(
             &self,
             _stream: crate::domain::entities::Stream,
-        ) -> Self::StoreStreamFuture<'_> {
-            async move { Ok(()) }
+        ) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
 
-        fn get_stream(&self, _stream_id: StreamId) -> Self::GetStreamFuture<'_> {
-            async move { Ok(None) }
+        async fn get_stream(
+            &self,
+            _stream_id: StreamId,
+        ) -> crate::domain::DomainResult<Option<crate::domain::entities::Stream>> {
+            Ok(None)
         }
 
-        fn delete_stream(&self, _stream_id: StreamId) -> Self::DeleteStreamFuture<'_> {
-            async move { Ok(()) }
+        async fn delete_stream(&self, _stream_id: StreamId) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
 
-        fn list_streams_for_session(
+        async fn list_streams_for_session(
             &self,
             _session_id: SessionId,
-        ) -> Self::ListStreamsForSessionFuture<'_> {
-            async move { Ok(vec![]) }
+        ) -> crate::domain::DomainResult<Vec<crate::domain::entities::Stream>> {
+            Ok(vec![])
         }
 
-        fn find_streams_by_session(
+        async fn find_streams_by_session(
             &self,
             _session_id: SessionId,
             _filter: StreamFilter,
-        ) -> Self::FindStreamsBySessionFuture<'_> {
-            async move { Ok(vec![]) }
+        ) -> crate::domain::DomainResult<Vec<crate::domain::entities::Stream>> {
+            Ok(vec![])
         }
 
-        fn update_stream_status(
+        async fn update_stream_status(
             &self,
             _stream_id: StreamId,
-            _status: StreamStatus,
-        ) -> Self::UpdateStreamStatusFuture<'_> {
-            async move { Ok(()) }
+            _transition: StreamTransition,
+        ) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
 
-        fn get_stream_statistics(
+        async fn get_stream_statistics(
             &self,
             _stream_id: StreamId,
-        ) -> Self::GetStreamStatisticsFuture<'_> {
-            async move {
-                Ok(StreamStatistics {
-                    total_frames: 0,
-                    total_bytes: 0,
-                    priority_distribution: PriorityDistribution::default(),
-                    avg_frame_size: 0.0,
-                    creation_time: Timestamp::now(),
-                    completion_time: None,
-                    processing_duration: None,
-                })
-            }
+        ) -> crate::domain::DomainResult<StreamStatistics> {
+            Ok(StreamStatistics {
+                total_frames: 0,
+                total_bytes: 0,
+                priority_distribution: PriorityDistribution::default(),
+                avg_frame_size: 0.0,
+                creation_time: Timestamp::now(),
+                completion_time: None,
+                processing_duration: None,
+            })
         }
     }
 

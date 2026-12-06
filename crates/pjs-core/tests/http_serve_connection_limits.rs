@@ -8,6 +8,10 @@
 //! connection/socket level, not the request/response level `oneshot` tests
 //! cover.
 #![cfg(feature = "http-server")]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};

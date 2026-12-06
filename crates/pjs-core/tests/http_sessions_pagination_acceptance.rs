@@ -3,8 +3,11 @@
 //! The real `GatInMemoryStreamRepository` rejects it with `DomainError::InvalidInput`, which the
 //! HTTP adapter maps to 400. The mock repository does not validate, so it is not pinned.
 
-#![cfg_attr(feature = "http-server", feature(impl_trait_in_assoc_type))]
 #![cfg(feature = "http-server")]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 mod common;
 

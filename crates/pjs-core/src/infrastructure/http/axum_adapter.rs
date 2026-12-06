@@ -450,6 +450,10 @@ impl From<SessionHealth> for SessionHealthResponse {
 /// [`create_pjs_router_with_rate_limit_and_auth`] — API key and JWT layers are
 /// available in [`crate::infrastructure::http::auth`]
 /// (`ApiKeyAuthLayer`, `JwtAuthLayer`).
+#[expect(
+    clippy::expect_used,
+    reason = "the default HttpServerConfig always yields a valid CORS layer"
+)]
 pub fn create_pjs_router<R, P, S>() -> Router<PjsAppState<R, P, S>>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
@@ -507,6 +511,10 @@ where
 /// [`RateLimitMiddleware::with_trusted_proxies`](crate::infrastructure::http::middleware::RateLimitMiddleware::with_trusted_proxies).
 /// Returns 429 Too Many Requests with Retry-After header when limit exceeded.
 /// Adds X-RateLimit-* headers per RFC 6585.
+#[expect(
+    clippy::expect_used,
+    reason = "the default HttpServerConfig always yields a valid CORS layer"
+)]
 pub fn create_pjs_router_with_rate_limit<R, P, S>(
     rate_limit_middleware: RateLimitMiddleware,
 ) -> Router<PjsAppState<R, P, S>>
@@ -1225,8 +1233,8 @@ mod tests {
         entities::Stream,
         events::DomainEvent,
         ports::{
-            EventPublisherGat, PriorityDistribution, StreamFilter, StreamStatistics, StreamStatus,
-            StreamStoreGat,
+            EventPublisherGat, PriorityDistribution, StreamFilter, StreamStatistics,
+            StreamStoreGat, StreamTransition,
         },
         value_objects::{SessionId, StreamId},
     };
@@ -1236,119 +1244,72 @@ mod tests {
     struct MockEventPublisher;
 
     impl EventPublisherGat for MockEventPublisher {
-        type PublishFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type PublishBatchFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn publish(&self, _event: DomainEvent) -> Self::PublishFuture<'_> {
-            async move { Ok(()) }
+        async fn publish(&self, _event: DomainEvent) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
 
-        fn publish_batch(&self, _events: Vec<DomainEvent>) -> Self::PublishBatchFuture<'_> {
-            async move { Ok(()) }
+        async fn publish_batch(
+            &self,
+            _events: Vec<DomainEvent>,
+        ) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
     }
 
     struct MockStreamStore;
 
     impl StreamStoreGat for MockStreamStore {
-        type StoreStreamFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type GetStreamFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<Option<Stream>>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-
-        type DeleteStreamFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type ListStreamsForSessionFuture<'a>
-            =
-            impl std::future::Future<Output = crate::domain::DomainResult<Vec<Stream>>> + Send + 'a
-        where
-            Self: 'a;
-
-        type FindStreamsBySessionFuture<'a>
-            =
-            impl std::future::Future<Output = crate::domain::DomainResult<Vec<Stream>>> + Send + 'a
-        where
-            Self: 'a;
-
-        type UpdateStreamStatusFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type GetStreamStatisticsFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<StreamStatistics>>
-            + Send
-            + 'a
-        where
-            Self: 'a;
-
-        fn store_stream(&self, _stream: Stream) -> Self::StoreStreamFuture<'_> {
-            async move { Ok(()) }
+        async fn store_stream(&self, _stream: Stream) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
 
-        fn get_stream(&self, _stream_id: StreamId) -> Self::GetStreamFuture<'_> {
-            async move { Ok(None) }
+        async fn get_stream(
+            &self,
+            _stream_id: StreamId,
+        ) -> crate::domain::DomainResult<Option<Stream>> {
+            Ok(None)
         }
 
-        fn delete_stream(&self, _stream_id: StreamId) -> Self::DeleteStreamFuture<'_> {
-            async move { Ok(()) }
+        async fn delete_stream(&self, _stream_id: StreamId) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
 
-        fn list_streams_for_session(
+        async fn list_streams_for_session(
             &self,
             _session_id: SessionId,
-        ) -> Self::ListStreamsForSessionFuture<'_> {
-            async move { Ok(vec![]) }
+        ) -> crate::domain::DomainResult<Vec<Stream>> {
+            Ok(vec![])
         }
 
-        fn find_streams_by_session(
+        async fn find_streams_by_session(
             &self,
             _session_id: SessionId,
             _filter: StreamFilter,
-        ) -> Self::FindStreamsBySessionFuture<'_> {
-            async move { Ok(vec![]) }
+        ) -> crate::domain::DomainResult<Vec<Stream>> {
+            Ok(vec![])
         }
 
-        fn update_stream_status(
+        async fn update_stream_status(
             &self,
             _stream_id: StreamId,
-            _status: StreamStatus,
-        ) -> Self::UpdateStreamStatusFuture<'_> {
-            async move { Ok(()) }
+            _transition: StreamTransition,
+        ) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
 
-        fn get_stream_statistics(
+        async fn get_stream_statistics(
             &self,
             _stream_id: StreamId,
-        ) -> Self::GetStreamStatisticsFuture<'_> {
-            async move {
-                Ok(StreamStatistics {
-                    total_frames: 0,
-                    total_bytes: 0,
-                    priority_distribution: PriorityDistribution::default(),
-                    avg_frame_size: 0.0,
-                    creation_time: Timestamp::now(),
-                    completion_time: None,
-                    processing_duration: None,
-                })
-            }
+        ) -> crate::domain::DomainResult<StreamStatistics> {
+            Ok(StreamStatistics {
+                total_frames: 0,
+                total_bytes: 0,
+                priority_distribution: PriorityDistribution::default(),
+                avg_frame_size: 0.0,
+                creation_time: Timestamp::now(),
+                completion_time: None,
+                processing_duration: None,
+            })
         }
     }
 

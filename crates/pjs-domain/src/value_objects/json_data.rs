@@ -238,12 +238,9 @@ impl JsonData {
         for part in &parts[..parts.len() - 1] {
             match current {
                 Self::Object(obj) => {
-                    if !obj.contains_key(*part) {
-                        obj.insert(part.to_string(), Self::object(HashMap::new()));
-                    }
                     current = obj
-                        .get_mut(*part)
-                        .expect("Key must exist as we just inserted it above");
+                        .entry(part.to_string())
+                        .or_insert_with(|| Self::object(HashMap::new()));
                 }
                 _ => return false,
             }

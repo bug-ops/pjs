@@ -2,12 +2,12 @@
 
 High-performance Rust library for priority-based JSON streaming with SIMD acceleration (sonic-rs backend, runtime CPU dispatch).
 
-## Nightly Rust Requirement
+## Rust Toolchain
 
-`pjson-rs` requires nightly Rust (`impl_trait_in_assoc_type`; with the `metrics` feature also `once_cell_try`) and has no MSRV. `rust-toolchain.toml` pins a dated nightly; rustup selects it automatically. `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89 and are checked on it in CI.
+`pjson-rs` builds on stable Rust (MSRV 1.100); async ports use return-position `impl Trait` in traits, so no nightly feature is required. `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. `rust-toolchain.toml` selects stable Rust 1.100 (formatting and CI); rustup selects it automatically. Only the Miri and fuzz jobs install a dated nightly explicitly.
 
 ```bash
-rustc --version  # shows the pinned nightly
+rustc --version  # shows stable 1.100
 ```
 
 ## Build Commands
@@ -17,7 +17,7 @@ cargo build                                    # Debug build
 cargo build --release                          # Release build with LTO
 cargo nextest run --workspace --all-features   # Run tests
 cargo clippy --workspace --all-targets --all-features -- -D warnings  # Lint (zero warnings)
-cargo +nightly fmt --all --check               # Format check
+cargo fmt --all --check                       # Format check
 cargo test --workspace --doc --all-features    # Doctests
 cargo bench -p pjs-bench                       # Benchmarks
 RUSTFLAGS="-C target-cpu=native --cfg pjs_bench" cargo bench -p pjs-bench  # Full suite incl. client_apply_patches
@@ -27,7 +27,7 @@ RUSTFLAGS="-C target-cpu=native --cfg pjs_bench" cargo bench -p pjs-bench  # Ful
 
 Three strict layers with unidirectional dependencies:
 
-1. **Domain** (`crates/pjs-domain/` plus `crates/pjs-core/src/domain/`) - Pure business logic; `pjs-domain` holds entities and value objects and stays WASM-compatible, `pjs-core/src/domain/` re-exports it and adds aggregates, GAT ports and services
+1. **Domain** (`crates/pjs-domain/` plus `crates/pjs-core/src/domain/`) - Pure business logic; `pjs-domain` holds entities and value objects and stays WASM-compatible, `pjs-core/src/domain/` re-exports it and adds aggregates, async ports and services
 2. **Application** (`crates/pjs-core/src/application/`) - CQRS orchestration, no business logic
 3. **Infrastructure** (`crates/pjs-core/src/infrastructure/`) - Port implementations (HTTP, WebSocket, in-memory adapters)
 

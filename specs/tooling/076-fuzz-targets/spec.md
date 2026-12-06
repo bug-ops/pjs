@@ -151,7 +151,7 @@ Inputs are raw `&[u8]`; structured targets derive values via `arbitrary::Unstruc
 
 - No fuzz target for `pjs-domain` deserialisation (`MAX_DESERIALIZE_DEPTH` guard), `SecurityValidator`, schema validation, or the WASM crate.
 - The seed replay validates only that targets do not crash on seeds; no coverage threshold.
-- Fuzz crate declares no `rust-version`; CI uses nightly (required by cargo-fuzz).
+- Fuzz crate declares no `rust-version`; CI installs one dated nightly for the fuzz jobs (required by cargo-fuzz), passed through the `setup-rust` `toolchain` input; the rest of CI uses stable.
 
 ## See Also
 

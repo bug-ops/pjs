@@ -3,6 +3,11 @@
 //! `Priority` must stay a bare `u8`, `SessionId`/`StreamId` UUID strings, and
 //! `StreamSession::streams` a map keyed by the stream UUID string.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs::domain::aggregates::StreamSession;
 use pjson_rs::domain::aggregates::stream_session::SessionConfig;
 use pjson_rs::domain::value_objects::{JsonData, JsonPath, Priority};

@@ -1,6 +1,6 @@
 ---
 aliases:
-  - Buffer Pool and Aligned Allocator
+  - Buffer Pool and SIMD-aligned allocator
   - BufferPool
   - AlignedBuffer
 tags:
@@ -15,29 +15,29 @@ status: implemented
 priority: P2
 code:
   - crates/pjs-core/src/parser/buffer_pool.rs
-  - crates/pjs-core/src/parser/aligned_alloc.rs
-  - crates/pjs-core/tests/parser_allocator_comprehensive.rs
+  - crates/pjs-core/src/parser/buffer_pool/simd_aligned.rs
+  - crates/pjs-bench/benches/buffer_pool.rs
   - crates/pjs-core/src/config/security.rs
 related:
   - "[[038-zero-copy-lazy-json-parser/spec]]"
   - "[[041-simd-features-and-global-allocator/spec]]"
   - "[[005-string-arena-safe-interning/spec]]"
   - "[[051-security-limits-and-validated-config/spec]]"
-verified: 2026-11-15
+verified: 2026-12-06
 ---
 
-# Spec 040: Buffer Pool and Aligned Allocator
+# Spec 040: Buffer Pool and SIMD-Aligned Allocator
 
 Part of [[MOC-specs]]. Rules in [[constitution]]. Plan: [[040-buffer-pool-aligned-alloc/plan|plan]].
 
 > [!info] Context
-> The arena allocator (`memory::arena`, see [[005-string-arena-safe-interning/spec|005]]) was removed from the crate (CHANGELOG `[Unreleased]` / Removed). `parser::buffer_pool` and `parser::aligned_alloc` are what remains of the "memory" subsystem. Nothing in production code outside this module acquires pooled buffers: the only users are `examples/zero_copy_demo.rs` and `tests/zero_copy_integration_test.rs`.
+> The arena allocator (`memory::arena`, see [[005-string-arena-safe-interning/spec|005]]) was removed from the crate (CHANGELOG `[Unreleased]` / Removed). `parser::buffer_pool` (with its `SimdAligned` allocator) is what remains of the "memory" subsystem. Nothing in production code outside this module acquires pooled buffers: the only users are `examples/zero_copy_demo.rs` and `tests/zero_copy_integration_test.rs`.
 
 ## Overview
 
 **Problem.** Parsing and framing want reusable, SIMD-aligned byte buffers with a hard memory budget, instead of repeated allocation.
 
-**Goal.** A size-bucketed pool of aligned buffers with RAII return-to-pool, security-validated sizes, a total-memory budget, per-bucket caps, TTL cleanup, and statistics; plus a zero-sized `AlignedAllocator` over `std::alloc` that honours the process `#[global_allocator]`.
+**Goal.** A size-bucketed pool of aligned buffers with RAII return-to-pool, security-validated sizes, a total-memory budget, per-bucket caps, TTL cleanup, and statistics; plus a `SimdAligned` allocator (over `Global`, so the process `#[global_allocator]` still serves the memory) that backs `AlignedBuffer` as a `Vec<u8, SimdAligned>` (#790).
 
 **Out of scope.** Choosing the global allocator ([[041-simd-features-and-global-allocator/spec|041]]); a string interner; streaming compression buffers.
 
@@ -48,16 +48,8 @@ Part of [[MOC-specs]]. Rules in [[constitution]]. Plan: [[040-buffer-pool-aligne
 
 ## Functional Requirements
 
-### FR-040-001 Aligned allocation primitive
-
-`AlignedAllocator::alloc_aligned(size, alignment)` shall return `DomainError::InvalidInput` when `size` is zero, `alignment` is not a power of two or the `Layout` is invalid, and `DomainError::ResourceExhausted` when the allocator returns null. `realloc_aligned` and `dealloc_aligned` are `unsafe fn` and require the pointer and layout from `alloc_aligned`.
-Code: `parser/aligned_alloc.rs`. Tests: `tests/parser_allocator_comprehensive.rs`, unit tests in the module.
-Status: done.
-
-### FR-040-002 Allocator is stateless
-
-`AlignedAllocator` shall be a zero-sized `Copy` type; `aligned_allocator()` shall return a `&'static` singleton. All calls shall route through `std::alloc`, hence through the registered `#[global_allocator]`.
-Status: done.
+### FR-040-001 and FR-040-002 Aligned allocation primitive (removed)
+`AlignedAllocator`, `aligned_allocator()`, `alloc_aligned`, `realloc_aligned`, `dealloc_aligned` and `parser/aligned_alloc.rs` were removed in #790, with `tests/parser_allocator_comprehensive.rs`; `AlignedBuffer` is a safe newtype over `Vec<u8, SimdAligned>` (FR-040-014).
 
 ### FR-040-003 AlignedBuffer construction
 
@@ -71,7 +63,7 @@ Status: done.
 
 ### FR-040-005 Uninitialised-memory discipline
 
-`as_slice`/`as_mut_slice` shall expose only `[0, len)`. `as_mut_capacity_slice()` shall expose the full capacity as `&mut [MaybeUninit<u8>]`. `unsafe fn set_len(new_len)` requires `new_len <= capacity` and that the first `new_len` bytes are initialised.
+`as_slice`/`as_mut_slice` shall expose only `[0, len)`. `spare_capacity_mut()` shall expose the window `[len, capacity)` as `&mut [MaybeUninit<u8>]` (safe; it replaced `as_mut_capacity_slice`, which exposed the whole capacity). `unsafe fn set_len(new_len)` requires `new_len <= capacity` and that the first `new_len` bytes are initialised.
 Status: done. Test: `test_reused_buffer_exposes_no_stale_bytes`.
 
 ### FR-040-006 Pool buckets
@@ -115,19 +107,25 @@ Status: done (#747).
 `AlignedBuffer::is_aligned`, `actual_alignment`, and `is_simd_compatible(SimdType::{Sse, Avx2, Avx512, Neon})` (required alignments 16/32/64/16) shall report real pointer alignment.
 Status: done.
 
+### FR-040-014 `SimdAligned` allocator
+
+`SimdAligned { align }` shall be an `unsafe impl Allocator` over `Global` that serves each layout widened to `max(align, layout.align())` and re-derives the same widened layout in `deallocate`, `grow`, `grow_zeroed` and `shrink`. Every block is aligned to at least `max(align, layout.align())`; `grow` and `shrink` preserve contents up to the smaller size and keep the alignment; blocks are exactly the requested size, so `Vec::capacity` equals the capacity asked for; a zero-sized layout allocates and deallocates nothing. `AlignedBuffer` is a newtype over a private `Vec<u8, SimdAligned>` with the same public methods and the same checks as FR-040-003/004, and no manual `Send` or `Sync` impl.
+Code: `parser/buffer_pool/simd_aligned.rs`. Tests: Miri unit tests for grow and shrink across alignments and for a zero-sized layout; `crates/pjs-bench/benches/buffer_pool.rs` (acquire, extend, reserve, release, 1 KiB to 1 MiB, system allocator and `mimalloc`).
+Status: done (#790).
+
 ## Non-Functional Requirements
 
-- NFR-SEC-040-001: every `unsafe` block carries a `SAFETY` comment; `unsafe_op_in_unsafe_fn` is denied crate-wide (`#![deny(unsafe_op_in_unsafe_fn)]` in `lib.rs`).
+- NFR-SEC-040-001: `pjson-rs` denies `unsafe_code` crate-wide (see [[059-crate-api-errors-features/spec|059]]); `parser::buffer_pool` opts in with `#[expect(unsafe_code, reason)]`; every `unsafe` block carries a `SAFETY` comment and `unsafe_op_in_unsafe_fn` is denied. The remaining `unsafe` is the `SimdAligned` allocator impl and `set_len`.
 - NFR-SEC-040-002: size arithmetic uses checked operations (FR-040-003/004); regression tests exist for `usize::MAX` and the wraparound boundary.
-- NFR-PERF-040-001: `acquire` is O(1) with a single stats lock and no thread-pool fan-out; pooled reuse avoids allocation; verified only by the cache-hit counters in tests, no dedicated benchmark `[NEEDS CLARIFICATION: no benches/ file targets the buffer pool; confirm none is planned]`.
+- NFR-PERF-040-001: `acquire` is O(1) with a single stats lock and no thread-pool fan-out; pooled reuse avoids allocation; covered by the cache-hit counters in tests and by `crates/pjs-bench/benches/buffer_pool.rs` (a regression above 10 percent is a defect).
 - NFR-CONF-040-001: default limits come from `BufferLimits::default()`: max buffer 256 MiB, total 512 MiB, TTL 300 s, 50 buffers per bucket.
 
 ## Data Model
 
 | Type | Notes |
 |---|---|
-| `AlignedAllocator` | ZST, `Debug + Default + Clone + Copy` |
-| `AlignedBuffer` | `ptr: NonNull<u8>`, `len`, `capacity`, `alignment`, `layout`, timestamps; `unsafe impl Send + Sync`; `Clone` deep-copies |
+| `SimdAligned` | `align`; `Debug + Clone + Copy`; `unsafe impl Allocator` over `Global` |
+| `AlignedBuffer` | `bytes: Vec<u8, SimdAligned>`, timestamps; `Send + Sync` derived, no manual impl; `Clone` deep-copies |
 | `BufferPool` | `Arc<DashMap<BufferSize, BufferBucket>>`, `PoolConfig`, `Arc<parking_lot::Mutex<PoolStats>>`, `Arc<MemoryBudget>` (atomic live and peak bytes) |
 | `PooledBuffer` | owns `Option<AlignedBuffer>` plus the pool handle; `buffer()`/`buffer_mut()` return `Option` |
 | `PoolConfig` | `max_buffers_per_bucket`, `max_total_memory`, `buffer_ttl`, `track_stats`, `simd_alignment`, `SecurityValidator` |
@@ -149,7 +147,7 @@ Status: done.
 ## Success Criteria
 
 - `cargo nextest run -p pjson-rs` passes the buffer pool and allocator tests under both the system and `mimalloc` configurations (CI matrix).
-- `cargo test --doc` passes the `as_mut_capacity_slice` example.
+- `cargo test --doc` passes the `spare_capacity_mut` example.
 
 ## Agent Boundaries
 
@@ -163,8 +161,8 @@ Status: done.
 - `BufferLimits::max_pool_size` exists in the security config presets but is not read by `BufferPool`.
 - `PooledBuffer::buffer()`/`buffer_mut()` return `Option` although the inner value is always `Some` until drop.
 - A dropped buffer is pooled without checking `max_total_memory` or its TTL; only `cleanup()` removes stale buffers, and nothing calls it.
-- `AlignedBuffer::new` allocates uninitialised memory; `len` starts at 0 so reads are bounded, but `as_mut_capacity_slice` is the only safe way to write into the spare capacity.
-- No production caller: usage is limited to `examples/zero_copy_demo.rs` and `tests/zero_copy_integration_test.rs`; no benchmark covers the pool.
+- `AlignedBuffer::new` allocates uninitialised memory; `len` starts at 0 so reads are bounded, but `spare_capacity_mut` is the only safe way to write into the spare capacity.
+- No production caller: usage is limited to `examples/zero_copy_demo.rs` and `tests/zero_copy_integration_test.rs`; the pool is covered by `benches/buffer_pool.rs`.
 
 ## See Also
 

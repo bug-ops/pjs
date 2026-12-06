@@ -57,7 +57,7 @@ Triggers: push and pull request on `main`/`develop`, `merge_group`, weekly sched
 
 | Tier | Job | What it enforces |
 |---|---|---|
-| 1 | `quality` | `cargo +nightly fmt --all --check`; `cargo clippy --workspace --all-features --all-targets -- -D warnings` |
+| 1 | `quality` | `cargo fmt --all --check`; `cargo clippy --workspace --all-features --all-targets -- -D warnings` |
 | 1 | `fuzz` | fmt and clippy of `fuzz/`; `cargo fuzz build`; replay every committed seed with `-runs=0` |
 | 2a | `build` | per OS (ubuntu, macos, windows) x allocator (`system`, `mimalloc`): `cargo nextest archive --workspace --exclude pjs-wasm --features "default[,mimalloc]" --lib --bins` ([[decisions/adr-001-allocator-decision]]) |
 | 2b | `test` | runs the archive in 4 partitions per leg (24 jobs), `--no-fail-fast` |
@@ -80,7 +80,7 @@ Triggers: push and pull request on `main`/`develop`, `merge_group`, weekly sched
 ### Local pre-commit checklist (from `CLAUDE.md` and `.claude/rules/branching.md`)
 
 ```bash
-cargo +nightly fmt --check
+cargo fmt --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo nextest run --workspace --all-features --lib --bins
 cargo test --workspace --doc --all-features

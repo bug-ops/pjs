@@ -6,6 +6,10 @@
 //! `ShutdownOutcome`, `HeaderSizeLimit`, and
 //! `serve_with_limits(listener, router, limits, ShutdownConfig) -> io::Result<ShutdownOutcome>`.
 #![cfg(feature = "http-server")]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use core::assert_matches;
 use std::convert::Infallible;

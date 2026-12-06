@@ -488,12 +488,6 @@ npm run lint
 npm run lint:fix
 ```
 
-### Documentation
-
-```bash
-npm run docs
-```
-
 ## 🤝 Contributing
 
 We welcome contributions! Please see our [Contributing Guide](../CONTRIBUTING.md) for details.

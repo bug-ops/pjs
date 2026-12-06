@@ -2,6 +2,11 @@
 //! under object keys that `JsonPath` cannot encode (`.`, `[`, `]`, empty), at
 //! any depth. Frames are replayed through the real `JsonReconstructor`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::collections::HashMap;
 
 use pjson_rs::domain::entities::frame::FrameType;

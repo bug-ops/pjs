@@ -1,6 +1,11 @@
 //! Acceptance tests for #752: a `Frame` carries a typed `FrameBody`, its wire
 //! JSON is unchanged, and decoding validates what the constructors guarantee.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs_domain::Frame;
 use pjson_rs_domain::entities::frame::{FrameBody, FramePatch, FrameType};
 use pjson_rs_domain::value_objects::{JsonData, JsonPath, Priority, StreamId};

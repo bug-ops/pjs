@@ -123,7 +123,7 @@ Either wire the module into a reachable route or remove it. The maintainer chose
 
 ## 9. Open Questions
 
-- A live-tail (subscription) endpoint needs a `FrameSourceGat`-backed port with a production implementation; none exists. [NEEDS CLARIFICATION: not tracked]
+- A live-tail (subscription) endpoint needs a frame-source port with a production implementation; none exists (`FrameSourceGat` was removed, #807). [NEEDS CLARIFICATION: not tracked]
 - `StreamFormat::Binary` has no real binary wire format (`format_batch_owned` serializes a JSON array); the route normalizes it away.
 
 ## 10. See Also

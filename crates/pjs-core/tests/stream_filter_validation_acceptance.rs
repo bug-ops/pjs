@@ -3,17 +3,20 @@
 //! API frozen in the architect plan ("Frozen #604 API"); failures assert the
 //! `DomainError::InvalidInput` variant, not its text.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use core::assert_matches;
 use jiff::{SignedDuration, Timestamp};
 use pjson_rs::domain::DomainError;
 use pjson_rs::domain::config::limits::{MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET};
-use pjson_rs::domain::entities::{Stream, frame::FramePatch};
+use pjson_rs::domain::entities::{Stream, frame::FramePatch, stream::StreamState};
 use pjson_rs::domain::ports::repositories::{
     FramePresence, NonEmptyStatuses, SessionQueryCriteria, StreamFilter,
 };
-use pjson_rs::domain::ports::{
-    SessionPagination, SessionSortField, SortOrder, StreamStatus, StreamStoreGat,
-};
+use pjson_rs::domain::ports::{SessionPagination, SessionSortField, SortOrder, StreamStoreGat};
 use pjson_rs::domain::value_objects::{JsonData, JsonPath, Priority, SessionId};
 use pjson_rs::infrastructure::adapters::gat_memory_repository::GatInMemoryStreamStore;
 
@@ -38,12 +41,12 @@ fn test_stream_filter_build_empty_statuses_rejected() {
 #[test]
 fn test_stream_filter_build_with_statuses_exposes_them() {
     let filter = StreamFilter::builder()
-        .statuses(vec![StreamStatus::Active])
+        .statuses(vec![StreamState::Streaming])
         .build()
         .expect("non-empty statuses are valid");
     assert_eq!(
         filter.statuses().expect("statuses set").as_slice(),
-        [StreamStatus::Active]
+        [StreamState::Streaming]
     );
 }
 

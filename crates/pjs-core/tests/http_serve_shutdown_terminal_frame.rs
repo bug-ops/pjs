@@ -3,6 +3,10 @@
 //! streams that finish on their own, compressed bodies and other content
 //! types untouched.
 #![cfg(feature = "http-server")]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::{convert::Infallible, net::SocketAddr, time::Duration};
 

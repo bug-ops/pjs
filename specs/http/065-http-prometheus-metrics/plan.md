@@ -30,7 +30,7 @@ flowchart LR
 
 ## Design decisions
 
-- Process-global recorder behind `OnceLock::get_or_try_init` (nightly `once_cell_try`): success cached, failure retried.
+- Process-global recorder in a `OnceLock` with a `Mutex`-guarded install (stable): success cached, failure retried; one named upkeep thread per process.
 - Eager install at router build time (`apply_common_layers`), so requests before the first scrape are counted; the handler keeps a retrying install as a fallback.
 - `MethodLabel` closed enum bounds the `method` label; `route` uses `MatchedPath`.
 - Session/stream gauges are set at scrape time (no lifecycle deltas, so no drift); the 1 s throttle is per `PjsAppState`, not global.

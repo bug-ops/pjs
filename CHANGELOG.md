@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- `ws` removed from `pjs-js-client` dependencies (peer `^8.23.0`), `pin-project-lite` 0.2.19, npm overrides for `cross-spawn`, `glob`, `minimatch`, and `typedoc` dropped (#803, #776) (#819)
+- `jsonwebtoken` uses the `aws_lc_rs` backend (it panicked on every Bearer request without one); `ring` banned in `deny.toml` (#804, #805) (#819)
+- `PriorityStreamer::analyze` rejects documents nested deeper than 128 with `PlanRejected(PathTooDeep)` instead of aborting; `JsonReconstructor.applyPatch` skips patch paths longer than 128 segments (#782, #780) (#819)
+- `pjs-js-client` HTTP and SSE transports enforce `maxStreamBytes` like WebSocket (#780) (#819)
+
+### Changed
+
+- **BREAKING** `pjson-rs` builds on stable Rust 1.100: GAT ports, `CommandHandlerGat`, `QueryHandlerGat` and `EventSubscriber` use return-position `impl Trait`; implementors replace associated future types with `async fn` (#806) (#819)
+- **BREAKING** `JwtConfig` removed; `JwtAuthLayer::new(JsonWebTokenVerifier::<C>::new(key, validation))` plugs a `TokenVerifier` port, so non-classical signature schemes can be added; `JsonWebTokenVerifier::new` returns `Err(NoCryptoProvider)` when no `jsonwebtoken` provider is available (#804) (#819)
+- **BREAKING** `DomainEvent` drops 9 never-emitted variants, `SessionExpired` merges into `SessionTimedOut` (now critical), `DomainEvent::kind()` and `DomainEventKind` added, `StreamStatus` becomes `StreamState`, session close emits `StreamCancelled`, the unused `serde_support::option_stream_id` helper is removed (#808) (#819)
+- **BREAKING** `AlignedBuffer` is built on `Vec` with a private `SimdAligned` allocator; `parser::aligned_alloc`, `AlignedAllocator` and `aligned_allocator` removed, and `as_mut_capacity_slice` is replaced by `spare_capacity_mut` (it let safe code expose uninitialized bytes) (#790) (#819)
+- Workspace lints deny `allow` attributes and warn on `unwrap`/`expect` and undocumented `unsafe`; `unsafe_code` denied at the `pjson-rs` crate root; cargo build warnings denied; reasonless `#[allow]` replaced with `#[expect(..., reason)]` (#809, #795) (#819)
+- Removed 11 unimplemented GAT ports, `GatStreamingOrchestrator` and `InMemoryMetricsCollector` (**BREAKING**) (#807) (#819)
+- `metrics` 0.25 and `metrics-exporter-prometheus` 0.19; histogram upkeep starts without a Tokio runtime (#810, #784) (#819)
+- `pjs-js-client` transports carry the `@experimental` marker; `SPECIFICATION.md` describes the shipped protocol (#793, #794) (#819)
+- CI: `pjs-bench` in the rust path filter, release publish skips already published crates (#779, #787) (#819)
+- Toolchain: `rust-toolchain.toml` selects stable 1.100 and formatting uses plain `cargo fmt`; a dated nightly remains only for the Miri and fuzz jobs (#813) (#819)
+
 ## [0.8.0] - 2026-11-18
 
 ### Security

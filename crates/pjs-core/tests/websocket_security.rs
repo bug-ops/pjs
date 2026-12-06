@@ -1,5 +1,9 @@
 //! WebSocket security integration tests
 #![cfg(feature = "websocket-server")]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use core::assert_matches;
 use pjson_rs::{

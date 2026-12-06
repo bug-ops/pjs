@@ -2,6 +2,11 @@
 //! and of domain patch extraction. A counting global allocator (per thread, so
 //! parallel tests do not disturb each other) measures the work inside a closure.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;

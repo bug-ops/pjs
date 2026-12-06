@@ -9,6 +9,11 @@
 // Coverage target: 60%+ for Infrastructure Layer
 
 #![cfg(feature = "http-server")]
+#![expect(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use core::assert_matches;

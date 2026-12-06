@@ -38,13 +38,12 @@ hyper-util = "0.1.20"
 jiff = { version = "1.0", default-features = false }
 jiter = "0.19"
 js-sys = "0.3"
-jsonwebtoken = { version = "12.0", default-features = false, features = ["use_pem"] }
+jsonwebtoken = { version = "12.0", default-features = false, features = ["use_pem", "aws_lc_rs"] }
 mediatype = "0.21.0"
-metrics = "0.24"
-metrics-exporter-prometheus = "0.18"
+metrics = "0.25"
+metrics-exporter-prometheus = { version = "0.19", default-features = false }
 mimalloc = "0.1"
 parking_lot = "0.13"
-pastey = "0.2"
 pjson-rs = { version = "0.8.0", path = "crates/pjs-core" }
 pjson-rs-domain = { version = "0.8.0", path = "crates/pjs-domain" }
 proptest = "1.11"
@@ -82,6 +81,12 @@ unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)", "cfg(pjs_bench)
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+expect_used = "warn"
+multiple_unsafe_ops_per_block = "warn"
+undocumented_unsafe_blocks = "warn"
+unwrap_used = "warn"
 
 [profile.release]
 opt-level = 3

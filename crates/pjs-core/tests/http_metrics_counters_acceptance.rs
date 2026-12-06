@@ -5,10 +5,6 @@
 //!
 //! Counters only grow, so each test compares against a baseline scrape.
 
-#![cfg_attr(
-    all(feature = "http-server", feature = "metrics"),
-    feature(impl_trait_in_assoc_type)
-)]
 #![cfg(all(feature = "http-server", feature = "metrics"))]
 
 mod common;

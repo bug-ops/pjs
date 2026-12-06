@@ -12,6 +12,8 @@
 //!   before their first byte, then await the drain (shutdown arm on every
 //!   connection task).
 
+#![expect(clippy::expect_used, reason = "benchmark harness")]
+
 use std::{net::SocketAddr, time::Duration};
 
 use axum::{Router, routing::get};

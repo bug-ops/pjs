@@ -2,6 +2,11 @@
 //! errors on missing paths, buffer-pool accounting when a bucket is full or
 //! holds mixed fresh and expired buffers, and the budget under concurrency.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::thread::{scope, sleep};
 use std::time::Duration;
 

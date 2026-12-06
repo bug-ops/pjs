@@ -5,6 +5,10 @@
 //! Cases that cannot be driven deterministically from the wire (live-session cap,
 //! Cancel/Init generation race, StreamCancel timing) are developer-owned `src/` unit tests.
 #![cfg(all(feature = "http-server", feature = "websocket-server"))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::io::Write;
 use std::net::SocketAddr;

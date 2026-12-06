@@ -2,6 +2,10 @@
 //! frames are charged to the per-connection message budget, so a control-frame
 //! burst closes the connection with 1008 like a text burst does.
 #![cfg(all(feature = "websocket-server", feature = "websocket-client"))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::net::SocketAddr;
 use std::sync::Arc;

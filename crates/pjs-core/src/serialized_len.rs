@@ -27,6 +27,10 @@ pub(crate) fn decimal_digits(n: u64) -> usize {
     n.checked_ilog10().map_or(1, |d| d as usize + 1)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "serializing a Value into the counting writer cannot fail"
+)]
 fn count(value: &Value) -> usize {
     let mut counter = Counter(0);
     // Serializing a `Value` into an infallible writer cannot error.

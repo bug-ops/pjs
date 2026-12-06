@@ -24,14 +24,14 @@ related:
 - Clean / Hexagonal architecture with strict inward dependency direction: `pjs-domain` -> `pjs-core::domain` -> `application` -> `infrastructure`.
 - `pjs-domain` stays free of runtime and I/O dependencies (no `tokio`, `axum`, `sonic-rs`, compression, HTTP clients), WASM-compatible, with `unsafe_code` forbidden; it is `std` only and declares no features (the `no_std` mode was removed, #606, see [[042-domain-crate-contract-and-value-objects/spec|042]]).
 - Ports (`domain/ports`) are trait-only and contain no infrastructure types; adapters live under `infrastructure/`. One adapter implements one port.
-- Async ports use GAT traits (`impl Trait` in associated types, nightly) instead of `async_trait` virtual dispatch; regressing a port to boxed/dynamic dispatch is a defect.
+- Async ports declare `fn m(..) -> impl Future<Output = ..> + Send` (return-position `impl Trait` in traits, stable since Rust 1.75) instead of `async_trait` virtual dispatch; implementors may write `async fn`. Regressing a port to boxed/dynamic dispatch is a defect (amended 2026-12-06, see Amendments).
 - CQRS boundary: command/query DTOs in `application/` never leak HTTP, axum or storage types; mapping happens at the adapter edge.
 - Application handlers orchestrate through ports and do not re-implement domain rules.
 - `pjs-wasm` depends on `pjs-domain` plus explicitly exposed APIs only.
 
 ## II. Technology Stack
 
-- Rust edition 2024, resolver 3, MSRV 1.89 (declared and checked in CI only for `pjson-rs-domain` and `pjs-wasm`, #608), **nightly toolchain pinned** in `rust-toolchain.toml` (GAT zero-cost ports, SIMD work).
+- Rust edition 2024, resolver 3. MSRV 1.89 for `pjson-rs-domain` and `pjs-wasm`, MSRV 1.100 for `pjson-rs` (`rust-version = "1.100"`, no nightly-only language or library features, checked in CI: 1.89 by the `msrv` job, 1.100 by the ordinary jobs on the default toolchain). `rust-toolchain.toml` selects stable 1.100 as the default toolchain; no nightly is pinned as the default. Nightly is used only by the Miri and fuzz CI jobs, which install one dated nightly explicitly (amended 2026-12-06, see Amendments).
 - Primary parser backend: `sonic-rs` (SIMD) selected at runtime in `parser/hybrid.rs`; zero-copy and simple parsers are fallbacks; `jiter` for partial parsing behind `partial-parse`.
 - Transport: `axum` 0.8 / `hyper` / `tokio-tungstenite`; compression via `brotli`, `flate2`, `zstd` behind `compression`.
 - The `mimalloc` allocator is opt-in and must not conflict with a consumer's `#[global_allocator]`; see [[decisions/adr-001-allocator-decision]].
@@ -45,6 +45,7 @@ related:
 - No `any` / untyped maps where a concrete type expresses the same information; no silent unchecked casts, and lossy `as` casts on untrusted sizes are replaced by checked conversions.
 - No `unwrap` / `expect` / `panic!` on reachable error conditions outside tests.
 - Every `unsafe` block carries a one-line invariant comment and honours `unsafe_op_in_unsafe_fn`.
+- `pjson-rs` carries a crate-level `#![deny(unsafe_code)]`; a module that needs `unsafe` opts in with `#[expect(unsafe_code, reason = "...")]` on its `mod` item, so the unsafe surface is an explicit, reviewable list (amended 2026-12-06, see Amendments).
 
 ## IV. Testing (NON-NEGOTIABLE)
 
@@ -78,10 +79,15 @@ related:
 ## VIII. Git, CI and Documentation Workflow
 
 - Branches: `feat/issue-{n}/{slug}`, `fix/{n}-{slug}`, `hotfix/{n}-{slug}`. Commits follow Conventional Commits with the project scopes (`pjson-rs`, `pjson-rs-domain`, `wasm`, `parser`, `stream`, `http`, `security`, `bench`, `ci`), no emoji.
-- Pre-commit gate: `cargo +nightly fmt --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo nextest run --workspace --all-features --lib --bins`; `cargo test --workspace --doc --all-features`; rustdoc with `--deny rustdoc::broken_intra_doc_links --deny rustdoc::private_intra_doc_links --deny rustdoc::redundant_explicit_links` when public API changed; WASM build and tests when `pjs-wasm` changed.
+- Pre-commit gate: `cargo fmt --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo nextest run --workspace --all-features --lib --bins`; `cargo test --workspace --doc --all-features`; rustdoc with `--deny rustdoc::broken_intra_doc_links --deny rustdoc::private_intra_doc_links --deny rustdoc::redundant_explicit_links` when public API changed; WASM build and tests when `pjs-wasm` changed.
 - `CHANGELOG.md` is updated per PR under `[Unreleased]`: one line per change ending with the PR number.
 - Issues carry exactly one `P0`-`P4` label; a PR closing several issues lists each `Closes #N` on its own line.
 - Documentation, comments, specs and plans are written in English.
+
+## Amendments
+
+> [!info] 2026-12-06, issue batch #807
+> Amended by explicit maintainer decision, recorded through the approved plan decisions U5 (MSRV 1.100 and stable return-position `impl Trait` in traits, issue #806, which supersedes #580) and the P4 lint work (#809): section I, async ports (RPITIT instead of nightly `impl_trait_in_assoc_type`); section II, MSRV and toolchain (pjs-core MSRV 1.100; the dated nightly default was dropped in this batch, #813, per [[decisions/adr-003-stable-default-toolchain|ADR-003]], because nightly is needed only for Miri and fuzz and rustfmt no longer needs it); section III, crate-level unsafe gate in `pjson-rs`. Effective when the batch PR merges.
 
 ## See Also
 

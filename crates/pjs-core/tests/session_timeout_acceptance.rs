@@ -3,6 +3,11 @@
 //!
 //! Assumed path: `pjson_rs::domain::aggregates::stream_session::SessionTimeout`.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs::domain::aggregates::StreamSession;
 use pjson_rs::domain::aggregates::stream_session::{SessionConfig, SessionTimeout};
 use pjson_rs::domain::value_objects::{JsonData, SessionId};

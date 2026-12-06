@@ -4,6 +4,7 @@
 //! Valgrind runs on Linux only, so other targets compile an empty `main`.
 
 #[cfg(target_os = "linux")]
+#[expect(clippy::expect_used, reason = "benchmark harness")]
 mod linux {
     use gungraun::{library_benchmark, library_benchmark_group};
     use std::hint::black_box;

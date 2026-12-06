@@ -1,6 +1,10 @@
 //! Validation tests for #702: the server's fixed `Error` reply (code, text) pairs
 //! stay unchanged on the wire for the replies reachable from a client message.
 #![cfg(all(feature = "http-server", feature = "websocket-server"))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::net::SocketAddr;
 use std::sync::Arc;

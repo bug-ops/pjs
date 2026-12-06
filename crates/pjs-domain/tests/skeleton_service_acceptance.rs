@@ -3,6 +3,11 @@
 //! whose skeleton and patch walks are bounded at `MAX_DESERIALIZE_DEPTH` yet
 //! still rebuild a document of any depth.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::collections::HashMap;
 
 use pjson_rs_domain::Stream;

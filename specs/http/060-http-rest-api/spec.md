@@ -182,4 +182,4 @@ Every `PjsError` shall render as `{"error": "<message>"}` with the status below.
 ## See Also
 
 - [[061-http-middleware-stack/spec|HTTP middleware stack]], [[063-http-streaming-negotiation/spec|Streaming]], [[065-http-prometheus-metrics/spec|Metrics]]
-- `docs/architecture/SPECIFICATION.md` (wire protocol draft), `README.md`
+- `docs/architecture/SPECIFICATION.md` (informative protocol description), `README.md`

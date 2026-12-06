@@ -275,12 +275,19 @@ pub enum PlanError {
         /// Plan size cap
         max: usize,
     },
-    /// A patch path would be longer than the wire maximum
+    /// A document nests deeper than the wire maximum
+    ///
+    /// The measured quantity differs by caller. The WebSocket planner reports
+    /// the length of the patch path the document needs. `PriorityStreamer::analyze`
+    /// reports the container nesting depth (the root container is 1) and rejects
+    /// conservatively: an empty container at depth 129 is refused although its
+    /// path length (128) would be accepted.
     #[error("patch path depth {depth} exceeds the maximum {max}")]
     PathTooDeep {
-        /// Path length the document needs
+        /// Path length (WebSocket planner) or container nesting depth
+        /// (`PriorityStreamer::analyze`) the document needs
         depth: usize,
-        /// Wire maximum
+        /// Wire maximum, `MAX_PATCH_PATH_DEPTH`
         max: usize,
     },
     /// A planned message could not be serialized (a server fault)

@@ -10,7 +10,7 @@ tags:
   - features
   - cargo
 created: 2026-11-15
-status: partial
+status: implemented
 related:
   - "[[constitution]]"
   - "[[MOC-specs]]"
@@ -28,13 +28,13 @@ code:
   - crates/pjs-core/build.rs
   - rust-toolchain.toml
   - .github/workflows/ci.yml
-verified: 2026-11-18
+verified: 2026-12-06
 ---
 
 # Spec 059: Crate Public API Surface, `pjson_rs::Error` and Feature-Flag Matrix
 
 > [!info] Verification (2026-11-15)
-> **State: partial.** The API surface and feature set exist and build with default and `--all-features`. Known defects: no per-feature CI matrix (#615), `rust-version` 1.89 is not enforceable on a nightly-only crate (#608). `CLAUDE.md` still lists a removed `jemalloc` feature.
+> **State: implemented.** The API surface and feature set exist and build with default and `--all-features`. Synced 2026-12-06: the crate builds on stable Rust 1.100 with no `#![feature]` gates (#806, #807) and `rust-version = "1.100"` is covered by the ordinary CI jobs (default toolchain). `CLAUDE.md` still lists a removed `jemalloc` feature.
 
 ## 1. Overview
 
@@ -57,13 +57,13 @@ Record what `lib.rs` exports, what `Error` provides, and what each feature enabl
 ## 3. Functional Requirements
 
 ### FR-001 Crate-level attributes
-The crate shall enable `#![feature(impl_trait_in_assoc_type)]` (nightly, required by GAT ports), `#![cfg_attr(feature = "metrics", feature(once_cell_try))]`, `#![warn(rust_2018_idioms)]`, `#![warn(missing_docs)]`, `#![deny(unsafe_op_in_unsafe_fn)]`. The workspace lint config does not allow `clippy::manual_div_ceil` or `clippy::only_used_in_recursion`. `rust-toolchain.toml` pins a dated nightly channel (see 078 FR-012). Upstream stabilisation is tracked in issue #580.
+The crate shall enable no `#![feature]` gate; it builds on stable Rust 1.100 (`rust-version = "1.100"`, covered by the ordinary CI jobs on the default toolchain, see 078 FR-012). It shall declare `#![deny(unsafe_code)]` (a module that needs `unsafe` opts in with `#[expect(unsafe_code, reason = "...")]` on its `mod` item; `parser::buffer_pool` is the one opt-in), `#![warn(missing_docs)]` and `#![deny(unsafe_op_in_unsafe_fn)]`. The workspace lint table denies `clippy::allow_attributes` and `allow_attributes_without_reason` (suppression is `#[expect(..., reason = "...")]` only) and warns on `unwrap_used`, `expect_used`, `undocumented_unsafe_blocks` and `multiple_unsafe_ops_per_block`; `clippy.toml` allows `unwrap` and `expect` in tests; `.cargo/config.toml` sets `build.warnings = "deny"`. `rust-toolchain.toml` keeps a dated nightly pin for tooling only (rustfmt, miri, fuzz, bench cfg; see 078 FR-012). #580 was closed as superseded by #806.
 
 ### FR-002 Public modules
 `lib.rs` shall declare `pub mod` for `application`, `compression`, `config`, `domain`, `error`, `global_alloc`, `infrastructure`, `parser`, `security`, `stream`; `test_support` is `#[cfg(test)]` only.
 
 ### FR-003 Root re-exports
-The crate root shall re-export: domain types (`DomainError`, `DomainEvent`, `DomainResult`, `Frame as DomainFrame`, `JsonPath`, `PathSegment`, `Priority`, `SessionId`, `Stream`, `StreamId`, `StreamSession`, `JsonData`, `Schema`, `SchemaId`, `SchemaType`, `SchemaValidationError`, `SchemaValidationResult`); ports (`EventPublisherGat`, `FrameSinkGat`, `FrameSinkGatExt`, `FrameSourceGat`, `StreamRepositoryGat`, `StreamStoreGat`); services (`GatOrchestratorFactory`, `GatStreamingOrchestrator`, `HealthStatus`, `OrchestratorConfig`, `ValidationService`); `PriorityDistribution`, `PriorityPercentages`; application (`ApplicationError`, `ApplicationResult`, modules `commands` and `queries`, schema DTOs); config (`ConfigError`, `ParserConfig`, `PjsConfig`, `SecurityConfig`, `SimdConfig`, `StreamingConfig`, `Validate`, `Validated`, `ValidatedCompressionConfig`, `ValidatedSecurityConfig`, limit structs); compression, parser (`LazyParser`, `ZeroCopyParser`), security and stream types; `Error`, `Result`; `SchemaRepository`; `global_allocator_name`; hidden `__pastey`.
+The crate root shall re-export: domain types (`DomainError`, `DomainEvent`, `DomainResult`, `Frame as DomainFrame`, `JsonPath`, `PathSegment`, `Priority`, `SessionId`, `Stream`, `StreamId`, `StreamSession`, `JsonData`, `Schema`, `SchemaId`, `SchemaType`, `SchemaValidationError`, `SchemaValidationResult`); ports (`EventPublisherGat`, `StreamRepositoryGat`, `StreamStoreGat`); services (`ValidationService`); `PriorityDistribution`, `PriorityPercentages`; application (`ApplicationError`, `ApplicationResult`, modules `commands` and `queries`, schema DTOs); config (`ConfigError`, `ParserConfig`, `PjsConfig`, `SecurityConfig`, `SimdConfig`, `StreamingConfig`, `Validate`, `Validated`, `ValidatedCompressionConfig`, `ValidatedSecurityConfig`, limit structs); compression, parser (`LazyParser`, `ZeroCopyParser`), security and stream types; `Error`, `Result`; `SchemaRepository`; `global_allocator_name`; hidden `__pastey`.
 `SecureWebSocketHandler` is re-exported when `websocket-server` is enabled. `JsonPath` and `PathSegment` come from `pjson-rs-domain` with the infallible, any-key contract of [[042-domain-crate-contract-and-value-objects/spec|spec 042]]. The websocket module re-exports `MaxFrameSize`, `SendOutcome` and `DropReason`, and `StreamOptions::patch()` exists (#700, #706).
 Code: `lib.rs`.
 
@@ -93,8 +93,8 @@ Three error types coexist: `DomainError` (`pjs-domain`, `#[non_exhaustive]`), `A
 | `partial-parse` | `jiter` | gates `JiterPartialParser` and a `SecurityConfig` field |
 | `schema-validation` | `regex` | enables `pattern` in `ValidationService` |
 | `http-server` | `axum`, `tower`, `tower-http`, `subtle`, `hmac`, `sha2`, `getrandom`, `headers-accept`, `mediatype`, `hyper`, `hyper-util`, `async-stream`, `tokio-util` | gates `infrastructure::http` (including `ShutdownSignal`) |
-| `http-auth-jwt` | `http-server`, `jsonwebtoken` | `JwtAuthLayer` |
-| `metrics` | `http-server`, `metrics`, `metrics-exporter-prometheus` | also enables `once_cell_try` feature gate; `pjs_frames_total` counter ([[009-realtime-metrics-observability/spec|009]]) |
+| `http-auth-jwt` | `http-server`, `jsonwebtoken` | `JsonWebTokenVerifier` adapter for `JwtAuthLayer` (the layer and `TokenVerifier` are compiled with `http-server`) |
+| `metrics` | `http-server`, `metrics`, `metrics-exporter-prometheus` | `pjs_frames_total` counter ([[009-realtime-metrics-observability/spec|009]]) |
 | `websocket-server` | `http-server` | gates the server module and `SecureWebSocketHandler` (#598) |
 | `websocket-client` | `tokio-tungstenite`, `url` | builds on its own (#598) |
 | `float-roundtrip` (off) | `serde_json/float_roundtrip` | exact f64 round-trip for serde_json parsing (~2x float-token cost, unifies to every serde_json in the build); off = best-effort, some floats differ by 1 ULP (#575) |
@@ -107,7 +107,7 @@ Always-on dependencies include `jiff` (`std`, `serde`; replaced `chrono`, #692) 
 `build.rs` shall declare `cfg(pjs_simd)` for `--check-cfg`, rerun on `CARGO_CFG_TARGET_FEATURE`/`CARGO_CFG_TARGET_ARCH` changes, warn when `simd-avx512` is enabled without `avx512f` or `simd-auto` without `avx2`/`sse4.2` on x86_64, and set `cfg(pjs_simd)` when either feature is enabled.
 
 ### FR-010 Package metadata
-The package shall be published (`publish = true`) with `exclude = ["/target", "/benches", "/tests", "examples/*"]`, `build = "build.rs"`, trusted publishing via GitHub OIDC (`release.yml`), four `[[example]]` entries gated by features and two `[[test]]` entries with `required-features`.
+The package shall be published (`publish = true`) with `rust-version = "1.100"` and a description that does not require nightly, with `exclude = ["/target", "/benches", "/tests", "examples/*"]`, `build = "build.rs"`, trusted publishing via GitHub OIDC (`release.yml`), four `[[example]]` entries gated by features and two `[[test]]` entries with `required-features`.
 
 ## 4. Non-Functional Requirements
 - NFR-BUILD-001: `cargo clippy --workspace --all-targets --all-features -- -D warnings` passes in CI (`ci.yml`).
@@ -127,7 +127,7 @@ The package shall be published (`publish = true`) with `exclude = ["/target", "/
 | Wrapped dependency errors (`InvalidJson`, `Codec`, `Serialization`, `ConnectionFailed`, `Transport`) | reachable via `source()`, downcastable |
 
 ## 7. Success Criteria
-- `cargo build -p pjson-rs` and `cargo build -p pjson-rs --all-features` succeed on nightly.
+- `cargo build -p pjson-rs` and `cargo build -p pjson-rs --all-features` succeed on stable 1.100, the default toolchain.
 - `Error::category()` unit tests (`error.rs`) pass for every variant.
 - A per-feature build matrix exists in CI [open: #615].
 
@@ -139,7 +139,6 @@ The package shall be published (`publish = true`) with `exclude = ["/target", "/
 ## 9. Open Questions
 - Resolved by #599: `Error` is a typed, `#[non_exhaustive]` taxonomy with `source()` chains.
 - `simd-auto` is effectively a no-op marker (`pjs_simd` has no readers). [NEEDS CLARIFICATION: keep as compatibility flag or remove.]
-- `rust-version = "1.89"` is unenforceable with nightly-only features (#608).
 - Unused dependencies `bitflags`, `maplit` (#607).
 - `PjsConfig` is exported at the root while `Validate` coverage is incomplete (see [[018-config-validation-startup/spec|018]], issue #614).
 - Root re-exports mix layers (domain, application, infrastructure `SchemaRepository`, stream, security); no facade grouping.

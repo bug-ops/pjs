@@ -1,6 +1,6 @@
 //! Domain events for event sourcing and integration
 
-use crate::value_objects::{BackpressureSignal, SessionId, StreamId};
+use crate::value_objects::{SessionId, StreamId};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -65,16 +65,7 @@ pub enum DomainEvent {
         timestamp: Timestamp,
     },
 
-    /// Session expired due to timeout
-    SessionExpired {
-        /// ID of the expired session
-        #[serde(with = "crate::serde_support::session_id")]
-        session_id: SessionId,
-        /// When the session expired
-        timestamp: Timestamp,
-    },
-
-    /// Session was forcefully closed due to timeout
+    /// Session was forcefully closed due to timeout (the only timeout event)
     SessionTimedOut {
         /// ID of the timed out session
         #[serde(with = "crate::serde_support::session_id")]
@@ -162,38 +153,6 @@ pub enum DomainEvent {
         timestamp: Timestamp,
     },
 
-    /// Skeleton frame was generated for a stream
-    SkeletonGenerated {
-        /// ID of the session containing the stream
-        #[serde(with = "crate::serde_support::session_id")]
-        session_id: SessionId,
-        /// ID of the stream that generated the skeleton
-        #[serde(with = "crate::serde_support::stream_id")]
-        stream_id: StreamId,
-        /// Size of the skeleton frame in bytes
-        frame_size_bytes: u64,
-        /// When the skeleton was generated
-        timestamp: Timestamp,
-    },
-
-    /// Patch frames were generated for a stream
-    PatchFramesGenerated {
-        /// ID of the session containing the stream
-        #[serde(with = "crate::serde_support::session_id")]
-        session_id: SessionId,
-        /// ID of the stream that generated patches
-        #[serde(with = "crate::serde_support::stream_id")]
-        stream_id: StreamId,
-        /// Number of patch frames generated
-        frame_count: usize,
-        /// Total size of all patches in bytes
-        total_bytes: u64,
-        /// Highest priority level among the patches
-        highest_priority: u8,
-        /// When the patches were generated
-        timestamp: Timestamp,
-    },
-
     /// Multiple frames were batched for efficient sending
     FramesBatched {
         /// ID of the session containing the frames
@@ -202,21 +161,6 @@ pub enum DomainEvent {
         /// Number of frames in the batch
         frame_count: usize,
         /// When the batch was created
-        timestamp: Timestamp,
-    },
-
-    /// Priority threshold was adjusted for adaptive streaming
-    PriorityThresholdAdjusted {
-        /// ID of the session with adjusted threshold
-        #[serde(with = "crate::serde_support::session_id")]
-        session_id: SessionId,
-        /// Previous priority threshold value
-        old_threshold: u8,
-        /// New priority threshold value
-        new_threshold: u8,
-        /// Reason for the adjustment
-        reason: String,
-        /// When the threshold was adjusted
         timestamp: Timestamp,
     },
 
@@ -231,88 +175,6 @@ pub enum DomainEvent {
         /// When the configuration was updated
         timestamp: Timestamp,
     },
-
-    /// Performance metrics were recorded
-    PerformanceMetricsRecorded {
-        /// ID of the session being measured
-        #[serde(with = "crate::serde_support::session_id")]
-        session_id: SessionId,
-        /// Recorded performance metrics
-        metrics: PerformanceMetrics,
-        /// When the metrics were recorded
-        timestamp: Timestamp,
-    },
-
-    /// Backpressure signal received from client
-    BackpressureReceived {
-        /// ID of the session receiving backpressure
-        #[serde(with = "crate::serde_support::session_id")]
-        session_id: SessionId,
-        /// ID of the stream if specific to a stream
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[serde(with = "crate::serde_support::option_stream_id")]
-        stream_id: Option<StreamId>,
-        /// Backpressure signal type
-        signal: BackpressureSignal,
-        /// When the signal was received
-        timestamp: Timestamp,
-    },
-
-    /// Stream was paused due to flow control
-    StreamPaused {
-        /// ID of the session containing the stream
-        #[serde(with = "crate::serde_support::session_id")]
-        session_id: SessionId,
-        /// ID of the paused stream
-        #[serde(with = "crate::serde_support::stream_id")]
-        stream_id: StreamId,
-        /// Reason for pausing
-        reason: String,
-        /// When the stream was paused
-        timestamp: Timestamp,
-    },
-
-    /// Stream was resumed after pause
-    StreamResumed {
-        /// ID of the session containing the stream
-        #[serde(with = "crate::serde_support::session_id")]
-        session_id: SessionId,
-        /// ID of the resumed stream
-        #[serde(with = "crate::serde_support::stream_id")]
-        stream_id: StreamId,
-        /// Duration the stream was paused in milliseconds
-        paused_duration_ms: u64,
-        /// When the stream was resumed
-        timestamp: Timestamp,
-    },
-
-    /// Flow control credits were updated
-    CreditsUpdated {
-        /// ID of the session with updated credits
-        #[serde(with = "crate::serde_support::session_id")]
-        session_id: SessionId,
-        /// New available credits
-        available_credits: usize,
-        /// Maximum allowed credits
-        max_credits: usize,
-        /// When credits were updated
-        timestamp: Timestamp,
-    },
-}
-
-/// Performance metrics for monitoring and optimization
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PerformanceMetrics {
-    /// Number of frames transmitted per second
-    pub frames_per_second: f64,
-    /// Number of bytes transmitted per second
-    pub bytes_per_second: f64,
-    /// Average size of frames in bytes
-    pub average_frame_size: f64,
-    /// Distribution of frames across priority levels
-    pub priority_distribution: PriorityDistribution,
-    /// Network latency in milliseconds, if available
-    pub latency_ms: Option<u64>,
 }
 
 /// Distribution of frames by priority level
@@ -406,30 +268,86 @@ impl Default for PriorityPercentages {
     }
 }
 
+/// Discriminant of a [`DomainEvent`], without its payload
+///
+/// One unit variant per `DomainEvent` variant. [`as_str`](Self::as_str) returns the
+/// serde `event_type` tag of the serialized event, so queries can key on a closed set
+/// instead of strings.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs_domain::events::{DomainEvent, DomainEventKind};
+/// use pjson_rs_domain::value_objects::SessionId;
+///
+/// let event = DomainEvent::SessionActivated {
+///     session_id: SessionId::new(),
+///     timestamp: jiff::Timestamp::now(),
+/// };
+/// assert_eq!(event.kind(), DomainEventKind::SessionActivated);
+/// assert_eq!(event.kind().as_str(), "session_activated");
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum DomainEventKind {
+    /// See [`DomainEvent::SessionActivated`]
+    SessionActivated,
+    /// See [`DomainEvent::SessionClosed`]
+    SessionClosed,
+    /// See [`DomainEvent::SessionTimedOut`]
+    SessionTimedOut,
+    /// See [`DomainEvent::SessionTimeoutExtended`]
+    SessionTimeoutExtended,
+    /// See [`DomainEvent::StreamCreated`]
+    StreamCreated,
+    /// See [`DomainEvent::StreamStarted`]
+    StreamStarted,
+    /// See [`DomainEvent::StreamCompleted`]
+    StreamCompleted,
+    /// See [`DomainEvent::StreamFailed`]
+    StreamFailed,
+    /// See [`DomainEvent::StreamCancelled`]
+    StreamCancelled,
+    /// See [`DomainEvent::FramesBatched`]
+    FramesBatched,
+    /// See [`DomainEvent::StreamConfigUpdated`]
+    StreamConfigUpdated,
+}
+
+impl DomainEventKind {
+    /// The serde `event_type` tag of events of this kind
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SessionActivated => "session_activated",
+            Self::SessionClosed => "session_closed",
+            Self::SessionTimedOut => "session_timed_out",
+            Self::SessionTimeoutExtended => "session_timeout_extended",
+            Self::StreamCreated => "stream_created",
+            Self::StreamStarted => "stream_started",
+            Self::StreamCompleted => "stream_completed",
+            Self::StreamFailed => "stream_failed",
+            Self::StreamCancelled => "stream_cancelled",
+            Self::FramesBatched => "frames_batched",
+            Self::StreamConfigUpdated => "stream_config_updated",
+        }
+    }
+}
+
 impl DomainEvent {
     /// Get the session ID associated with this event
     pub fn session_id(&self) -> SessionId {
         match self {
             Self::SessionActivated { session_id, .. } => *session_id,
             Self::SessionClosed { session_id, .. } => *session_id,
-            Self::SessionExpired { session_id, .. } => *session_id,
             Self::StreamCreated { session_id, .. } => *session_id,
             Self::StreamStarted { session_id, .. } => *session_id,
             Self::StreamCompleted { session_id, .. } => *session_id,
             Self::StreamFailed { session_id, .. } => *session_id,
             Self::StreamCancelled { session_id, .. } => *session_id,
-            Self::SkeletonGenerated { session_id, .. } => *session_id,
-            Self::PatchFramesGenerated { session_id, .. } => *session_id,
             Self::FramesBatched { session_id, .. } => *session_id,
-            Self::PriorityThresholdAdjusted { session_id, .. } => *session_id,
             Self::StreamConfigUpdated { session_id, .. } => *session_id,
-            Self::PerformanceMetricsRecorded { session_id, .. } => *session_id,
             Self::SessionTimedOut { session_id, .. } => *session_id,
             Self::SessionTimeoutExtended { session_id, .. } => *session_id,
-            Self::BackpressureReceived { session_id, .. } => *session_id,
-            Self::StreamPaused { session_id, .. } => *session_id,
-            Self::StreamResumed { session_id, .. } => *session_id,
-            Self::CreditsUpdated { session_id, .. } => *session_id,
         }
     }
 
@@ -441,21 +359,12 @@ impl DomainEvent {
             Self::StreamCompleted { stream_id, .. } => Some(*stream_id),
             Self::StreamFailed { stream_id, .. } => Some(*stream_id),
             Self::StreamCancelled { stream_id, .. } => Some(*stream_id),
-            Self::SkeletonGenerated { stream_id, .. } => Some(*stream_id),
-            Self::PatchFramesGenerated { stream_id, .. } => Some(*stream_id),
             Self::StreamConfigUpdated { stream_id, .. } => Some(*stream_id),
-            Self::StreamPaused { stream_id, .. } => Some(*stream_id),
-            Self::StreamResumed { stream_id, .. } => Some(*stream_id),
-            Self::BackpressureReceived { stream_id, .. } => *stream_id,
             Self::SessionActivated { .. }
             | Self::SessionClosed { .. }
-            | Self::SessionExpired { .. }
             | Self::SessionTimedOut { .. }
             | Self::SessionTimeoutExtended { .. }
-            | Self::FramesBatched { .. }
-            | Self::PriorityThresholdAdjusted { .. }
-            | Self::PerformanceMetricsRecorded { .. }
-            | Self::CreditsUpdated { .. } => None,
+            | Self::FramesBatched { .. } => None,
         }
     }
 
@@ -464,58 +373,45 @@ impl DomainEvent {
         match self {
             Self::SessionActivated { timestamp, .. } => *timestamp,
             Self::SessionClosed { timestamp, .. } => *timestamp,
-            Self::SessionExpired { timestamp, .. } => *timestamp,
             Self::StreamCreated { timestamp, .. } => *timestamp,
             Self::StreamStarted { timestamp, .. } => *timestamp,
             Self::StreamCompleted { timestamp, .. } => *timestamp,
             Self::StreamFailed { timestamp, .. } => *timestamp,
             Self::StreamCancelled { timestamp, .. } => *timestamp,
-            Self::SkeletonGenerated { timestamp, .. } => *timestamp,
-            Self::PatchFramesGenerated { timestamp, .. } => *timestamp,
             Self::FramesBatched { timestamp, .. } => *timestamp,
-            Self::PriorityThresholdAdjusted { timestamp, .. } => *timestamp,
             Self::StreamConfigUpdated { timestamp, .. } => *timestamp,
-            Self::PerformanceMetricsRecorded { timestamp, .. } => *timestamp,
             Self::SessionTimedOut { timestamp, .. } => *timestamp,
             Self::SessionTimeoutExtended { timestamp, .. } => *timestamp,
-            Self::BackpressureReceived { timestamp, .. } => *timestamp,
-            Self::StreamPaused { timestamp, .. } => *timestamp,
-            Self::StreamResumed { timestamp, .. } => *timestamp,
-            Self::CreditsUpdated { timestamp, .. } => *timestamp,
         }
     }
 
-    /// Get the event type as a string
-    pub fn event_type(&self) -> &'static str {
+    /// Get the kind of this event
+    pub fn kind(&self) -> DomainEventKind {
         match self {
-            Self::SessionActivated { .. } => "session_activated",
-            Self::SessionClosed { .. } => "session_closed",
-            Self::SessionExpired { .. } => "session_expired",
-            Self::StreamCreated { .. } => "stream_created",
-            Self::StreamStarted { .. } => "stream_started",
-            Self::StreamCompleted { .. } => "stream_completed",
-            Self::StreamFailed { .. } => "stream_failed",
-            Self::StreamCancelled { .. } => "stream_cancelled",
-            Self::SkeletonGenerated { .. } => "skeleton_generated",
-            Self::PatchFramesGenerated { .. } => "patch_frames_generated",
-            Self::FramesBatched { .. } => "frames_batched",
-            Self::PriorityThresholdAdjusted { .. } => "priority_threshold_adjusted",
-            Self::StreamConfigUpdated { .. } => "stream_config_updated",
-            Self::PerformanceMetricsRecorded { .. } => "performance_metrics_recorded",
-            Self::SessionTimedOut { .. } => "session_timed_out",
-            Self::SessionTimeoutExtended { .. } => "session_timeout_extended",
-            Self::BackpressureReceived { .. } => "backpressure_received",
-            Self::StreamPaused { .. } => "stream_paused",
-            Self::StreamResumed { .. } => "stream_resumed",
-            Self::CreditsUpdated { .. } => "credits_updated",
+            Self::SessionActivated { .. } => DomainEventKind::SessionActivated,
+            Self::SessionClosed { .. } => DomainEventKind::SessionClosed,
+            Self::SessionTimedOut { .. } => DomainEventKind::SessionTimedOut,
+            Self::SessionTimeoutExtended { .. } => DomainEventKind::SessionTimeoutExtended,
+            Self::StreamCreated { .. } => DomainEventKind::StreamCreated,
+            Self::StreamStarted { .. } => DomainEventKind::StreamStarted,
+            Self::StreamCompleted { .. } => DomainEventKind::StreamCompleted,
+            Self::StreamFailed { .. } => DomainEventKind::StreamFailed,
+            Self::StreamCancelled { .. } => DomainEventKind::StreamCancelled,
+            Self::FramesBatched { .. } => DomainEventKind::FramesBatched,
+            Self::StreamConfigUpdated { .. } => DomainEventKind::StreamConfigUpdated,
         }
+    }
+
+    /// Get the event type as a string (the serde `event_type` tag)
+    pub fn event_type(&self) -> &'static str {
+        self.kind().as_str()
     }
 
     /// Check if this is a critical event that requires immediate attention
     pub fn is_critical(&self) -> bool {
         matches!(
             self,
-            Self::StreamFailed { .. } | Self::SessionExpired { .. }
+            Self::StreamFailed { .. } | Self::SessionTimedOut { .. }
         )
     }
 
@@ -654,15 +550,16 @@ impl Default for EventId {
     }
 }
 
-/// GAT-based trait for event subscribers that handle domain events
+/// Trait for event subscribers that handle domain events
+///
+/// The returned future is `Send` and statically dispatched; implementors may
+/// write a plain `async fn handle`.
 pub trait EventSubscriber {
-    /// Future type for handling events
-    type HandleFuture<'a>: std::future::Future<Output = crate::DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
     /// Handle a domain event
-    fn handle(&self, event: &DomainEvent) -> Self::HandleFuture<'_>;
+    fn handle(
+        &self,
+        event: &DomainEvent,
+    ) -> impl std::future::Future<Output = crate::DomainResult<()>> + Send;
 }
 
 /// Extension methods for DomainEvent

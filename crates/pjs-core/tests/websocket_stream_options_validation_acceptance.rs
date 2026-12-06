@@ -3,6 +3,10 @@
 //! `WsMessage` decode, so the server answers a fixed 400 naming the field
 //! without a session id, and the client sends options verbatim.
 #![cfg(all(feature = "websocket-server", feature = "websocket-client"))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 use std::net::SocketAddr;
 use std::sync::Arc;

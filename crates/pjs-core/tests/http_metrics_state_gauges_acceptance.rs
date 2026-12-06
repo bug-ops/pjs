@@ -6,11 +6,11 @@
 //! refresh, so this binary holds one test and scrapes through a fresh state
 //! (same repository) each time it needs current values.
 
-#![cfg_attr(
-    all(feature = "http-server", feature = "metrics"),
-    feature(impl_trait_in_assoc_type)
-)]
 #![cfg(all(feature = "http-server", feature = "metrics"))]
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
 mod common;
 mod http_metrics_support;

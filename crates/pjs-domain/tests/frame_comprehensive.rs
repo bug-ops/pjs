@@ -3,6 +3,11 @@
 //! Tests cover all frame types (Skeleton, Patch, Complete, Error),
 //! frame operations, validation, metadata, and edge cases.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs_domain::entities::frame::{Frame, FramePatch, FrameType};
 use pjson_rs_domain::value_objects::{JsonData, JsonPath, Priority, StreamId};
 use std::collections::HashMap;

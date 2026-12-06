@@ -11,7 +11,7 @@ use tokio::sync::mpsc;
 
 use crate::domain::{
     DomainResult,
-    events::{DomainEvent, EventId},
+    events::{DomainEvent, DomainEventKind, EventId},
     ports::EventPublisherGat,
     value_objects::SessionId,
 };
@@ -149,8 +149,8 @@ pub struct StoredEvent {
     /// id does not correlate across independently-stored copies of "the
     /// same" event.
     pub id: EventId,
-    /// Stringified event-type discriminant.
-    pub event_type: String,
+    /// Discriminant of the stored event.
+    pub kind: DomainEventKind,
     /// Identifier of the session the event belongs to, when applicable.
     pub session_id: Option<SessionId>,
     /// Wall-clock instant the event occurred.
@@ -175,7 +175,7 @@ impl StoredEvent {
     /// budget ([`MAX_QUEUED_EVENT_BYTES`]).
     ///
     /// Not an exact serialized size: `SessionId`/`EventId` don't implement
-    /// `Serialize`, so this covers the variable-length parts (`event_type`,
+    /// `Serialize`, so this covers the variable-length parts (the kind tag,
     /// `metadata`) that dominate real payload size, plus a fixed allowance
     /// for the small fixed-size fields. It also doesn't account for
     /// heap/allocator overhead or JSON-escaping expansion, so it under-counts
@@ -190,7 +190,7 @@ impl StoredEvent {
     /// longer be a safe stand-in for actual memory pressure.
     fn approx_byte_size(&self) -> usize {
         const FIXED_FIELD_ALLOWANCE: usize = 96;
-        self.event_type.len()
+        self.kind.as_str().len()
             + self
                 .metadata
                 .iter()
@@ -248,10 +248,10 @@ impl InMemoryEventPublisher {
     }
 
     /// Get events by type (lock-free)
-    pub fn events_by_type(&self, event_type: &str) -> Vec<StoredEvent> {
+    pub fn events_by_type(&self, kind: DomainEventKind) -> Vec<StoredEvent> {
         self.event_log
             .iter()
-            .filter(|entry| entry.value().event_type == event_type)
+            .filter(|entry| entry.value().kind == kind)
             .map(|entry| entry.value().clone())
             .collect()
     }
@@ -345,110 +345,96 @@ impl Default for InMemoryEventPublisher {
 }
 
 impl EventPublisherGat for InMemoryEventPublisher {
-    type PublishFuture<'a>
-        = impl std::future::Future<Output = DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
+    async fn publish(&self, event: DomainEvent) -> DomainResult<()> {
+        let stored_event = StoredEvent {
+            id: EventId::new(),
+            kind: event.kind(),
+            session_id: Some(event.session_id()),
+            timestamp: event.occurred_at(),
+            metadata: event.metadata(),
+            sequence: self.next_sequence.fetch_add(1, Ordering::Relaxed),
+        };
 
-    type PublishBatchFuture<'a>
-        = impl std::future::Future<Output = DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
+        // Store event in lock-free map (EventId is Copy)
+        let event_id = stored_event.id;
+        self.event_log.insert(event_id, stored_event.clone());
 
-    fn publish(&self, event: DomainEvent) -> Self::PublishFuture<'_> {
-        async move {
-            let stored_event = StoredEvent {
-                id: EventId::new(),
-                event_type: event.event_type().to_string(),
-                session_id: Some(event.session_id()),
-                timestamp: event.occurred_at(),
-                metadata: event.metadata(),
-                sequence: self.next_sequence.fetch_add(1, Ordering::Relaxed),
-            };
+        self.evict_oldest_if_over_capacity();
 
-            // Store event in lock-free map (EventId is Copy)
-            let event_id = stored_event.id;
-            self.event_log.insert(event_id, stored_event.clone());
-
-            self.evict_oldest_if_over_capacity();
-
-            // Send to channel if configured. `try_send` keeps this hot path
-            // non-blocking: a stalled consumer must not stall unrelated
-            // event publishing, so a full channel (or an over-budget event,
-            // see `MAX_QUEUED_EVENT_BYTES`) drops the event and logs rather
-            // than awaiting capacity.
-            let approx_size = stored_event.approx_byte_size();
-            if let Some(tx) = self.channel_tx.read().await.as_ref()
-                && let Err(e) = tx.try_send(stored_event, approx_size)
-            {
-                tracing::warn!("Dropping event from streaming channel: {e:?}");
-            }
-
-            // Notify callbacks (lock-free iteration)
-            self.notification_callbacks.iter().for_each(|entry| {
-                let callback = entry.value();
-                callback(&event);
-            });
-
-            Ok(())
+        // Send to channel if configured. `try_send` keeps this hot path
+        // non-blocking: a stalled consumer must not stall unrelated
+        // event publishing, so a full channel (or an over-budget event,
+        // see `MAX_QUEUED_EVENT_BYTES`) drops the event and logs rather
+        // than awaiting capacity.
+        let approx_size = stored_event.approx_byte_size();
+        if let Some(tx) = self.channel_tx.read().await.as_ref()
+            && let Err(e) = tx.try_send(stored_event, approx_size)
+        {
+            tracing::warn!("Dropping event from streaming channel: {e:?}");
         }
+
+        // Notify callbacks (lock-free iteration)
+        self.notification_callbacks.iter().for_each(|entry| {
+            let callback = entry.value();
+            callback(&event);
+        });
+
+        Ok(())
     }
 
-    fn publish_batch(&self, events: Vec<DomainEvent>) -> Self::PublishBatchFuture<'_> {
-        async move {
-            // Reserve a contiguous sequence block up front: stamping via a
-            // per-event `fetch_add` inside `into_par_iter` would assign
-            // sequences in rayon's thread-scheduling order rather than
-            // batch order, scrambling the ordering `sequence` exists to
-            // provide.
-            let base_sequence = self
-                .next_sequence
-                .fetch_add(events.len() as u64, Ordering::Relaxed);
+    async fn publish_batch(&self, events: Vec<DomainEvent>) -> DomainResult<()> {
+        // Reserve a contiguous sequence block up front: stamping via a
+        // per-event `fetch_add` inside `into_par_iter` would assign
+        // sequences in rayon's thread-scheduling order rather than
+        // batch order, scrambling the ordering `sequence` exists to
+        // provide.
+        let base_sequence = self
+            .next_sequence
+            .fetch_add(events.len() as u64, Ordering::Relaxed);
 
-            // Process events in parallel for maximum performance
-            let stored_events: Vec<_> = events
-                .into_par_iter()
-                .enumerate()
-                .map(|(i, event)| {
-                    let stored_event = StoredEvent {
-                        id: EventId::new(),
-                        event_type: event.event_type().to_string(),
-                        session_id: Some(event.session_id()),
-                        timestamp: event.occurred_at(),
-                        metadata: event.metadata(),
-                        sequence: base_sequence + i as u64,
-                    };
+        // Process events in parallel for maximum performance
+        let stored_events: Vec<_> = events
+            .into_par_iter()
+            .enumerate()
+            .map(|(i, event)| {
+                let stored_event = StoredEvent {
+                    id: EventId::new(),
+                    kind: event.kind(),
+                    session_id: Some(event.session_id()),
+                    timestamp: event.occurred_at(),
+                    metadata: event.metadata(),
+                    sequence: base_sequence + i as u64,
+                };
 
-                    // Store event in lock-free map (EventId is Copy)
-                    let event_id = stored_event.id;
-                    self.event_log.insert(event_id, stored_event.clone());
+                // Store event in lock-free map (EventId is Copy)
+                let event_id = stored_event.id;
+                self.event_log.insert(event_id, stored_event.clone());
 
-                    // Notify callbacks (sequential for stability)
-                    self.notification_callbacks.iter().for_each(|entry| {
-                        let callback = entry.value();
-                        callback(&event);
-                    });
+                // Notify callbacks (sequential for stability)
+                self.notification_callbacks.iter().for_each(|entry| {
+                    let callback = entry.value();
+                    callback(&event);
+                });
 
-                    stored_event
-                })
-                .collect();
+                stored_event
+            })
+            .collect();
 
-            // Send to channel if configured (sequential for channel ordering).
-            // Same non-blocking `try_send` policy as `publish`: drop and log
-            // on a full channel instead of stalling the batch.
-            if let Some(tx) = self.channel_tx.read().await.as_ref() {
-                for stored_event in stored_events {
-                    let approx_size = stored_event.approx_byte_size();
-                    if let Err(e) = tx.try_send(stored_event, approx_size) {
-                        tracing::warn!("Dropping event from streaming channel: {e:?}");
-                    }
+        // Send to channel if configured (sequential for channel ordering).
+        // Same non-blocking `try_send` policy as `publish`: drop and log
+        // on a full channel instead of stalling the batch.
+        if let Some(tx) = self.channel_tx.read().await.as_ref() {
+            for stored_event in stored_events {
+                let approx_size = stored_event.approx_byte_size();
+                if let Err(e) = tx.try_send(stored_event, approx_size) {
+                    tracing::warn!("Dropping event from streaming channel: {e:?}");
                 }
             }
-
-            self.evict_oldest_if_over_capacity();
-
-            Ok(())
         }
+
+        self.evict_oldest_if_over_capacity();
+
+        Ok(())
     }
 }
 
@@ -456,7 +442,7 @@ impl EventPublisherGat for InMemoryEventPublisher {
 mod tests {
     use super::*;
     use crate::domain::{
-        events::DomainEvent,
+        events::{DomainEvent, DomainEventKind},
         value_objects::{SessionId, StreamId},
     };
     use core::assert_matches;
@@ -501,7 +487,7 @@ mod tests {
         publisher.publish(event).await.unwrap();
 
         let received = rx.recv().await.unwrap();
-        assert_eq!(received.event_type, "session_activated");
+        assert_eq!(received.kind, DomainEventKind::SessionActivated);
         assert_eq!(received.session_id, Some(session_id));
     }
 
@@ -655,7 +641,7 @@ mod tests {
         large_metadata.insert("key".to_string(), "x".repeat(1000));
         let event = StoredEvent {
             id: EventId::new(),
-            event_type: "test".to_string(),
+            kind: DomainEventKind::SessionActivated,
             session_id: None,
             timestamp: jiff::Timestamp::now(),
             metadata: large_metadata,

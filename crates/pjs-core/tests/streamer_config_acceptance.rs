@@ -1,6 +1,11 @@
 //! Acceptance tests for #760 (track A): `StreamerConfig` keeps only
 //! `max_patch_size`, a `NonZeroUsize`, so `chunks(0)` cannot be constructed.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use std::num::NonZeroUsize;
 
 use pjson_rs::stream::priority::{PriorityStreamFrame, PriorityStreamer, StreamerConfig};

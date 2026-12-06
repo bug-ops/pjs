@@ -3,8 +3,7 @@
 //! This module provides vectorized operations for JSON parsing hot paths
 //! using CPU SIMD instructions for maximum performance.
 
-#[allow(unused_imports)] // JsonContainerTrait is used in methods but not detected by clippy
-use sonic_rs::{JsonContainerTrait, JsonNumberTrait, JsonValueTrait, Value as SonicValue};
+use sonic_rs::{JsonNumberTrait, JsonValueTrait, Value as SonicValue};
 
 /// SIMD-optimized JSON value classification
 pub struct SimdClassifier;
@@ -289,7 +288,7 @@ impl ArrayStats {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sonic_rs;
+    use sonic_rs::{self, JsonContainerTrait};
 
     #[test]
     fn test_simd_classifier() {

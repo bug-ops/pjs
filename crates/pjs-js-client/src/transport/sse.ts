@@ -11,6 +11,7 @@
 
 import { FrameLedger, HttpTransport, StreamTarget } from './http.js';
 import { field } from './json-record.js';
+import { StreamByteBudget, utf8ByteLength } from './limits.js';
 import { SHUTDOWN_EVENT, StreamOptions } from './base.js';
 import { PJSError, PJSErrorType } from '../types/index.js';
 
@@ -20,6 +21,8 @@ import { PJSError, PJSErrorType } from '../types/index.js';
  * Requires `globalThis.EventSource` (browsers or a polyfill) and `fetch`.
  * `EventSource` cannot set request headers, so `headers` apply to the REST
  * calls only.
+ *
+ * @experimental The transport surface may change before it is declared stable.
  */
 export class SSETransport extends HttpTransport {
   protected override readFrames(
@@ -32,6 +35,7 @@ export class SSETransport extends HttpTransport {
       const source = new EventSource(target.url.toString());
       let opened = false;
       let ended = false;
+      const budget = new StreamByteBudget(this.config.maxStreamBytes);
 
       const end = (error?: PJSError): void => {
         if (ended) return;
@@ -50,6 +54,10 @@ export class SSETransport extends HttpTransport {
 
       const handleMessage = (data: string): void => {
         if (ended) return;
+        if (!budget.consume(utf8ByteLength(data))) {
+          end(new PJSError(PJSErrorType.ProtocolError, budget.overflowMessage));
+          return;
+        }
         try {
           ledger.push(JSON.parse(data));
         } catch (error) {

@@ -23,7 +23,7 @@ code:
   - crates/pjs-js-client/package.json
   - scripts/profile.sh
   - CHANGELOG.md
-verified: 2026-11-15
+verified: 2026-12-06
 ---
 
 # Spec 079: release and publish pipeline
@@ -48,12 +48,13 @@ The workflow shall run on pushed tags matching `v[0-9]+.[0-9]+.[0-9]+`. Job `ver
 Status: done.
 
 ### FR-002 Verification gates
-Before any publish, jobs `format-check` (`cargo fmt --all -- --check`), `clippy-check` (`cargo clippy --workspace --all-features --all-targets -- -D warnings`) and `test-check` (`cargo nextest run --workspace --all-features --all-targets --no-fail-fast`, then `cargo test --workspace --doc --all-features`) shall pass. `test-check` includes integration tests and `pjs-demo` tests that PR CI does not run ([[078-ci-pipeline/spec]]).
+Before any publish, jobs `format-check` (`cargo fmt --all -- --check`), `clippy-check` (`cargo clippy --workspace --all-features --all-targets -- -D warnings`; the workflow env sets `CARGO_BUILD_WARNINGS: deny` instead of `RUSTFLAGS=-D warnings`, #795) and `test-check` (`cargo nextest run --workspace --all-features --all-targets --no-fail-fast`, then `cargo test --workspace --doc --all-features`) shall pass. `test-check` includes integration tests and `pjs-demo` tests that PR CI does not run ([[078-ci-pipeline/spec]]).
 Status: done.
 
 ### FR-003 crates.io publish
-Job `publish` (environment `crates-io`, needs all gates) shall authenticate through crates.io Trusted Publishing (`rust-lang/crates-io-auth-action`, OIDC) and run `cargo publish --workspace --locked` with `CARGO_REGISTRY_TOKEN` from the auth step (#742; Cargo publishes in dependency order and waits for index propagation). `nextest` and `wasm-pack` are installed at the versions pinned in the workflow `env:` block (#744). Publishable crates are those with `publish = true`: `pjson-rs` (`crates/pjs-core`) and `pjson-rs-domain`; `pjs-wasm`, `pjs-bench`, `pjs-demo` inherit workspace `publish = false`. `pjs-core` carries `[package.metadata.release.publishers.crates-io]` with `trusted-publishing = true`, workflow `release.yml`.
-Status: done. The job installs the nightly toolchain, like the gates (#617).
+Job `publish` (environment `crates-io`, needs all gates) shall authenticate through crates.io Trusted Publishing (`rust-lang/crates-io-auth-action`, OIDC) and run `cargo publish --workspace --locked` (plus one `--exclude <crate>` per crate whose workspace version is already on crates.io) with `CARGO_REGISTRY_TOKEN` from the auth step (#742; Cargo publishes in dependency order and waits for index propagation). `nextest` and `wasm-pack` are installed at the versions pinned in the workflow `env:` block (#744). Publishable crates are those with `publish = true`: `pjson-rs` (`crates/pjs-core`) and `pjson-rs-domain`; `pjs-wasm`, `pjs-bench`, `pjs-demo` inherit workspace `publish = false`. `pjs-core` carries `[package.metadata.release.publishers.crates-io]` with `trusted-publishing = true`, workflow `release.yml`.
+A pre-step builds the exclude list from the crates.io sparse index (`https://index.crates.io/<path>`, one `curl` per publishable crate with retries): HTTP 200 plus a matching `vers` means published (excluded), 404 means pending, and any other status fails the step (fail-closed, no guessing). When every crate is already published the step exits successfully and publishes nothing (#787).
+Status: done. The job installs the toolchain from `rust-toolchain.toml` (stable) through `setup-rust`, like the gates; the nightly install of #617 is gone (#813).
 
 ### FR-004 WASM npm publish
 Job `publish-wasm` (environment `npm`, Node 24) shall build `wasm-pack build crates/pjs-wasm --target web --release --scope pjson`, rewrite `pkg/package.json` with `jq` (name `@pjson/wasm`, `collaborators` -> `contributors`, repository URL normalised to `git+...git`), skip when `npm view @pjson/wasm@<version>` already exists, else `npm publish --access public --provenance`.
@@ -68,7 +69,7 @@ Job `github-release` (needs `publish`, `publish-wasm`, `publish-node`) shall cre
 Status: done.
 
 ### FR-007 Idempotent re-runs
-npm publishes shall be skipped when the exact version exists; crates publishing tolerates already-published versions (`ignore-unpublished-changes`).
+npm publishes shall be skipped when the exact version exists; crates publishing excludes crates already on crates.io through the sparse-index pre-step of FR-003, so a re-run after a partial publish no longer fails on an existing version.
 Status: done.
 
 ### FR-008 Release environments and permissions
@@ -116,7 +117,7 @@ Version sources: root `Cargo.toml` `[workspace.package].version` (single source 
 - Name inconsistency across in-repo files (`@pjs/client` vs `@pjson/node`; `pjs-wasm` vs `@pjson/wasm`).
 - The in-repo `@pjs/client` `VERSION` constant (`0.3.0-alpha.1`) is not updated by the pipeline, so the published `@pjson/node` reports a different version than its `package.json`.
 - Release preparation (version bump, changelog finalisation) is manual; `release:` commit convention only.
-- `crates.io` publish order for `pjson-rs` depending on `pjson-rs-domain` is handled by `cargo publish --workspace` dependency ordering. After a partial publish (domain published, core failed) a re-run on the same tag is expected to skip the already published crate; verify on the next release.
+- `crates.io` publish order for `pjson-rs` depending on `pjson-rs-domain` is handled by `cargo publish --workspace` dependency ordering. After a partial publish (domain published, core failed) a re-run on the same tag excludes the published crate through the FR-003 pre-step (covered by the pre-step logic; no live re-run has happened yet).
 
 ## See Also
 

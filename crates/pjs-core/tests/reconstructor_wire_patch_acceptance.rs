@@ -3,6 +3,11 @@
 //! core: no depth limit (spec 031), per-patch atomicity, and `Merge` /
 //! `AppendStr` support with the WebSocket semantics.
 
+#![expect(
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs::Error;
 use pjson_rs::domain::value_objects::{JsonPath, PathSegment, Priority};
 use pjson_rs::error::PatchError;

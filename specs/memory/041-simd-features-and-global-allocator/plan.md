@@ -28,7 +28,7 @@ flowchart TD
   BS -->|"cargo::warning when target features missing"| W["build log"]
   CC[".cargo/config.toml: target-cpu=native"] --> RC["rustc codegen for x86_64/aarch64"]
   CT -->|mimalloc and not wasm32| GA["#[global_allocator] MiMalloc"]
-  GA --> AA["std::alloc users: AlignedAllocator, Vec, String"]
+  GA --> AA["std::alloc users: SimdAligned, Vec, String"]
   CT -->|schema-validation| RX["regex -> ValidationService pattern checks"]
   CT -->|partial-parse| JT["jiter -> parser::partial"]
   SR --> SC["parser::simd helpers + http streaming serialisation"]

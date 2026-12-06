@@ -211,9 +211,9 @@ export interface PJSClientConfig {
   maxConcurrentStreams?: number;
 
   /**
-   * Maximum cumulative UTF-8 bytes of `StreamPatch` messages accepted for one
-   * WebSocket stream; a stream that exceeds it is dropped with a
-   * `ProtocolError`.
+   * Maximum cumulative UTF-8 bytes accepted for one stream: `StreamPatch`
+   * messages (WebSocket), the NDJSON response body (HTTP) or event `data`
+   * (SSE). A stream that exceeds it is dropped with a `ProtocolError`.
    * @default 16 MiB
    */
   maxStreamBytes?: number;

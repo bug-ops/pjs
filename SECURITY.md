@@ -18,7 +18,7 @@ We actively support the following versions of PJS with security updates:
 - **Previous Patch Releases**: Security fixes backported for critical vulnerabilities (CVSS >= 7.0)
 - **EOL Versions**: No security support - users must upgrade
 
-**Rust toolchain:** `pjson-rs` requires nightly Rust (no MSRV; `rust-toolchain.toml` pins a dated nightly). `pjson-rs-domain` and `pjs-wasm` have an MSRV of Rust 1.89.
+**Rust toolchain:** `pjson-rs` builds on stable Rust 1.100 or newer (MSRV 1.100). `pjson-rs-domain` and `pjs-wasm` have an MSRV of Rust 1.89. `rust-toolchain.toml` selects stable Rust 1.100 for development and CI; only the Miri and fuzz jobs use a dated nightly, which is not a requirement for users of the crates.
 
 ## Reporting a Vulnerability
 
@@ -240,7 +240,7 @@ PJS includes defense-in-depth security:
 - `serve_with_limits` caps connections (1024 total, 64 per source IP by default), header read time (10 s) and connection lifetime (300 s)
 - WebSocket servers enforce per-IP connection, message-rate and frame-size limits (`RateLimitConfig`) and a write timeout against peers that stop reading
 - The aligned `BufferPool` enforces a total memory budget (`max_total_memory`) and fails allocations that exceed it
-- The only `unsafe` code (`parser::buffer_pool`, `parser::aligned_alloc`) is checked under Miri in CI
+- The only `unsafe` code (`parser::buffer_pool`) is checked under Miri in CI
 
 ## Security Advisories
 

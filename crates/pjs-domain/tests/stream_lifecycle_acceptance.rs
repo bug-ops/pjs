@@ -2,6 +2,11 @@
 //! the failure reason, so they exist exactly when the state says so, the
 //! reason cannot be forged through metadata, and decoding validates.
 
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
 use pjson_rs_domain::Stream;
 use pjson_rs_domain::entities::stream::{StreamConfig, StreamState};
 use pjson_rs_domain::value_objects::{JsonData, SessionId};

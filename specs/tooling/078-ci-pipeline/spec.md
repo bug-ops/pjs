@@ -30,7 +30,7 @@ code:
   - fuzz/osv-scanner.toml
   - rust-toolchain.toml
   - .cargo/config.toml
-verified: 2026-11-18
+verified: 2026-12-06
 ---
 
 # Spec 078: CI pipeline and supply-chain gates
@@ -42,7 +42,7 @@ Part of [[MOC-specs]]; see [[constitution]]. Release is in [[079-release-pipelin
 
 ## Overview
 
-**Problem.** A nightly-only, multi-crate, multi-language repository (Rust, wasm, TypeScript) needs fast, path-aware checks and supply-chain gates that merge safely.
+**Problem.** A multi-crate, multi-language repository (stable default toolchain, nightly only for Miri and fuzz) (Rust, wasm, TypeScript) needs fast, path-aware checks and supply-chain gates that merge safely.
 
 **Goal.** Describe the CI jobs, triggers, required-status aggregator, coverage reporting, security scans and dependency automation.
 
@@ -55,7 +55,7 @@ CI shall run on push and pull_request to `main`/`develop`, on `merge_group` for 
 Status: done.
 
 ### FR-002 Change detection
-Job `changes` (dorny/paths-filter) shall output `rust` (core, domain, wasm, demo, fuzz, root Cargo files, toolchain, `.cargo`, the workflow), `wasm` (wasm, domain, core, root Cargo files, toolchain, workflow) and `js` (`crates/pjs-js-client/**`, workflow). Downstream jobs run when their output is true, or on push, schedule or manual dispatch.
+Job `changes` (dorny/paths-filter) shall output `rust` (core, domain, wasm, demo, bench, fuzz, root Cargo files, toolchain, `.cargo`, the workflow), `wasm` (wasm, domain, core, root Cargo files, toolchain, workflow) and `js` (`crates/pjs-js-client/**`, workflow). Downstream jobs run when their output is true, or on push, schedule or manual dispatch.
 Status: done.
 
 ### FR-003 Rust quality gate
@@ -75,7 +75,7 @@ Jobs `wasm-native-tests` (`cargo nextest run -p pjs-wasm --tests`), `wasm-build`
 Status: done.
 
 ### FR-007 JS client job
-Job `js-client-test` (matrix Node 22 and 24, `fail-fast: false`; `npm ci --ignore-scripts`, downloads `wasm-build-web` into `crates/pjs-wasm/pkg`) shall run `npm run typecheck` and `npm test` in `crates/pjs-js-client`. It also runs `npm run build`, builds the `js_client_ws_fixture` example, and runs `npx jest --config jest.cross-stack.config.js` against `dist` with `PJS_WS_FIXTURE_BIN` (#731). It also runs for JS-only changes because `wasm-build` runs when `js` changed.
+Job `js-client-test` (matrix Node 22 and 24, `fail-fast: false`; `npm ci --ignore-scripts`, downloads `wasm-build-web` into `crates/pjs-wasm/pkg`) shall run `npm run typecheck`, `npm run lint` and `npm test` in `crates/pjs-js-client`. It also runs `npm run build`, builds the `js_client_ws_fixture` example, and runs `npx jest --config jest.cross-stack.config.js` against `dist` with `PJS_WS_FIXTURE_BIN` (#731). It also runs for JS-only changes because `wasm-build` runs when `js` changed.
 Status: done ([[022-ci-js-client-enforcement/spec]]; #180).
 
 ### FR-018 Instruction-count job (report-only)
@@ -95,7 +95,7 @@ Job `security-osv` (pull_request, merge_group, schedule) shall run `google/osv-s
 Status: done.
 
 ### FR-015 Feature matrix and MSRV
-Job `feature-matrix` (nightly, `cargo-hack`) shall run `cargo hack check -p pjson-rs -p pjson-rs-domain --each-feature --no-dev-deps --keep-going`, so every feature compiles on its own and one run reports every broken combination (#615). Job `msrv` shall run `cargo +1.89 check -p pjson-rs-domain -p pjs-wasm --locked` and `cargo +1.89 check -p pjs-wasm --target wasm32-unknown-unknown --locked`; `rust-version` (1.89) is set only on crates that build on stable (`pjson-rs-domain`, `pjs-wasm`), and `pjson-rs` carries none (#608).
+Job `feature-matrix` (default stable toolchain, `cargo-hack`) shall run `cargo hack check -p pjson-rs -p pjson-rs-domain --each-feature --no-dev-deps --keep-going`, so every feature compiles on its own and one run reports every broken combination (#615). Its `Check each feature` step sets `CARGO_BUILD_WARNINGS=warn` (`--no-dev-deps` makes cargo warn about unused dev dependencies; rustc lints stay denied through the global `RUSTFLAGS`), then `Check test targets per feature` runs `cargo hack check -p pjson-rs --tests --each-feature --include-features websocket-server,websocket-client,compression,http-server --keep-going` (#662) and `Check pjs_bench bench` compiles `client_apply_patches` with `--cfg pjs_bench`. Job `msrv` ("MSRV (1.89)") shall run `cargo +1.89 check -p pjson-rs-domain -p pjs-wasm --locked` and `cargo +1.89 check -p pjs-wasm --target wasm32-unknown-unknown --locked`; `rust-version` is 1.89 on `pjson-rs-domain` and `pjs-wasm` and 1.100 on `pjson-rs` (#806). The `pjson-rs` MSRV 1.100 equals the default toolchain in `rust-toolchain.toml`, so the ordinary jobs (`build`, `test`, `quality`) cover it and the job has no 1.100 step (#813).
 Status: done.
 
 ### FR-011 Required-status aggregator
@@ -103,8 +103,8 @@ Job `ci-success` (`if: always()`) shall fail when any of quality, feature-matrix
 Status: done.
 
 ### FR-012 Toolchain and compile flags
-`rust-toolchain.toml` shall pin a dated nightly channel (`nightly-YYYY-MM-DD`, not floating `nightly`) with `rustfmt`, `clippy` and targets `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`. `.cargo/config.toml` sets `-C target-cpu=native` for x86_64 and aarch64 hosts (CI `RUSTFLAGS` env overrides it).
-`rust-toolchain.toml` is the single source of truth for the dated nightly: every nightly job in `ci.yml` and `release.yml` installs it through the local composite action `.github/actions/setup-rust`, which reads `channel` from the file, rejects anything that is not `nightly-YYYY-MM-DD`, and wraps `dtolnay/rust-toolchain` (SHA-pinned) with per-job `components` and `targets` inputs. Only the `msrv` job keeps a direct `dtolnay/rust-toolchain` step (`1.89`). Dependabot scans the action via `directories: ["/", "/.github/actions/*"]`. Bump procedure (documented in CONTRIBUTING.md, no scheduled bump workflow): edit `channel` in `rust-toolchain.toml`, pass the full check suite, merge one PR (#651).
+`rust-toolchain.toml` shall select the stable channel `1.100` (the `pjson-rs` MSRV) with `rustfmt`, `clippy` and targets `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`; no dated nightly is the default any more (#813). Formatting is plain `cargo fmt` (no `+nightly`). `.cargo/config.toml` sets `-C target-cpu=native` for x86_64 and aarch64 hosts (CI `RUSTFLAGS` env overrides it) and `build.warnings = "deny"` (#795). `ci.yml` keeps the global `RUSTFLAGS: "-D warnings"` (steps that set their own `RUSTFLAGS` repeat `-D warnings`); `release.yml` uses `CARGO_BUILD_WARNINGS: deny`.
+`rust-toolchain.toml` is the single source of truth for the default toolchain: every job in `ci.yml` and `release.yml` installs it through the local composite action `.github/actions/setup-rust`, which reads `channel` from the file, validates it (`stable`, `beta`, `nightly[-YYYY-MM-DD]` or `X.Y[.Z]`) and wraps `dtolnay/rust-toolchain` (SHA-pinned) with per-job `components` and `targets` inputs and an optional `toolchain` input that overrides the file (and then also exports `RUSTUP_TOOLCHAIN` for the rest of the job). Nightly is used only by the `miri` and `fuzz` jobs (`fuzz-explore` included), which pass one dated nightly (`nightly-YYYY-MM-DD`, never floating `nightly`) explicitly through the `toolchain` input from the single workflow-level `NIGHTLY_TOOLCHAIN` env value in `ci.yml` (currently `nightly-2026-11-12`). The `msrv` job keeps direct `dtolnay/rust-toolchain` steps (`1.89` and `1.100`). Dependabot scans the action via `directories: ["/", "/.github/actions/*"]`. Bumping the Rust version is an edit of `channel` in `rust-toolchain.toml` (and `rust-version` where the MSRV moves); bumping the Miri/fuzz nightly is an edit of `NIGHTLY_TOOLCHAIN`; each is one PR with the full check suite (#651).
 Status: done.
 
 ### FR-013 Action pinning
@@ -116,7 +116,7 @@ Status: done.
 Status: done.
 
 ### FR-016 Miri job
-Job `miri` (ubuntu, `timeout-minutes: 20`; on rust changes, push, schedule, manual) shall install the pinned nightly with `miri` and `rust-src` through the `setup-rust` composite action and run `cargo miri test -p pjson-rs --lib -- parser::buffer_pool parser::aligned_alloc` with `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-ignore-leaks"` (#716). Tree Borrows is required because crossbeam-epoch (via rayon in `BufferPool`) is rejected by Stacked Borrows; `-Zmiri-ignore-leaks` because rayon's global pool threads outlive `main`. Measured locally: 36 tests, about 14 s run time, about 100 s cold. It is part of `ci-success`.
+Job `miri` (ubuntu, `timeout-minutes: 20`; on rust changes, push, schedule, manual) shall install `NIGHTLY_TOOLCHAIN` (dated nightly) with `miri` and `rust-src` through the `setup-rust` composite action (`toolchain` input) and run `cargo miri test -p pjson-rs --lib -- parser::buffer_pool` with `MIRIFLAGS="-Zmiri-tree-borrows -Zmiri-ignore-leaks"` (#716). Tree Borrows is required because crossbeam-epoch (via rayon in `BufferPool`) is rejected by Stacked Borrows; `-Zmiri-ignore-leaks` because rayon's global pool threads outlive `main`. Measured locally: 36 tests, about 14 s run time, about 100 s cold. It is part of `ci-success`.
 Status: done.
 
 ### FR-017 Secret hygiene

@@ -224,7 +224,7 @@ The adapter stays in `infrastructure/`; no shutdown types are imported by `domai
 
 ### NFR-COM-001
 
-MSRV 1.89 and nightly toolchain; new dependencies limited to what is justified in the plan.
+MSRV 1.89 (1.100 for `pjson-rs`) on the stable toolchain; new dependencies limited to what is justified in the plan.
 
 ## 5. Data Model
 
