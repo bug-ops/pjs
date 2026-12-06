@@ -3,10 +3,11 @@ name = "pjson-rs"
 version = { workspace = true }
 authors = { workspace = true }
 edition = { workspace = true }
+rust-version = "1.100"
 documentation = { workspace = true }
 license = { workspace = true }
 repository = { workspace = true }
-description = "Priority JSON Streaming Protocol - high-performance priority-based JSON streaming (requires nightly Rust)"
+description = "Priority JSON Streaming Protocol - high-performance priority-based JSON streaming"
 keywords = { workspace = true }
 categories = { workspace = true }
 readme = { workspace = true }

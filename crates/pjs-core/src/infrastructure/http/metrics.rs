@@ -5,9 +5,10 @@
 //! that every pjs router builder applies as its outermost layer.
 
 use std::{
+    io,
     sync::{
         OnceLock,
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -19,6 +20,7 @@ use axum::{
     response::Response,
 };
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
+use parking_lot::Mutex;
 
 use crate::{
     domain::ports::{EventPublisherGat, StreamRepositoryGat, StreamStoreGat},
@@ -29,6 +31,10 @@ use crate::{
 };
 
 static RECORDER: OnceLock<PrometheusHandle> = OnceLock::new();
+static INSTALL: Mutex<()> = Mutex::new(());
+/// Completed passes of the upkeep thread, kept beside [`RECORDER`] so a test
+/// can observe that installing the recorder starts it.
+static UPKEEP_RUNS: AtomicU64 = AtomicU64::new(0);
 
 const REQUESTS_TOTAL: &str = "http_requests_total";
 const REQUEST_DURATION: &str = "http_request_duration_seconds";
@@ -36,7 +42,11 @@ const UNMATCHED_ROUTE: &str = "unmatched";
 const DURATION_BUCKETS: [f64; 11] = [
     0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 10.0,
 ];
-const UPKEEP_INTERVAL: Duration = Duration::from_secs(5);
+const UPKEEP_INTERVAL: Duration = if cfg!(test) {
+    Duration::from_millis(10)
+} else {
+    Duration::from_secs(5)
+};
 const GAUGE_REFRESH_INTERVAL_MS: u64 = 1_000;
 const RATE_LIMITED_TOTAL: &str = "pjs_rate_limited_total";
 const BYTES_SENT_TOTAL: &str = "pjs_bytes_sent_total";
@@ -180,77 +190,81 @@ impl From<&Method> for MethodLabel {
 /// successful install.
 ///
 /// The recorder exports `http_request_duration_seconds` as a true histogram
-/// with explicit buckets. When a Tokio runtime is current, a background task
-/// also runs the recorder's upkeep every few seconds so histograms do not grow
-/// unboundedly. Outside a runtime (e.g. a router built in a synchronous
-/// `main`) the task starts on the first call made inside one, at the latest
-/// the first scrape; until then samples are buffered by the exporter.
-/// [`metrics_handler`] additionally runs upkeep before rendering.
+/// with explicit buckets. The exporter buffers every histogram sample until
+/// upkeep drains it, so a successful install also starts one dedicated
+/// `pjs-metrics-upkeep` thread that runs the recorder's upkeep every few
+/// seconds. The thread needs no Tokio runtime, so a router built in a
+/// synchronous `main`, or whose runtime is later dropped, keeps draining even
+/// if `/metrics` is never scraped. [`metrics_handler`] additionally runs upkeep
+/// before rendering.
 ///
 /// Every pjs router builder calls this while building, so building a router
 /// with the `metrics` feature claims the process-global recorder: an embedder
 /// that wants its own recorder must install it before building the router.
 ///
 /// This function is idempotent on success: the first successful call wins, and
-/// every subsequent call returns a clone of that same handle.
+/// every subsequent call returns a clone of that same handle and starts no
+/// further thread.
 ///
-/// On failure, **nothing is cached** — the `OnceLock` remains empty and the
-/// next call will retry the install. A transient failure (e.g. a competing
-/// recorder installed by another library that is later removed) does not
-/// permanently disable the `/metrics` endpoint.
+/// On failure, **nothing is cached**: the next call retries the install. A
+/// transient failure (e.g. a competing recorder installed by another library
+/// that is later removed) does not permanently disable the `/metrics`
+/// endpoint. Concurrent first callers are serialised, so exactly one performs
+/// the install.
 ///
 /// # Errors
 ///
 /// Returns [`PjsError::HttpError`] if `PrometheusBuilder::install_recorder()`
 /// fails. The underlying error's `Display` text is logged server-side only,
-/// once per process — callers that surface this error in an HTTP response
+/// once per process; callers that surface this error in an HTTP response
 /// (e.g. [`metrics_handler`]) must not leak internal details to the client.
-/// The once-per-process log guard matters because, on failure, the
-/// `OnceLock` stays empty and this closure re-runs on every call; without
-/// the guard, a sustained failure would log at ERROR on every call, and
-/// `metrics_handler` calls this on every unauthenticated, unrate-limited
-/// request to `/metrics`. When multiple callers race through the first
-/// install, only one performs the actual install; on error all racing
-/// callers observe the error and the cell stays empty.
+/// The once-per-process guard matters because `metrics_handler` calls this on
+/// every unauthenticated, unrate-limited request to `/metrics`, and a
+/// sustained failure would otherwise log at ERROR each time.
 pub fn install_global_recorder() -> Result<PrometheusHandle, PjsError> {
-    RECORDER
-        .get_or_try_init(|| {
-            let handle = PrometheusBuilder::new()
-                .set_buckets_for_metric(
-                    Matcher::Full(REQUEST_DURATION.to_owned()),
-                    &DURATION_BUCKETS,
-                )
-                .and_then(PrometheusBuilder::install_recorder)
-                .map_err(|e| {
-                    log_recorder_build_failure_once(&e);
-                    PjsError::HttpError("failed to install metrics recorder".to_string())
-                })?;
-            Ok(handle)
-        })
-        .cloned()
-        .inspect(spawn_upkeep_once)
+    if let Some(handle) = RECORDER.get() {
+        return Ok(handle.clone());
+    }
+    let _install = INSTALL.lock();
+    if let Some(handle) = RECORDER.get() {
+        return Ok(handle.clone());
+    }
+    let handle = PrometheusBuilder::new()
+        .set_buckets_for_metric(
+            Matcher::Full(REQUEST_DURATION.to_owned()),
+            &DURATION_BUCKETS,
+        )
+        .and_then(PrometheusBuilder::install_recorder)
+        .map_err(|e| {
+            log_recorder_build_failure_once(&e);
+            PjsError::HttpError("failed to install metrics recorder".to_string())
+        })?;
+    if let Err(error) = spawn_upkeep_thread(handle.clone(), UPKEEP_INTERVAL) {
+        tracing::error!(%error, "failed to start metrics upkeep thread; histograms drain only on scrape");
+    }
+    Ok(RECORDER.get_or_init(|| handle).clone())
 }
 
-/// Starts the upkeep task the first time a Tokio runtime is current. A router
-/// built outside a runtime therefore starts it at the latest on the first
-/// scrape, which always runs inside one.
-fn spawn_upkeep_once(handle: &PrometheusHandle) {
-    static SPAWNED: AtomicBool = AtomicBool::new(false);
-    if SPAWNED.load(Ordering::Relaxed) {
-        return;
-    }
-    if let Ok(runtime) = tokio::runtime::Handle::try_current()
-        && !SPAWNED.swap(true, Ordering::Relaxed)
-    {
-        let handle = handle.clone();
-        runtime.spawn(async move {
-            let mut ticker = tokio::time::interval(UPKEEP_INTERVAL);
+/// Starts a named thread that runs `handle`'s upkeep, then bumps
+/// [`UPKEEP_RUNS`], then sleeps `interval`, with no dependency on any Tokio
+/// runtime. The first pass therefore runs immediately.
+pub(crate) fn spawn_upkeep_thread(handle: PrometheusHandle, interval: Duration) -> io::Result<()> {
+    std::thread::Builder::new()
+        .name("pjs-metrics-upkeep".to_owned())
+        .spawn(move || {
             loop {
-                ticker.tick().await;
                 handle.run_upkeep();
+                UPKEEP_RUNS.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(interval);
             }
-        });
-    }
+        })
+        .map(drop)
+}
+
+/// Completed upkeep passes across all upkeep threads of this process.
+#[cfg(test)]
+pub(crate) fn upkeep_runs() -> u64 {
+    UPKEEP_RUNS.load(Ordering::Relaxed)
 }
 
 /// Install the recorder while a router is being built, so requests served
@@ -383,6 +397,30 @@ mod tests {
         let line = "pjs_test_install_idempotent_total 1";
         assert!(h1.render().contains(line));
         assert!(h2.render().contains(line));
+    }
+
+    fn wait_for_runs_above(before: u64) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while upkeep_runs() <= before && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        upkeep_runs() > before
+    }
+
+    #[test]
+    fn upkeep_thread_runs_without_runtime_or_render() {
+        let before = upkeep_runs();
+        let handle = PrometheusBuilder::new().build_recorder().handle();
+        spawn_upkeep_thread(handle, Duration::from_millis(10)).expect("spawn");
+        assert!(wait_for_runs_above(before));
+    }
+
+    #[test]
+    fn router_install_outside_runtime_starts_upkeep() {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let before = upkeep_runs();
+        install_for_router();
+        assert!(wait_for_runs_above(before));
     }
 
     #[test]

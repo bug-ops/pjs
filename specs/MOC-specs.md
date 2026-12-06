@@ -28,6 +28,18 @@ Counts across 79 spec folders: 54 implemented, 19 partial, 0 draft, 6 obsolete.
 - [[023-implementation-roadmap/spec|023 Implementation roadmap (retrospective)]]
 - [`docs/architecture/SPECIFICATION.md`](../docs/architecture/SPECIFICATION.md) - wire protocol draft (differs from implemented wire form, see [[045-priority-stream-planning/spec|045]])
 
+## Open deltas (issue batch #807)
+
+> [!warning] Pending implementation
+> Deltas written 2026-12-06 for the P2/P3 batch (#806, #807, #808, #790, #782, #780, #793, #804, #784, #779, #787, #795, #776, #803). Each sits in the spec's `changes/` folder with `status: open`; they are applied to `spec.md`, archived and the spec `status` and tasks synced at S-end, after the code lands. Constitution sections I, II and III are already amended (see its Amendments section).
+
+- [[052-domain-gat-ports/changes/rpitit-ports-dead-port-removal|052]], [[054-domain-services/changes/remove-gat-orchestrator|054]], [[053-stream-session-aggregate/changes/close-emits-stream-cancelled|053]], [[044-domain-entities-events-priority-heuristic/changes/event-vocabulary-kind|044]]
+- [[055-application-commands/changes/handler-trait-rpitit|055]], [[056-application-queries-dto/changes/handler-trait-rpitit|056]], [[057-in-memory-repositories/changes/stream-state-transition|057]], [[058-event-metrics-dictionary-adapters/changes/remove-metrics-collector-event-kind|058]], [[059-crate-api-errors-features/changes/stable-ports-msrv-1100-unsafe-gate|059]]
+- [[040-buffer-pool-aligned-alloc/changes/simd-aligned-allocator|040]], [[045-priority-stream-planning/changes/analyze-depth-bound|045]], [[067-websocket-wire-protocol/changes/max-patch-path-depth-location|067]], [[073-js-client-core/changes/transport-limits-experimental|073]]
+- [[007-http-auth-middleware/changes/token-verifier|007]], [[061-http-middleware-stack/changes/token-verifier|061]], [[065-http-prometheus-metrics/changes/upkeep-thread-install-retry|065]]
+- [[078-ci-pipeline/changes/bench-filter-msrv-1100-miri|078]], [[079-release-pipeline/changes/publish-exclude-warnings-env|079]], [[022-ci-js-client-enforcement/changes/typedoc-removed|022]]
+- [[changes/architecture-baseline-issue-807|architecture-baseline]]
+
 ## Parsing and memory
 
 | ID | Spec | Status | Priority | Issue |

@@ -38,7 +38,7 @@ highlight = "all"
 workspace-default-features = "allow"
 external-default-features = "allow"
 allow = []
-deny = []
+deny = [{ crate = "ring", reason = "no post-quantum support" }]
 
 skip-tree = []
 

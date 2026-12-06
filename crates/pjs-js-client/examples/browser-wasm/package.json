@@ -7,7 +7,7 @@
   "scripts": {
     "serve": "./serve.sh",
     "example": "node example.js",
-    "build:wasm": "cd ../../pjs-wasm && wasm-pack build --target web --release && cp -r pkg ../pjs-js-client/examples/browser-wasm/"
+    "build:wasm": "cd ../../../pjs-wasm && wasm-pack build --target web --release && cp -r pkg ../pjs-js-client/examples/browser-wasm/"
   },
   "keywords": [
     "wasm",
