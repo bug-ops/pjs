@@ -11,7 +11,7 @@ use pjson_rs::domain::{
     ports::{
         EventPublisherGat, PriorityDistribution, SessionHealthSnapshot, SessionPagination,
         SessionQueryCriteria, SessionQueryResult, StreamFilter, StreamRepositoryGat,
-        StreamStatistics, StreamStatus, StreamStoreGat,
+        StreamStatistics, StreamStoreGat, StreamTransition,
     },
     value_objects::{JsonData, SessionId, StreamId},
 };
@@ -58,266 +58,163 @@ impl MockRepository {
 }
 
 impl StreamRepositoryGat for MockRepository {
-    type FindSessionFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<Option<StreamSession>>>
-        + Send
-        + 'a
-    where
-        Self: 'a;
-
-    type SaveSessionFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    type CreateStreamAtomicFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<(StreamId, Vec<DomainEvent>)>>
-        + Send
-        + 'a
-    where
-        Self: 'a;
-
-    type StartStreamAtomicFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<Vec<DomainEvent>>>
-        + Send
-        + 'a
-    where
-        Self: 'a;
-
-    type CompleteStreamAtomicFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<Vec<DomainEvent>>>
-        + Send
-        + 'a
-    where
-        Self: 'a;
-
-    type CreateStreamPatchFramesAtomicFuture<'a>
-        = impl std::future::Future<
-            Output = pjson_rs::domain::DomainResult<(
-                Vec<pjson_rs::domain::entities::Frame>,
-                Vec<DomainEvent>,
-            )>,
-        > + Send
-        + 'a
-    where
-        Self: 'a;
-
-    type BatchGenerateFramesAtomicFuture<'a>
-        = impl std::future::Future<
-            Output = pjson_rs::domain::DomainResult<(
-                Vec<pjson_rs::domain::entities::Frame>,
-                Vec<DomainEvent>,
-            )>,
-        > + Send
-        + 'a
-    where
-        Self: 'a;
-
-    type CloseSessionAtomicFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<Vec<DomainEvent>>>
-        + Send
-        + 'a
-    where
-        Self: 'a;
-
-    type RemoveSessionFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    type FindActiveSessionsFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<Vec<StreamSession>>>
-        + Send
-        + 'a
-    where
-        Self: 'a;
-
-    type FindSessionsByCriteriaFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<SessionQueryResult>>
-        + Send
-        + 'a
-    where
-        Self: 'a;
-
-    type GetSessionHealthFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<SessionHealthSnapshot>>
-        + Send
-        + 'a
-    where
-        Self: 'a;
-
-    type SessionExistsFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<bool>> + Send + 'a
-    where
-        Self: 'a;
-
-    fn find_session(&self, session_id: SessionId) -> Self::FindSessionFuture<'_> {
-        async move { Ok(self.sessions.lock().get(&session_id).cloned()) }
+    async fn find_session(
+        &self,
+        session_id: SessionId,
+    ) -> pjson_rs::domain::DomainResult<Option<StreamSession>> {
+        Ok(self.sessions.lock().get(&session_id).cloned())
     }
 
-    fn save_session(&self, session: StreamSession) -> Self::SaveSessionFuture<'_> {
-        async move {
-            self.sessions.lock().insert(session.id(), session);
-            Ok(())
-        }
+    async fn save_session(&self, session: StreamSession) -> pjson_rs::domain::DomainResult<()> {
+        self.sessions.lock().insert(session.id(), session);
+        Ok(())
     }
 
-    fn create_stream_atomic(
+    async fn create_stream_atomic(
         &self,
         session_id: SessionId,
         source_data: JsonData,
         config: Option<pjson_rs::domain::entities::stream::StreamConfig>,
-    ) -> Self::CreateStreamAtomicFuture<'_> {
-        async move {
-            let mut sessions = self.sessions.lock();
-            let session = sessions.get_mut(&session_id).ok_or_else(|| {
-                pjson_rs::domain::DomainError::SessionNotFound(format!(
-                    "Session {session_id} not found"
-                ))
-            })?;
-            let stream_id = session.create_stream_with_config(source_data, config)?;
-            Ok((stream_id, session.take_events().into_iter().collect()))
-        }
+    ) -> pjson_rs::domain::DomainResult<(StreamId, Vec<DomainEvent>)> {
+        let mut sessions = self.sessions.lock();
+        let session = sessions.get_mut(&session_id).ok_or_else(|| {
+            pjson_rs::domain::DomainError::SessionNotFound(format!(
+                "Session {session_id} not found"
+            ))
+        })?;
+        let stream_id = session.create_stream_with_config(source_data, config)?;
+        Ok((stream_id, session.take_events().into_iter().collect()))
     }
 
-    fn start_stream_atomic(
+    async fn start_stream_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
-    ) -> Self::StartStreamAtomicFuture<'_> {
-        async move {
-            let mut sessions = self.sessions.lock();
-            let session = sessions.get_mut(&session_id).ok_or_else(|| {
-                pjson_rs::domain::DomainError::SessionNotFound(format!(
-                    "Session {session_id} not found"
-                ))
-            })?;
-            session.start_stream(stream_id)?;
-            Ok(session.take_events().into_iter().collect())
-        }
+    ) -> pjson_rs::domain::DomainResult<Vec<DomainEvent>> {
+        let mut sessions = self.sessions.lock();
+        let session = sessions.get_mut(&session_id).ok_or_else(|| {
+            pjson_rs::domain::DomainError::SessionNotFound(format!(
+                "Session {session_id} not found"
+            ))
+        })?;
+        session.start_stream(stream_id)?;
+        Ok(session.take_events().into_iter().collect())
     }
 
-    fn complete_stream_atomic(
+    async fn complete_stream_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
-    ) -> Self::CompleteStreamAtomicFuture<'_> {
-        async move {
-            let mut sessions = self.sessions.lock();
-            let session = sessions.get_mut(&session_id).ok_or_else(|| {
-                pjson_rs::domain::DomainError::SessionNotFound(format!(
-                    "Session {session_id} not found"
-                ))
-            })?;
-            session.complete_stream(stream_id)?;
-            Ok(session.take_events().into_iter().collect())
-        }
+    ) -> pjson_rs::domain::DomainResult<Vec<DomainEvent>> {
+        let mut sessions = self.sessions.lock();
+        let session = sessions.get_mut(&session_id).ok_or_else(|| {
+            pjson_rs::domain::DomainError::SessionNotFound(format!(
+                "Session {session_id} not found"
+            ))
+        })?;
+        session.complete_stream(stream_id)?;
+        Ok(session.take_events().into_iter().collect())
     }
 
-    fn create_stream_patch_frames_atomic(
+    async fn create_stream_patch_frames_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
         priority_threshold: pjson_rs::domain::value_objects::Priority,
         max_frames: usize,
-    ) -> Self::CreateStreamPatchFramesAtomicFuture<'_> {
-        async move {
-            let mut sessions = self.sessions.lock();
-            let session = sessions.get_mut(&session_id).ok_or_else(|| {
-                pjson_rs::domain::DomainError::SessionNotFound(format!(
-                    "Session {session_id} not found"
-                ))
-            })?;
-            let frames =
-                session.create_stream_patch_frames(stream_id, priority_threshold, max_frames)?;
-            Ok((frames, session.take_events().into_iter().collect()))
-        }
+    ) -> pjson_rs::domain::DomainResult<(Vec<pjson_rs::domain::entities::Frame>, Vec<DomainEvent>)>
+    {
+        let mut sessions = self.sessions.lock();
+        let session = sessions.get_mut(&session_id).ok_or_else(|| {
+            pjson_rs::domain::DomainError::SessionNotFound(format!(
+                "Session {session_id} not found"
+            ))
+        })?;
+        let frames =
+            session.create_stream_patch_frames(stream_id, priority_threshold, max_frames)?;
+        Ok((frames, session.take_events().into_iter().collect()))
     }
 
-    fn batch_generate_frames_atomic(
+    async fn batch_generate_frames_atomic(
         &self,
         session_id: SessionId,
         priority_threshold: pjson_rs::domain::value_objects::Priority,
         max_frames: usize,
-    ) -> Self::BatchGenerateFramesAtomicFuture<'_> {
-        async move {
-            let mut sessions = self.sessions.lock();
-            let session = sessions.get_mut(&session_id).ok_or_else(|| {
-                pjson_rs::domain::DomainError::SessionNotFound(format!(
-                    "Session {session_id} not found"
-                ))
-            })?;
-            let extracted =
-                session.extract_prioritized_patches_for_active_streams(priority_threshold);
-            let frames = session.commit_priority_frames(extracted, max_frames)?;
-            Ok((frames, session.take_events().into_iter().collect()))
-        }
+    ) -> pjson_rs::domain::DomainResult<(Vec<pjson_rs::domain::entities::Frame>, Vec<DomainEvent>)>
+    {
+        let mut sessions = self.sessions.lock();
+        let session = sessions.get_mut(&session_id).ok_or_else(|| {
+            pjson_rs::domain::DomainError::SessionNotFound(format!(
+                "Session {session_id} not found"
+            ))
+        })?;
+        let extracted = session.extract_prioritized_patches_for_active_streams(priority_threshold);
+        let frames = session.commit_priority_frames(extracted, max_frames)?;
+        Ok((frames, session.take_events().into_iter().collect()))
     }
 
-    fn close_session_atomic(&self, session_id: SessionId) -> Self::CloseSessionAtomicFuture<'_> {
-        async move {
-            let mut sessions = self.sessions.lock();
-            let session = sessions.get_mut(&session_id).ok_or_else(|| {
-                pjson_rs::domain::DomainError::SessionNotFound(format!(
-                    "Session {session_id} not found"
-                ))
-            })?;
-            session.close()?;
-            Ok(session.take_events().into_iter().collect())
-        }
+    async fn close_session_atomic(
+        &self,
+        session_id: SessionId,
+    ) -> pjson_rs::domain::DomainResult<Vec<DomainEvent>> {
+        let mut sessions = self.sessions.lock();
+        let session = sessions.get_mut(&session_id).ok_or_else(|| {
+            pjson_rs::domain::DomainError::SessionNotFound(format!(
+                "Session {session_id} not found"
+            ))
+        })?;
+        session.close()?;
+        Ok(session.take_events().into_iter().collect())
     }
 
-    fn remove_session(&self, session_id: SessionId) -> Self::RemoveSessionFuture<'_> {
-        async move {
-            self.sessions.lock().remove(&session_id);
-            Ok(())
-        }
+    async fn remove_session(&self, session_id: SessionId) -> pjson_rs::domain::DomainResult<()> {
+        self.sessions.lock().remove(&session_id);
+        Ok(())
     }
 
-    fn find_active_sessions(&self) -> Self::FindActiveSessionsFuture<'_> {
-        async move { Ok(self.sessions.lock().values().cloned().collect()) }
+    async fn find_active_sessions(&self) -> pjson_rs::domain::DomainResult<Vec<StreamSession>> {
+        Ok(self.sessions.lock().values().cloned().collect())
     }
 
-    fn find_sessions_by_criteria(
+    async fn find_sessions_by_criteria(
         &self,
         _criteria: SessionQueryCriteria,
         pagination: SessionPagination,
-    ) -> Self::FindSessionsByCriteriaFuture<'_> {
-        async move {
-            let sessions: Vec<_> = self.sessions.lock().values().cloned().collect();
-            let total_count = sessions.len();
-            let paginated: Vec<_> = sessions
-                .into_iter()
-                .skip(pagination.offset())
-                .take(pagination.limit())
-                .collect();
-            let has_more = pagination.offset() + paginated.len() < total_count;
-            Ok(SessionQueryResult {
-                sessions: paginated,
-                total_count,
-                has_more,
-                query_duration_ms: 0,
-                scan_limit_reached: false,
-            })
-        }
+    ) -> pjson_rs::domain::DomainResult<SessionQueryResult> {
+        let sessions: Vec<_> = self.sessions.lock().values().cloned().collect();
+        let total_count = sessions.len();
+        let paginated: Vec<_> = sessions
+            .into_iter()
+            .skip(pagination.offset())
+            .take(pagination.limit())
+            .collect();
+        let has_more = pagination.offset() + paginated.len() < total_count;
+        Ok(SessionQueryResult {
+            sessions: paginated,
+            total_count,
+            has_more,
+            query_duration_ms: 0,
+            scan_limit_reached: false,
+        })
     }
 
-    fn get_session_health(&self, session_id: SessionId) -> Self::GetSessionHealthFuture<'_> {
-        async move {
-            Ok(SessionHealthSnapshot {
-                session_id,
-                is_healthy: true,
-                active_streams: 0,
-                total_frames: 0,
-                last_activity: jiff::Timestamp::now(),
-                error_rate: 0.0,
-                metrics: HashMap::new(),
-            })
-        }
+    async fn get_session_health(
+        &self,
+        session_id: SessionId,
+    ) -> pjson_rs::domain::DomainResult<SessionHealthSnapshot> {
+        Ok(SessionHealthSnapshot {
+            session_id,
+            is_healthy: true,
+            active_streams: 0,
+            total_frames: 0,
+            last_activity: jiff::Timestamp::now(),
+            error_rate: 0.0,
+            metrics: HashMap::new(),
+        })
     }
 
-    fn session_exists(&self, session_id: SessionId) -> Self::SessionExistsFuture<'_> {
-        async move { Ok(self.sessions.lock().contains_key(&session_id)) }
+    async fn session_exists(&self, session_id: SessionId) -> pjson_rs::domain::DomainResult<bool> {
+        Ok(self.sessions.lock().contains_key(&session_id))
     }
 }
 
@@ -347,28 +244,14 @@ impl MockEventPublisher {
 }
 
 impl EventPublisherGat for MockEventPublisher {
-    type PublishFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    type PublishBatchFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    fn publish(&self, event: DomainEvent) -> Self::PublishFuture<'_> {
-        async move {
-            self.events.lock().push(event);
-            Ok(())
-        }
+    async fn publish(&self, event: DomainEvent) -> pjson_rs::domain::DomainResult<()> {
+        self.events.lock().push(event);
+        Ok(())
     }
 
-    fn publish_batch(&self, events: Vec<DomainEvent>) -> Self::PublishBatchFuture<'_> {
-        async move {
-            self.events.lock().extend(events);
-            Ok(())
-        }
+    async fn publish_batch(&self, events: Vec<DomainEvent>) -> pjson_rs::domain::DomainResult<()> {
+        self.events.lock().extend(events);
+        Ok(())
     }
 }
 
@@ -412,98 +295,59 @@ impl MockStreamStore {
 }
 
 impl StreamStoreGat for MockStreamStore {
-    type StoreStreamFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    type GetStreamFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<Option<Stream>>>
-        + Send
-        + 'a
-    where
-        Self: 'a;
-
-    type DeleteStreamFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    type ListStreamsForSessionFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<Vec<Stream>>> + Send + 'a
-    where
-        Self: 'a;
-
-    type FindStreamsBySessionFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<Vec<Stream>>> + Send + 'a
-    where
-        Self: 'a;
-
-    type UpdateStreamStatusFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    type GetStreamStatisticsFuture<'a>
-        = impl std::future::Future<Output = pjson_rs::domain::DomainResult<StreamStatistics>>
-        + Send
-        + 'a
-    where
-        Self: 'a;
-
-    fn store_stream(&self, stream: Stream) -> Self::StoreStreamFuture<'_> {
-        async move {
-            self.streams.lock().insert(stream.id(), stream);
-            Ok(())
-        }
+    async fn store_stream(&self, stream: Stream) -> pjson_rs::domain::DomainResult<()> {
+        self.streams.lock().insert(stream.id(), stream);
+        Ok(())
     }
 
-    fn get_stream(&self, stream_id: StreamId) -> Self::GetStreamFuture<'_> {
-        async move { Ok(self.streams.lock().get(&stream_id).cloned()) }
+    async fn get_stream(
+        &self,
+        stream_id: StreamId,
+    ) -> pjson_rs::domain::DomainResult<Option<Stream>> {
+        Ok(self.streams.lock().get(&stream_id).cloned())
     }
 
-    fn delete_stream(&self, stream_id: StreamId) -> Self::DeleteStreamFuture<'_> {
-        async move {
-            self.streams.lock().remove(&stream_id);
-            Ok(())
-        }
+    async fn delete_stream(&self, stream_id: StreamId) -> pjson_rs::domain::DomainResult<()> {
+        self.streams.lock().remove(&stream_id);
+        Ok(())
     }
 
-    fn list_streams_for_session(
+    async fn list_streams_for_session(
         &self,
         _session_id: SessionId,
-    ) -> Self::ListStreamsForSessionFuture<'_> {
-        async move { Ok(self.streams.lock().values().cloned().collect()) }
+    ) -> pjson_rs::domain::DomainResult<Vec<Stream>> {
+        Ok(self.streams.lock().values().cloned().collect())
     }
 
-    fn find_streams_by_session(
+    async fn find_streams_by_session(
         &self,
         _session_id: SessionId,
         _filter: StreamFilter,
-    ) -> Self::FindStreamsBySessionFuture<'_> {
-        async move { Ok(self.streams.lock().values().cloned().collect()) }
+    ) -> pjson_rs::domain::DomainResult<Vec<Stream>> {
+        Ok(self.streams.lock().values().cloned().collect())
     }
 
-    fn update_stream_status(
+    async fn update_stream_status(
         &self,
         _stream_id: StreamId,
-        _status: StreamStatus,
-    ) -> Self::UpdateStreamStatusFuture<'_> {
-        async move { Ok(()) }
+        _transition: StreamTransition,
+    ) -> pjson_rs::domain::DomainResult<()> {
+        Ok(())
     }
 
-    fn get_stream_statistics(&self, _stream_id: StreamId) -> Self::GetStreamStatisticsFuture<'_> {
-        async move {
-            Ok(StreamStatistics {
-                total_frames: 0,
-                total_bytes: 0,
-                priority_distribution: PriorityDistribution::default(),
-                avg_frame_size: 0.0,
-                creation_time: jiff::Timestamp::now(),
-                completion_time: None,
-                processing_duration: None,
-            })
-        }
+    async fn get_stream_statistics(
+        &self,
+        _stream_id: StreamId,
+    ) -> pjson_rs::domain::DomainResult<StreamStatistics> {
+        Ok(StreamStatistics {
+            total_frames: 0,
+            total_bytes: 0,
+            priority_distribution: PriorityDistribution::default(),
+            avg_frame_size: 0.0,
+            creation_time: jiff::Timestamp::now(),
+            completion_time: None,
+            processing_duration: None,
+        })
     }
 }
 

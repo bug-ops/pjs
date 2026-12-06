@@ -2,7 +2,6 @@
 //! `max_concurrent_streams` in `1..=1000` only; anything else is answered
 //! `400 Bad Request` and no session is created.
 
-#![cfg_attr(feature = "http-server", feature(impl_trait_in_assoc_type))]
 #![cfg(feature = "http-server")]
 
 mod common;

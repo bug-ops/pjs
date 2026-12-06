@@ -7,10 +7,6 @@
 //! One recorder per process: every test here uses request shapes no other test
 //! in this file produces.
 
-#![cfg_attr(
-    all(feature = "http-server", feature = "metrics"),
-    feature(impl_trait_in_assoc_type)
-)]
 #![cfg(all(feature = "http-server", feature = "metrics"))]
 
 mod common;

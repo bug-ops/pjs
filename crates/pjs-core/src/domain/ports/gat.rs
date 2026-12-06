@@ -1,13 +1,14 @@
 //! GAT-based domain ports with zero-cost async abstractions
 //!
-//! This module provides Generic Associated Type (GAT) versions of domain ports
-//! that eliminate the runtime overhead of async_trait while maintaining the same
-//! API contract. These implementations use true zero-cost futures.
+//! This module provides the async domain ports. Their methods return
+//! `impl Future + Send` (return-position `impl Trait` in traits), which
+//! eliminates the runtime overhead of async_trait: dispatch is static and
+//! the futures are never boxed.
 //!
 //! # Macro-Based Declarations
 //!
 //! Traits are declared using the `gat_port!` macro which converts ergonomic
-//! async fn syntax into proper GAT trait definitions with associated future types.
+//! async fn syntax into trait methods returning `impl Future + Send`.
 
 use crate::domain::{
     aggregates::StreamSession,
@@ -21,7 +22,7 @@ use crate::gat_port;
 pub use super::repositories::{
     Pagination, PriorityDistribution, SessionHealthSnapshot, SessionPagination,
     SessionQueryCriteria, SessionQueryResult, SessionSortField, SortOrder, StreamFilter,
-    StreamStatistics, StreamStatus,
+    StreamStatistics, StreamTransition,
 };
 
 // ============================================================================
@@ -259,8 +260,11 @@ gat_port! {
         /// Find streams by session with filter
         async fn find_streams_by_session(&self, session_id: SessionId, filter: StreamFilter) -> Vec<Stream>;
 
-        /// Update stream status
-        async fn update_stream_status(&self, stream_id: StreamId, status: StreamStatus) -> ();
+        /// Apply a lifecycle transition to a stream
+        ///
+        /// Returns `StreamNotFound` for an unknown id and
+        /// `InvalidStateTransition` when the stream's current state forbids it.
+        async fn update_stream_status(&self, stream_id: StreamId, transition: StreamTransition) -> ();
 
         /// Get stream statistics
         async fn get_stream_statistics(&self, stream_id: StreamId) -> StreamStatistics;

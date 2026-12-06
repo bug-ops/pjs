@@ -11,11 +11,12 @@
 // Coverage target: 100%
 
 use jiff::Timestamp;
+use pjson_rs::domain::entities::stream::StreamState;
 use pjson_rs::domain::{
     config::limits::{MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET},
     ports::repositories::{
         FramePresence, SessionPagination, SessionQueryCriteria, SessionSortField, SortOrder,
-        StreamFilter, StreamStatus,
+        StreamFilter,
     },
 };
 
@@ -175,7 +176,7 @@ fn test_stream_filter_empty() {
 #[test]
 fn test_stream_filter_with_statuses() {
     let filter = StreamFilter::builder()
-        .statuses(vec![StreamStatus::Active, StreamStatus::Completed])
+        .statuses(vec![StreamState::Streaming, StreamState::Completed])
         .build()
         .unwrap();
 
@@ -203,55 +204,6 @@ fn test_stream_filter_has_frames() {
         filter_without_frames.has_frames(),
         Some(FramePresence::WithoutFrames)
     );
-}
-
-// ============================================================================
-// StreamStatus Tests
-// ============================================================================
-
-#[test]
-fn test_stream_status_equality() {
-    assert_eq!(StreamStatus::Created, StreamStatus::Created);
-    assert_eq!(StreamStatus::Active, StreamStatus::Active);
-    assert_eq!(StreamStatus::Paused, StreamStatus::Paused);
-    assert_eq!(StreamStatus::Completed, StreamStatus::Completed);
-    assert_eq!(StreamStatus::Failed, StreamStatus::Failed);
-    assert_eq!(StreamStatus::Cancelled, StreamStatus::Cancelled);
-}
-
-#[test]
-fn test_stream_status_inequality() {
-    assert_ne!(StreamStatus::Created, StreamStatus::Active);
-    assert_ne!(StreamStatus::Active, StreamStatus::Completed);
-    assert_ne!(StreamStatus::Failed, StreamStatus::Cancelled);
-}
-
-#[test]
-fn test_stream_status_clone() {
-    let status = StreamStatus::Active;
-    let cloned = status.clone();
-    assert_eq!(status, cloned);
-}
-
-#[test]
-fn test_stream_status_debug() {
-    let status = StreamStatus::Active;
-    let debug_string = format!("{:?}", status);
-    assert!(debug_string.contains("Active"));
-}
-
-#[test]
-fn test_stream_status_all_variants() {
-    let statuses = [
-        StreamStatus::Created,
-        StreamStatus::Active,
-        StreamStatus::Paused,
-        StreamStatus::Completed,
-        StreamStatus::Failed,
-        StreamStatus::Cancelled,
-    ];
-
-    assert_eq!(statuses.len(), 6);
 }
 
 // ============================================================================
@@ -313,7 +265,7 @@ fn test_pagination_with_sorting() {
 #[test]
 fn test_stream_filter_combination() {
     let filter = StreamFilter::builder()
-        .statuses(vec![StreamStatus::Active, StreamStatus::Paused])
+        .statuses(vec![StreamState::Streaming, StreamState::Preparing])
         .created_after(Timestamp::now())
         .has_frames(FramePresence::WithFrames)
         .build()
@@ -324,4 +276,3 @@ fn test_stream_filter_combination() {
     assert!(filter.created_after().is_some());
     assert!(filter.has_frames().is_some());
 }
-

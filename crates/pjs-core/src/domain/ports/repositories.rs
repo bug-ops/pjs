@@ -9,8 +9,7 @@
 //! - `StreamStoreGat` - Stream storage
 
 use crate::domain::{
-    DomainResult, SessionState,
-    aggregates::StreamSession,
+    DomainResult, SessionState, aggregates::StreamSession, entities::stream::StreamState,
     value_objects::SessionId,
 };
 use jiff::Timestamp;
@@ -410,24 +409,24 @@ pub struct SessionHealthSnapshot {
     pub metrics: HashMap<String, f64>,
 }
 
-/// Non-empty set of stream statuses for a [`StreamFilter`].
+/// Non-empty set of stream states for a [`StreamFilter`].
 ///
 /// An empty list would be ambiguous (match nothing or everything), so it is
-/// unrepresentable; leave the filter unset to match any status.
+/// unrepresentable; leave the filter unset to match any state.
 ///
 /// # Examples
 ///
 /// ```
-/// use pjson_rs::domain::ports::StreamStatus;
+/// use pjson_rs::domain::entities::stream::StreamState;
 /// use pjson_rs::domain::ports::repositories::NonEmptyStatuses;
 ///
-/// let statuses = NonEmptyStatuses::new(vec![StreamStatus::Active])?;
-/// assert_eq!(statuses.as_slice(), [StreamStatus::Active]);
+/// let statuses = NonEmptyStatuses::new(vec![StreamState::Streaming])?;
+/// assert_eq!(statuses.as_slice(), [StreamState::Streaming]);
 /// assert!(NonEmptyStatuses::new(vec![]).is_err());
 /// # Ok::<(), pjson_rs::domain::DomainError>(())
 /// ```
 #[derive(Debug, Clone, PartialEq)]
-pub struct NonEmptyStatuses(Vec<StreamStatus>);
+pub struct NonEmptyStatuses(Vec<StreamState>);
 
 impl NonEmptyStatuses {
     /// Wraps `statuses`.
@@ -435,7 +434,7 @@ impl NonEmptyStatuses {
     /// # Errors
     ///
     /// Returns `DomainError::InvalidInput` if `statuses` is empty.
-    pub fn new(statuses: Vec<StreamStatus>) -> DomainResult<Self> {
+    pub fn new(statuses: Vec<StreamState>) -> DomainResult<Self> {
         if statuses.is_empty() {
             return Err(crate::domain::DomainError::InvalidInput(
                 "statuses filter cannot be empty (leave it unset for no filter)".to_string(),
@@ -446,7 +445,7 @@ impl NonEmptyStatuses {
 
     /// The statuses, never empty.
     #[must_use]
-    pub fn as_slice(&self) -> &[StreamStatus] {
+    pub fn as_slice(&self) -> &[StreamState] {
         &self.0
     }
 }
@@ -467,11 +466,11 @@ pub enum FramePresence {
 /// # Examples
 ///
 /// ```
-/// use pjson_rs::domain::ports::StreamStatus;
+/// use pjson_rs::domain::entities::stream::StreamState;
 /// use pjson_rs::domain::ports::repositories::{FramePresence, StreamFilter};
 ///
 /// let filter = StreamFilter::builder()
-///     .statuses(vec![StreamStatus::Active])
+///     .statuses(vec![StreamState::Streaming])
 ///     .has_frames(FramePresence::WithFrames)
 ///     .build()?;
 /// assert_eq!(filter.has_frames(), Some(FramePresence::WithFrames));
@@ -513,7 +512,7 @@ impl StreamFilter {
 /// Builder for [`StreamFilter`]; validation happens in [`Self::build`].
 #[derive(Debug, Default)]
 pub struct StreamFilterBuilder {
-    statuses: Option<Vec<StreamStatus>>,
+    statuses: Option<Vec<StreamState>>,
     created_after: Option<Timestamp>,
     has_frames: Option<FramePresence>,
 }
@@ -521,7 +520,7 @@ pub struct StreamFilterBuilder {
 impl StreamFilterBuilder {
     /// Sets the accepted stream statuses.
     #[must_use]
-    pub fn statuses(mut self, statuses: Vec<StreamStatus>) -> Self {
+    pub fn statuses(mut self, statuses: Vec<StreamState>) -> Self {
         self.statuses = Some(statuses);
         self
     }
@@ -554,21 +553,24 @@ impl StreamFilterBuilder {
     }
 }
 
-/// Stream status enumeration
-#[derive(Debug, Clone, PartialEq)]
-pub enum StreamStatus {
-    /// Stream has been created but not yet started.
-    Created,
-    /// Stream is actively emitting frames.
-    Active,
-    /// Stream has been paused; can resume.
-    Paused,
-    /// Stream finished successfully.
-    Completed,
-    /// Stream terminated with an error.
-    Failed,
-    /// Stream was cancelled by request before completion.
-    Cancelled,
+/// A requested lifecycle transition for a stream, applied by
+/// [`StreamStoreGat::update_stream_status`](super::gat::StreamStoreGat::update_stream_status).
+///
+/// Each variant maps to exactly one `Stream` lifecycle method, so only
+/// transitions the entity can perform are representable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StreamTransition {
+    /// Start streaming a prepared stream.
+    Start,
+    /// Mark a streaming stream as completed.
+    Complete,
+    /// Fail an active stream, recording `reason` verbatim.
+    Fail {
+        /// Why the stream failed.
+        reason: String,
+    },
+    /// Cancel an active stream.
+    Cancel,
 }
 
 /// Stream statistics
@@ -883,12 +885,12 @@ mod tests {
     #[test]
     fn test_stream_filter_build_keeps_statuses_in_order() {
         let filter = StreamFilter::builder()
-            .statuses(vec![StreamStatus::Active, StreamStatus::Paused])
+            .statuses(vec![StreamState::Streaming, StreamState::Preparing])
             .build()
             .unwrap();
         assert_eq!(
             filter.statuses().unwrap().as_slice(),
-            [StreamStatus::Active, StreamStatus::Paused]
+            [StreamState::Streaming, StreamState::Preparing]
         );
     }
 
@@ -904,43 +906,14 @@ mod tests {
         assert_eq!(cloned.created_after(), filter.created_after());
     }
 
-    // Tests for StreamStatus
+    // Tests for StreamTransition
     #[test]
-    fn test_stream_status_all_variants() {
-        let statuses = [
-            StreamStatus::Created,
-            StreamStatus::Active,
-            StreamStatus::Paused,
-            StreamStatus::Completed,
-            StreamStatus::Failed,
-            StreamStatus::Cancelled,
-        ];
-        assert_eq!(statuses.len(), 6);
-    }
-
-    #[test]
-    fn test_stream_status_equality() {
-        assert_eq!(StreamStatus::Created, StreamStatus::Created);
-        assert_eq!(StreamStatus::Active, StreamStatus::Active);
-        assert_ne!(StreamStatus::Created, StreamStatus::Active);
-        assert_ne!(StreamStatus::Completed, StreamStatus::Failed);
-    }
-
-    #[test]
-    fn test_stream_status_debug() {
-        assert_eq!(format!("{:?}", StreamStatus::Created), "Created");
-        assert_eq!(format!("{:?}", StreamStatus::Active), "Active");
-        assert_eq!(format!("{:?}", StreamStatus::Paused), "Paused");
-        assert_eq!(format!("{:?}", StreamStatus::Completed), "Completed");
-        assert_eq!(format!("{:?}", StreamStatus::Failed), "Failed");
-        assert_eq!(format!("{:?}", StreamStatus::Cancelled), "Cancelled");
-    }
-
-    #[test]
-    fn test_stream_status_clone() {
-        let status = StreamStatus::Active;
-        let cloned = status.clone();
-        assert_eq!(status, cloned);
+    fn test_stream_transition_fail_keeps_reason() {
+        let transition = StreamTransition::Fail {
+            reason: "boom".to_string(),
+        };
+        assert_eq!(transition.clone(), transition);
+        assert_ne!(transition, StreamTransition::Cancel);
     }
 
     // Tests for SessionQueryResult

@@ -187,32 +187,25 @@ where
 {
     type Response = SessionId;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, command: CreateSessionCommand) -> ApplicationResult<Self::Response> {
+        // Create new session
+        let mut session = StreamSession::new(command.config);
 
-    fn handle(&self, command: CreateSessionCommand) -> Self::HandleFuture<'_> {
-        async move {
-            // Create new session
-            let mut session = StreamSession::new(command.config);
-
-            // Set client information
-            if let (Some(client_info), user_agent, ip_address) =
-                (command.client_info, command.user_agent, command.ip_address)
-            {
-                session.set_client_info(client_info, user_agent, ip_address);
-            }
-
-            // Activate session
-            session.activate().map_err(ApplicationError::Domain)?;
-
-            let session_id = session.id();
-
-            self.save_and_publish(&mut session).await?;
-
-            Ok(session_id)
+        // Set client information
+        if let (Some(client_info), user_agent, ip_address) =
+            (command.client_info, command.user_agent, command.ip_address)
+        {
+            session.set_client_info(client_info, user_agent, ip_address);
         }
+
+        // Activate session
+        session.activate().map_err(ApplicationError::Domain)?;
+
+        let session_id = session.id();
+
+        self.save_and_publish(&mut session).await?;
+
+        Ok(session_id)
     }
 }
 
@@ -224,42 +217,35 @@ where
 {
     type Response = StreamId;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, command: CreateStreamCommand) -> ApplicationResult<Self::Response> {
+        CommandValidator::validate_create_stream(&command)
+            .map_err(|errors| ApplicationError::Validation(errors.join("; ")))?;
 
-    fn handle(&self, command: CreateStreamCommand) -> Self::HandleFuture<'_> {
-        async move {
-            CommandValidator::validate_create_stream(&command)
-                .map_err(|errors| ApplicationError::Validation(errors.join("; ")))?;
+        // Atomic per-session read-modify-write (#457): a plain load +
+        // mutate + save cycle can race under a concurrent mutation of
+        // the same session (e.g. a completion) and silently drop one
+        // side's update to SessionStats.
+        let (stream_id, events) = self
+            .repository
+            .create_stream_atomic(
+                command.session_id.into(),
+                command.source_data,
+                command.config,
+            )
+            .await
+            .map_err(|e| match e {
+                crate::domain::DomainError::SessionNotFound(_) => {
+                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
+                }
+                other => ApplicationError::Domain(other),
+            })?;
 
-            // Atomic per-session read-modify-write (#457): a plain load +
-            // mutate + save cycle can race under a concurrent mutation of
-            // the same session (e.g. a completion) and silently drop one
-            // side's update to SessionStats.
-            let (stream_id, events) = self
-                .repository
-                .create_stream_atomic(
-                    command.session_id.into(),
-                    command.source_data,
-                    command.config,
-                )
-                .await
-                .map_err(|e| match e {
-                    crate::domain::DomainError::SessionNotFound(_) => ApplicationError::NotFound(
-                        format!("Session {} not found", command.session_id),
-                    ),
-                    other => ApplicationError::Domain(other),
-                })?;
+        self.event_publisher
+            .publish_batch(events)
+            .await
+            .map_err(ApplicationError::Domain)?;
 
-            self.event_publisher
-                .publish_batch(events)
-                .await
-                .map_err(ApplicationError::Domain)?;
-
-            Ok(stream_id)
-        }
+        Ok(stream_id)
     }
 }
 
@@ -271,32 +257,25 @@ where
 {
     type Response = ();
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, command: StartStreamCommand) -> ApplicationResult<Self::Response> {
+        // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
+        let events = self
+            .repository
+            .start_stream_atomic(command.session_id.into(), command.stream_id.into())
+            .await
+            .map_err(|e| match e {
+                crate::domain::DomainError::SessionNotFound(_) => {
+                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
+                }
+                other => ApplicationError::Domain(other),
+            })?;
 
-    fn handle(&self, command: StartStreamCommand) -> Self::HandleFuture<'_> {
-        async move {
-            // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
-            let events = self
-                .repository
-                .start_stream_atomic(command.session_id.into(), command.stream_id.into())
-                .await
-                .map_err(|e| match e {
-                    crate::domain::DomainError::SessionNotFound(_) => ApplicationError::NotFound(
-                        format!("Session {} not found", command.session_id),
-                    ),
-                    other => ApplicationError::Domain(other),
-                })?;
+        self.event_publisher
+            .publish_batch(events)
+            .await
+            .map_err(ApplicationError::Domain)?;
 
-            self.event_publisher
-                .publish_batch(events)
-                .await
-                .map_err(ApplicationError::Domain)?;
-
-            Ok(())
-        }
+        Ok(())
     }
 }
 
@@ -308,34 +287,27 @@ where
 {
     type Response = ();
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, command: CompleteStreamCommand) -> ApplicationResult<Self::Response> {
+        // Atomic per-session read-modify-write (#457): a plain load +
+        // mutate + save cycle can race under concurrent completions for
+        // the same session and silently drop one update to SessionStats.
+        let events = self
+            .repository
+            .complete_stream_atomic(command.session_id.into(), command.stream_id.into())
+            .await
+            .map_err(|e| match e {
+                crate::domain::DomainError::SessionNotFound(_) => {
+                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
+                }
+                other => ApplicationError::Domain(other),
+            })?;
 
-    fn handle(&self, command: CompleteStreamCommand) -> Self::HandleFuture<'_> {
-        async move {
-            // Atomic per-session read-modify-write (#457): a plain load +
-            // mutate + save cycle can race under concurrent completions for
-            // the same session and silently drop one update to SessionStats.
-            let events = self
-                .repository
-                .complete_stream_atomic(command.session_id.into(), command.stream_id.into())
-                .await
-                .map_err(|e| match e {
-                    crate::domain::DomainError::SessionNotFound(_) => ApplicationError::NotFound(
-                        format!("Session {} not found", command.session_id),
-                    ),
-                    other => ApplicationError::Domain(other),
-                })?;
+        self.event_publisher
+            .publish_batch(events)
+            .await
+            .map_err(ApplicationError::Domain)?;
 
-            self.event_publisher
-                .publish_batch(events)
-                .await
-                .map_err(ApplicationError::Domain)?;
-
-            Ok(())
-        }
+        Ok(())
     }
 }
 
@@ -347,74 +319,67 @@ where
 {
     type Response = Vec<Frame>;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, command: GenerateFramesCommand) -> ApplicationResult<Self::Response> {
+        CommandValidator::validate_generate_frames(&command)
+            .map_err(|errors| ApplicationError::Validation(errors.join("; ")))?;
 
-    fn handle(&self, command: GenerateFramesCommand) -> Self::HandleFuture<'_> {
-        async move {
-            CommandValidator::validate_generate_frames(&command)
-                .map_err(|errors| ApplicationError::Validation(errors.join("; ")))?;
+        // Generate frames through the aggregate root so session-level
+        // stats and events stay consistent with the child stream mutation.
+        let priority = command
+            .priority_threshold
+            .try_into()
+            .map_err(ApplicationError::Domain)?;
 
-            // Generate frames through the aggregate root so session-level
-            // stats and events stay consistent with the child stream mutation.
-            let priority = command
-                .priority_threshold
-                .try_into()
-                .map_err(ApplicationError::Domain)?;
+        // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
+        let (frames, events) = self
+            .repository
+            .create_stream_patch_frames_atomic(
+                command.session_id.into(),
+                command.stream_id.into(),
+                priority,
+                command.max_frames,
+            )
+            .await
+            .map_err(|e| match e {
+                crate::domain::DomainError::SessionNotFound(_) => {
+                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
+                }
+                crate::domain::DomainError::StreamNotFound(_) => {
+                    ApplicationError::NotFound(format!("Stream {} not found", command.stream_id))
+                }
+                other => ApplicationError::Domain(other),
+            })?;
 
-            // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
-            let (frames, events) = self
-                .repository
-                .create_stream_patch_frames_atomic(
-                    command.session_id.into(),
-                    command.stream_id.into(),
-                    priority,
-                    command.max_frames,
-                )
-                .await
-                .map_err(|e| match e {
-                    crate::domain::DomainError::SessionNotFound(_) => ApplicationError::NotFound(
-                        format!("Session {} not found", command.session_id),
-                    ),
-                    crate::domain::DomainError::StreamNotFound(_) => ApplicationError::NotFound(
-                        format!("Stream {} not found", command.stream_id),
-                    ),
-                    other => ApplicationError::Domain(other),
-                })?;
+        // Publish immediately after the atomic call, before any
+        // fallible I/O below: `create_stream_patch_frames_atomic`
+        // already drained these events from the session's buffer inside
+        // its lock, so if a later step (e.g. `append_frames`) fails and
+        // returns early, there is no buffer left to recover them from —
+        // publishing first ensures they are never silently lost.
+        self.event_publisher
+            .publish_batch(events)
+            .await
+            .map_err(ApplicationError::Domain)?;
 
-            // Publish immediately after the atomic call, before any
-            // fallible I/O below: `create_stream_patch_frames_atomic`
-            // already drained these events from the session's buffer inside
-            // its lock, so if a later step (e.g. `append_frames`) fails and
-            // returns early, there is no buffer left to recover them from —
-            // publishing first ensures they are never silently lost.
-            self.event_publisher
-                .publish_batch(events)
-                .await
-                .map_err(ApplicationError::Domain)?;
+        // WebSocket frame production runs through a disjoint session model
+        // (`infrastructure/websocket`) and does not increment this counter, so
+        // `pjs_frames_total` reflects HTTP throughput only — see #239.
+        #[cfg(feature = "metrics")]
+        metrics::counter!("pjs_frames_total").increment(frames.len() as u64);
 
-            // WebSocket frame production runs through a disjoint session model
-            // (`infrastructure/websocket`) and does not increment this counter, so
-            // `pjs_frames_total` reflects HTTP throughput only — see #239.
-            #[cfg(feature = "metrics")]
-            metrics::counter!("pjs_frames_total").increment(frames.len() as u64);
+        // Feed accepted frame payloads into the per-session training corpus
+        // so the dictionary endpoint becomes reachable end-to-end.
+        #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+        self.train_from_frames(command.session_id.into(), &frames)
+            .await;
 
-            // Feed accepted frame payloads into the per-session training corpus
-            // so the dictionary endpoint becomes reachable end-to-end.
-            #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
-            self.train_from_frames(command.session_id.into(), &frames)
-                .await;
+        // Persist generated frames so GET /streams/{id}/frames can return them.
+        self.frame_store
+            .append_frames(command.stream_id.into(), frames.clone())
+            .await
+            .map_err(ApplicationError::Domain)?;
 
-            // Persist generated frames so GET /streams/{id}/frames can return them.
-            self.frame_store
-                .append_frames(command.stream_id.into(), frames.clone())
-                .await
-                .map_err(ApplicationError::Domain)?;
-
-            Ok(frames)
-        }
+        Ok(frames)
     }
 }
 
@@ -426,64 +391,56 @@ where
 {
     type Response = Vec<Frame>;
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(
+        &self,
+        command: BatchGenerateFramesCommand,
+    ) -> ApplicationResult<Self::Response> {
+        // Atomic per-session read-modify-write (#457, #477): see
+        // GenerateFramesCommand for why events publish before any
+        // fallible step below. Trade-off here specifically: if
+        // `persist_frames_grouped_by_stream` fails partway through a
+        // multi-stream batch, `FramesBatched` and session stats are
+        // already committed while `GET .../frames` may return fewer
+        // frames than were reported — accepted as consistent with
+        // GenerateFramesCommand rather than left silently divergent.
+        let priority = command
+            .priority_threshold
+            .try_into()
+            .map_err(ApplicationError::Domain)?;
 
-    fn handle(&self, command: BatchGenerateFramesCommand) -> Self::HandleFuture<'_> {
-        async move {
-            // Atomic per-session read-modify-write (#457, #477): see
-            // GenerateFramesCommand for why events publish before any
-            // fallible step below. Trade-off here specifically: if
-            // `persist_frames_grouped_by_stream` fails partway through a
-            // multi-stream batch, `FramesBatched` and session stats are
-            // already committed while `GET .../frames` may return fewer
-            // frames than were reported — accepted as consistent with
-            // GenerateFramesCommand rather than left silently divergent.
-            let priority = command
-                .priority_threshold
-                .try_into()
-                .map_err(ApplicationError::Domain)?;
+        let (frames, events) = self
+            .repository
+            .batch_generate_frames_atomic(command.session_id.into(), priority, command.max_frames)
+            .await
+            .map_err(|e| match e {
+                crate::domain::DomainError::SessionNotFound(_) => {
+                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
+                }
+                other => ApplicationError::Domain(other),
+            })?;
 
-            let (frames, events) = self
-                .repository
-                .batch_generate_frames_atomic(
-                    command.session_id.into(),
-                    priority,
-                    command.max_frames,
-                )
-                .await
-                .map_err(|e| match e {
-                    crate::domain::DomainError::SessionNotFound(_) => ApplicationError::NotFound(
-                        format!("Session {} not found", command.session_id),
-                    ),
-                    other => ApplicationError::Domain(other),
-                })?;
+        self.event_publisher
+            .publish_batch(events)
+            .await
+            .map_err(ApplicationError::Domain)?;
 
-            self.event_publisher
-                .publish_batch(events)
-                .await
-                .map_err(ApplicationError::Domain)?;
+        // WebSocket frame production runs through a disjoint session model
+        // (`infrastructure/websocket`) and does not increment this counter, so
+        // `pjs_frames_total` reflects HTTP throughput only — see #239.
+        #[cfg(feature = "metrics")]
+        metrics::counter!("pjs_frames_total").increment(frames.len() as u64);
 
-            // WebSocket frame production runs through a disjoint session model
-            // (`infrastructure/websocket`) and does not increment this counter, so
-            // `pjs_frames_total` reflects HTTP throughput only — see #239.
-            #[cfg(feature = "metrics")]
-            metrics::counter!("pjs_frames_total").increment(frames.len() as u64);
+        // Feed accepted frame payloads into the per-session training corpus
+        // so the dictionary endpoint becomes reachable end-to-end.
+        #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+        self.train_from_frames(command.session_id.into(), &frames)
+            .await;
 
-            // Feed accepted frame payloads into the per-session training corpus
-            // so the dictionary endpoint becomes reachable end-to-end.
-            #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
-            self.train_from_frames(command.session_id.into(), &frames)
-                .await;
+        // Persist generated frames so GET /streams/{id}/frames can return them.
+        // Frames may span multiple streams in a batch; group by stream_id.
+        self.persist_frames_grouped_by_stream(&frames).await?;
 
-            // Persist generated frames so GET /streams/{id}/frames can return them.
-            // Frames may span multiple streams in a batch; group by stream_id.
-            self.persist_frames_grouped_by_stream(&frames).await?;
-
-            Ok(frames)
-        }
+        Ok(frames)
     }
 }
 
@@ -495,32 +452,25 @@ where
 {
     type Response = ();
 
-    type HandleFuture<'a>
-        = impl std::future::Future<Output = ApplicationResult<Self::Response>> + Send + 'a
-    where
-        Self: 'a;
+    async fn handle(&self, command: CloseSessionCommand) -> ApplicationResult<Self::Response> {
+        // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
+        let events = self
+            .repository
+            .close_session_atomic(command.session_id.into())
+            .await
+            .map_err(|e| match e {
+                crate::domain::DomainError::SessionNotFound(_) => {
+                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
+                }
+                other => ApplicationError::Domain(other),
+            })?;
 
-    fn handle(&self, command: CloseSessionCommand) -> Self::HandleFuture<'_> {
-        async move {
-            // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
-            let events = self
-                .repository
-                .close_session_atomic(command.session_id.into())
-                .await
-                .map_err(|e| match e {
-                    crate::domain::DomainError::SessionNotFound(_) => ApplicationError::NotFound(
-                        format!("Session {} not found", command.session_id),
-                    ),
-                    other => ApplicationError::Domain(other),
-                })?;
+        self.event_publisher
+            .publish_batch(events)
+            .await
+            .map_err(ApplicationError::Domain)?;
 
-            self.event_publisher
-                .publish_batch(events)
-                .await
-                .map_err(ApplicationError::Domain)?;
-
-            Ok(())
-        }
+        Ok(())
     }
 }
 
@@ -582,22 +532,15 @@ mod tests {
     struct MockEventPublisher;
 
     impl EventPublisherGat for MockEventPublisher {
-        type PublishFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type PublishBatchFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn publish(&self, _event: DomainEvent) -> Self::PublishFuture<'_> {
-            async move { Ok(()) }
+        async fn publish(&self, _event: DomainEvent) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
 
-        fn publish_batch(&self, _events: Vec<DomainEvent>) -> Self::PublishBatchFuture<'_> {
-            async move { Ok(()) }
+        async fn publish_batch(
+            &self,
+            _events: Vec<DomainEvent>,
+        ) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
     }
 
@@ -621,28 +564,14 @@ mod tests {
     }
 
     impl EventPublisherGat for RecordingEventPublisher {
-        type PublishFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type PublishBatchFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn publish(&self, event: DomainEvent) -> Self::PublishFuture<'_> {
-            async move {
-                self.batches.lock().push(vec![event]);
-                Ok(())
-            }
+        async fn publish(&self, event: DomainEvent) -> crate::domain::DomainResult<()> {
+            self.batches.lock().push(vec![event]);
+            Ok(())
         }
 
-        fn publish_batch(&self, events: Vec<DomainEvent>) -> Self::PublishBatchFuture<'_> {
-            async move {
-                self.batches.lock().push(events);
-                Ok(())
-            }
+        async fn publish_batch(&self, events: Vec<DomainEvent>) -> crate::domain::DomainResult<()> {
+            self.batches.lock().push(events);
+            Ok(())
         }
     }
 
@@ -666,28 +595,14 @@ mod tests {
     }
 
     impl EventPublisherGat for TrackingEventPublisher {
-        type PublishFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type PublishBatchFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn publish(&self, event: DomainEvent) -> Self::PublishFuture<'_> {
-            async move {
-                self.published.lock().push(event);
-                Ok(())
-            }
+        async fn publish(&self, event: DomainEvent) -> crate::domain::DomainResult<()> {
+            self.published.lock().push(event);
+            Ok(())
         }
 
-        fn publish_batch(&self, events: Vec<DomainEvent>) -> Self::PublishBatchFuture<'_> {
-            async move {
-                self.published.lock().extend(events);
-                Ok(())
-            }
+        async fn publish_batch(&self, events: Vec<DomainEvent>) -> crate::domain::DomainResult<()> {
+            self.published.lock().extend(events);
+            Ok(())
         }
     }
 
@@ -697,56 +612,34 @@ mod tests {
     struct FailingFrameStore;
 
     impl crate::domain::ports::FrameStoreGat for FailingFrameStore {
-        type AppendFramesFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type GetFramesFuture<'a>
-            = impl std::future::Future<
-                Output = crate::domain::DomainResult<crate::domain::ports::FrameStorePage>,
-            > + Send
-            + 'a
-        where
-            Self: 'a;
-
-        type DeleteFramesForStreamFuture<'a>
-            = impl std::future::Future<Output = crate::domain::DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn append_frames(
+        async fn append_frames(
             &self,
             _stream_id: StreamId,
             _frames: Vec<Frame>,
-        ) -> Self::AppendFramesFuture<'_> {
-            async move {
-                Err(crate::domain::DomainError::InvalidInput(
-                    "simulated frame store failure".to_string(),
-                ))
-            }
+        ) -> crate::domain::DomainResult<()> {
+            Err(crate::domain::DomainError::InvalidInput(
+                "simulated frame store failure".to_string(),
+            ))
         }
 
-        fn get_frames(
+        async fn get_frames(
             &self,
             _stream_id: StreamId,
             _since_sequence: Option<u64>,
             _priority_filter: Option<crate::domain::value_objects::Priority>,
             _limit: Option<usize>,
-        ) -> Self::GetFramesFuture<'_> {
-            async move {
-                Ok(crate::domain::ports::FrameStorePage {
-                    frames: Vec::new(),
-                    total_matching: 0,
-                })
-            }
+        ) -> crate::domain::DomainResult<crate::domain::ports::FrameStorePage> {
+            Ok(crate::domain::ports::FrameStorePage {
+                frames: Vec::new(),
+                total_matching: 0,
+            })
         }
 
-        fn delete_frames_for_stream(
+        async fn delete_frames_for_stream(
             &self,
             _stream_id: StreamId,
-        ) -> Self::DeleteFramesForStreamFuture<'_> {
-            async move { Ok(()) }
+        ) -> crate::domain::DomainResult<()> {
+            Ok(())
         }
     }
     #[tokio::test]

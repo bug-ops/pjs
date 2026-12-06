@@ -44,7 +44,6 @@
 //! use single-key lookups (`find_session`, `get_stream`, `session_exists`).
 
 use std::cmp::Ordering;
-use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::Instant;
 
@@ -53,15 +52,12 @@ use dashmap::DashMap;
 use crate::domain::{
     DomainError, DomainResult,
     aggregates::StreamSession,
-    entities::{
-        Frame, Stream,
-        stream::{StreamConfig, StreamState},
-    },
+    entities::{Frame, Stream, stream::StreamConfig},
     events::DomainEvent,
     ports::{
         FramePresence, PriorityDistribution, SessionHealthSnapshot, SessionPagination,
         SessionQueryCriteria, SessionQueryResult, SessionSortField, SortOrder, StreamFilter,
-        StreamRepositoryGat, StreamStatistics, StreamStatus, StreamStoreGat,
+        StreamRepositoryGat, StreamStatistics, StreamStoreGat, StreamTransition,
     },
     value_objects::{JsonData, Priority, SessionId, StreamId},
 };
@@ -316,143 +312,70 @@ impl GatInMemoryStreamRepository {
 }
 
 impl StreamRepositoryGat for GatInMemoryStreamRepository {
-    type FindSessionFuture<'a>
-        = impl Future<Output = DomainResult<Option<StreamSession>>> + Send + 'a
-    where
-        Self: 'a;
-
-    type SaveSessionFuture<'a>
-        = impl Future<Output = DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    type CreateStreamAtomicFuture<'a>
-        = impl Future<Output = DomainResult<(StreamId, Vec<DomainEvent>)>> + Send + 'a
-    where
-        Self: 'a;
-
-    type StartStreamAtomicFuture<'a>
-        = impl Future<Output = DomainResult<Vec<DomainEvent>>> + Send + 'a
-    where
-        Self: 'a;
-
-    type CompleteStreamAtomicFuture<'a>
-        = impl Future<Output = DomainResult<Vec<DomainEvent>>> + Send + 'a
-    where
-        Self: 'a;
-
-    type CreateStreamPatchFramesAtomicFuture<'a>
-        = impl Future<Output = DomainResult<(Vec<Frame>, Vec<DomainEvent>)>> + Send + 'a
-    where
-        Self: 'a;
-
-    type BatchGenerateFramesAtomicFuture<'a>
-        = impl Future<Output = DomainResult<(Vec<Frame>, Vec<DomainEvent>)>> + Send + 'a
-    where
-        Self: 'a;
-
-    type CloseSessionAtomicFuture<'a>
-        = impl Future<Output = DomainResult<Vec<DomainEvent>>> + Send + 'a
-    where
-        Self: 'a;
-
-    type RemoveSessionFuture<'a>
-        = impl Future<Output = DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    type FindActiveSessionsFuture<'a>
-        = impl Future<Output = DomainResult<Vec<StreamSession>>> + Send + 'a
-    where
-        Self: 'a;
-
-    type FindSessionsByCriteriaFuture<'a>
-        = impl Future<Output = DomainResult<SessionQueryResult>> + Send + 'a
-    where
-        Self: 'a;
-
-    type GetSessionHealthFuture<'a>
-        = impl Future<Output = DomainResult<SessionHealthSnapshot>> + Send + 'a
-    where
-        Self: 'a;
-
-    type SessionExistsFuture<'a>
-        = impl Future<Output = DomainResult<bool>> + Send + 'a
-    where
-        Self: 'a;
-
-    fn find_session(&self, session_id: SessionId) -> Self::FindSessionFuture<'_> {
-        async move { Ok(self.store.get(&session_id)) }
+    async fn find_session(&self, session_id: SessionId) -> DomainResult<Option<StreamSession>> {
+        Ok(self.store.get(&session_id))
     }
 
-    fn save_session(&self, session: StreamSession) -> Self::SaveSessionFuture<'_> {
-        async move {
-            let session_id = session.id();
-            self.invalidate_stats_cache(&session_id);
-            self.store.insert(session_id, session);
-            Ok(())
-        }
+    async fn save_session(&self, session: StreamSession) -> DomainResult<()> {
+        let session_id = session.id();
+        self.invalidate_stats_cache(&session_id);
+        self.store.insert(session_id, session);
+        Ok(())
     }
 
     /// Atomically create a stream, holding the `DashMap` shard lock for
     /// `session_id` for the full read-modify-write so a concurrent mutation
     /// of the same session cannot lose an update (#457).
-    fn create_stream_atomic(
+    async fn create_stream_atomic(
         &self,
         session_id: SessionId,
         source_data: JsonData,
         config: Option<StreamConfig>,
-    ) -> Self::CreateStreamAtomicFuture<'_> {
-        async move {
-            let result = self.atomic_session_update(session_id, |session| {
-                let stream_id = session.create_stream_with_config(source_data, config)?;
-                Ok((stream_id, session.take_events().into_iter().collect()))
-            });
-            if result.is_ok() {
-                self.invalidate_stats_cache(&session_id);
-            }
-            result
+    ) -> DomainResult<(StreamId, Vec<DomainEvent>)> {
+        let result = self.atomic_session_update(session_id, |session| {
+            let stream_id = session.create_stream_with_config(source_data, config)?;
+            Ok((stream_id, session.take_events().into_iter().collect()))
+        });
+        if result.is_ok() {
+            self.invalidate_stats_cache(&session_id);
         }
+        result
     }
 
     /// Atomically start a stream, holding the `DashMap` shard lock for
     /// `session_id` for the full read-modify-write so a concurrent mutation
     /// of the same session cannot lose an update (#457).
-    fn start_stream_atomic(
+    async fn start_stream_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
-    ) -> Self::StartStreamAtomicFuture<'_> {
-        async move {
-            let result = self.atomic_session_update(session_id, |session| {
-                session.start_stream(stream_id)?;
-                Ok(session.take_events().into_iter().collect())
-            });
-            if result.is_ok() {
-                self.invalidate_stats_cache(&session_id);
-            }
-            result
+    ) -> DomainResult<Vec<DomainEvent>> {
+        let result = self.atomic_session_update(session_id, |session| {
+            session.start_stream(stream_id)?;
+            Ok(session.take_events().into_iter().collect())
+        });
+        if result.is_ok() {
+            self.invalidate_stats_cache(&session_id);
         }
+        result
     }
 
     /// Atomically complete a stream, holding the `DashMap` shard lock for
     /// `session_id` for the full read-modify-write so concurrent completions
     /// on the same session cannot lose an update (#457).
-    fn complete_stream_atomic(
+    async fn complete_stream_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
-    ) -> Self::CompleteStreamAtomicFuture<'_> {
-        async move {
-            let result = self.atomic_session_update(session_id, |session| {
-                session.complete_stream(stream_id)?;
-                Ok(session.take_events().into_iter().collect())
-            });
-            if result.is_ok() {
-                self.invalidate_stats_cache(&session_id);
-            }
-            result
+    ) -> DomainResult<Vec<DomainEvent>> {
+        let result = self.atomic_session_update(session_id, |session| {
+            session.complete_stream(stream_id)?;
+            Ok(session.take_events().into_iter().collect())
+        });
+        if result.is_ok() {
+            self.invalidate_stats_cache(&session_id);
         }
+        result
     }
 
     /// Atomically generate patch frames for a stream, holding the `DashMap`
@@ -473,30 +396,27 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
     /// every extracted patch while chunking it into frames, so the lock is
     /// held proportional to the number of patches extracted, not to
     /// `max_frames` — see `Stream::commit_patch_frames`'s docs.
-    fn create_stream_patch_frames_atomic(
+    async fn create_stream_patch_frames_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
         priority_threshold: Priority,
         max_frames: usize,
-    ) -> Self::CreateStreamPatchFramesAtomicFuture<'_> {
-        async move {
-            let session = self.store.get(&session_id).ok_or_else(|| {
-                DomainError::SessionNotFound(format!("Session {session_id} not found"))
-            })?;
-            let patches =
-                session.extract_prioritized_patches_for_stream(stream_id, priority_threshold)?;
+    ) -> DomainResult<(Vec<Frame>, Vec<DomainEvent>)> {
+        let session = self.store.get(&session_id).ok_or_else(|| {
+            DomainError::SessionNotFound(format!("Session {session_id} not found"))
+        })?;
+        let patches =
+            session.extract_prioritized_patches_for_stream(stream_id, priority_threshold)?;
 
-            let result = self.atomic_session_update(session_id, |session| {
-                let frames =
-                    session.commit_patch_frames_for_stream(stream_id, patches, max_frames)?;
-                Ok((frames, session.take_events().into_iter().collect()))
-            });
-            if result.is_ok() {
-                self.invalidate_stats_cache(&session_id);
-            }
-            result
+        let result = self.atomic_session_update(session_id, |session| {
+            let frames = session.commit_patch_frames_for_stream(stream_id, patches, max_frames)?;
+            Ok((frames, session.take_events().into_iter().collect()))
+        });
+        if result.is_ok() {
+            self.invalidate_stats_cache(&session_id);
         }
+        result
     }
 
     /// Atomically generate priority frames across every `Streaming` stream
@@ -514,52 +434,45 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
     /// completed concurrently) are skipped rather than failing the whole
     /// batch — see that same method's docs for why partial failure must not
     /// propagate through this per-stream loop.
-    fn batch_generate_frames_atomic(
+    async fn batch_generate_frames_atomic(
         &self,
         session_id: SessionId,
         priority_threshold: Priority,
         max_frames: usize,
-    ) -> Self::BatchGenerateFramesAtomicFuture<'_> {
-        async move {
-            let session = self.store.get(&session_id).ok_or_else(|| {
-                DomainError::SessionNotFound(format!("Session {session_id} not found"))
-            })?;
-            let extracted =
-                session.extract_prioritized_patches_for_active_streams(priority_threshold);
+    ) -> DomainResult<(Vec<Frame>, Vec<DomainEvent>)> {
+        let session = self.store.get(&session_id).ok_or_else(|| {
+            DomainError::SessionNotFound(format!("Session {session_id} not found"))
+        })?;
+        let extracted = session.extract_prioritized_patches_for_active_streams(priority_threshold);
 
-            let result = self.atomic_session_update(session_id, |session| {
-                let frames = session.commit_priority_frames(extracted, max_frames)?;
-                Ok((frames, session.take_events().into_iter().collect()))
-            });
-            if result.is_ok() {
-                self.invalidate_stats_cache(&session_id);
-            }
-            result
+        let result = self.atomic_session_update(session_id, |session| {
+            let frames = session.commit_priority_frames(extracted, max_frames)?;
+            Ok((frames, session.take_events().into_iter().collect()))
+        });
+        if result.is_ok() {
+            self.invalidate_stats_cache(&session_id);
         }
+        result
     }
 
     /// Atomically close a session, holding the `DashMap` shard lock for
     /// `session_id` for the full read-modify-write so concurrent commands
     /// on the same session cannot lose an update (#457).
-    fn close_session_atomic(&self, session_id: SessionId) -> Self::CloseSessionAtomicFuture<'_> {
-        async move {
-            let result = self.atomic_session_update(session_id, |session| {
-                session.close()?;
-                Ok(session.take_events().into_iter().collect())
-            });
-            if result.is_ok() {
-                self.invalidate_stats_cache(&session_id);
-            }
-            result
+    async fn close_session_atomic(&self, session_id: SessionId) -> DomainResult<Vec<DomainEvent>> {
+        let result = self.atomic_session_update(session_id, |session| {
+            session.close()?;
+            Ok(session.take_events().into_iter().collect())
+        });
+        if result.is_ok() {
+            self.invalidate_stats_cache(&session_id);
         }
+        result
     }
 
-    fn remove_session(&self, session_id: SessionId) -> Self::RemoveSessionFuture<'_> {
-        async move {
-            self.invalidate_stats_cache(&session_id);
-            self.store.remove(&session_id);
-            Ok(())
-        }
+    async fn remove_session(&self, session_id: SessionId) -> DomainResult<()> {
+        self.invalidate_stats_cache(&session_id);
+        self.store.remove(&session_id);
+        Ok(())
     }
 
     /// Find all active sessions.
@@ -569,14 +482,12 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
     /// Results are weakly consistent. Sessions added or removed during query
     /// execution may or may not be included. For authoritative checks, use
     /// `session_exists()` or `find_session()` for single-session lookups.
-    fn find_active_sessions(&self) -> Self::FindActiveSessionsFuture<'_> {
-        async move {
-            // Use bounded iteration for find_active_sessions too
-            let (sessions, _) =
-                self.store
-                    .filter_limited(|s| s.is_active(), MAX_RESULTS_LIMIT, MAX_SCAN_LIMIT);
-            Ok(sessions)
-        }
+    async fn find_active_sessions(&self) -> DomainResult<Vec<StreamSession>> {
+        // Use bounded iteration for find_active_sessions too
+        let (sessions, _) =
+            self.store
+                .filter_limited(|s| s.is_active(), MAX_RESULTS_LIMIT, MAX_SCAN_LIMIT);
+        Ok(sessions)
     }
 
     /// Find sessions matching criteria with pagination.
@@ -586,116 +497,115 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
     /// Results are weakly consistent. Sessions added or removed during query
     /// execution may or may not be included. For authoritative checks, use
     /// `session_exists()` or `find_session()` for single-session lookups.
-    fn find_sessions_by_criteria(
+    async fn find_sessions_by_criteria(
         &self,
         criteria: SessionQueryCriteria,
         pagination: SessionPagination,
-    ) -> Self::FindSessionsByCriteriaFuture<'_> {
-        async move {
-            let start = Instant::now();
+    ) -> DomainResult<SessionQueryResult> {
+        let start = Instant::now();
 
-            // Use bounded iteration to prevent DOS
-            let (mut filtered, scan_limit_reached) = self.store.filter_limited(
-                |session| Self::matches_criteria(session, &criteria),
-                MAX_RESULTS_LIMIT,
-                MAX_SCAN_LIMIT,
-            );
+        // Use bounded iteration to prevent DOS
+        let (mut filtered, scan_limit_reached) = self.store.filter_limited(
+            |session| Self::matches_criteria(session, &criteria),
+            MAX_RESULTS_LIMIT,
+            MAX_SCAN_LIMIT,
+        );
 
-            let total_count = filtered.len();
+        let total_count = filtered.len();
 
-            // Sort if sort_by specified
-            if let Some(&sort_field) = pagination.sort_by() {
-                filtered.sort_by(|a, b| {
-                    let cmp = Self::compare_by_field(a, b, sort_field);
-                    match pagination.sort_order() {
-                        SortOrder::Ascending => cmp,
-                        SortOrder::Descending => cmp.reverse(),
-                    }
-                });
-            }
-
-            // Apply pagination
-            let paginated: Vec<StreamSession> = filtered
-                .into_iter()
-                .skip(pagination.offset())
-                .take(pagination.limit())
-                .collect();
-
-            let has_more = pagination.offset() + paginated.len() < total_count;
-
-            Ok(SessionQueryResult {
-                sessions: paginated,
-                total_count,
-                has_more,
-                query_duration_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
-                scan_limit_reached,
-            })
+        // Sort if sort_by specified
+        if let Some(&sort_field) = pagination.sort_by() {
+            filtered.sort_by(|a, b| {
+                let cmp = Self::compare_by_field(a, b, sort_field);
+                match pagination.sort_order() {
+                    SortOrder::Ascending => cmp,
+                    SortOrder::Descending => cmp.reverse(),
+                }
+            });
         }
+
+        // Apply pagination
+        let paginated: Vec<StreamSession> = filtered
+            .into_iter()
+            .skip(pagination.offset())
+            .take(pagination.limit())
+            .collect();
+
+        let has_more = pagination.offset() + paginated.len() < total_count;
+
+        Ok(SessionQueryResult {
+            sessions: paginated,
+            total_count,
+            has_more,
+            query_duration_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
+            scan_limit_reached,
+        })
     }
 
-    fn get_session_health(&self, session_id: SessionId) -> Self::GetSessionHealthFuture<'_> {
-        async move {
-            match self.store.get(&session_id) {
-                Some(session) => {
-                    let health = session.health_check();
+    async fn get_session_health(
+        &self,
+        session_id: SessionId,
+    ) -> DomainResult<SessionHealthSnapshot> {
+        match self.store.get(&session_id) {
+            Some(session) => {
+                let health = session.health_check();
 
-                    // Use cached stats to reduce iteration overhead (MEM-002)
-                    let total_frames = self.get_cached_total_frames(&session);
+                // Use cached stats to reduce iteration overhead (MEM-002)
+                let total_frames = self.get_cached_total_frames(&session);
 
-                    // Calculate error rate from failed streams
-                    let failed_streams = health.failed_streams as f64;
-                    let total_streams = session.streams().len() as f64;
-                    let error_rate = if total_streams > 0.0 {
-                        failed_streams / total_streams
-                    } else {
-                        0.0
-                    };
+                // Calculate error rate from failed streams
+                let failed_streams = health.failed_streams as f64;
+                let total_streams = session.streams().len() as f64;
+                let error_rate = if total_streams > 0.0 {
+                    failed_streams / total_streams
+                } else {
+                    0.0
+                };
 
-                    // Preallocate for known metrics count (MEM-001 fix)
-                    let mut metrics = std::collections::HashMap::with_capacity(MAX_HEALTH_METRICS);
-                    metrics.insert("active_streams".to_string(), health.active_streams as f64);
-                    metrics.insert(
-                        "total_bytes".to_string(),
-                        session.stats().total_bytes as f64,
-                    );
-                    // Health monitoring wants a recency-sensitive signal, not the
-                    // lifetime mean, so this reads the EMA field (#458). The key is
-                    // named to match, so a consumer of both this snapshot and
-                    // `GET /pjs/sessions/{id}/stats` (which serializes `SessionStats`
-                    // verbatim) sees the same name for the same value instead of
-                    // `avg_duration_ms` silently aliasing `recent_avg_duration_ms`.
-                    metrics.insert(
-                        "recent_avg_duration_ms".to_string(),
-                        session.stats().recent_avg_duration_ms,
-                    );
+                // Preallocate for known metrics count (MEM-001 fix)
+                let mut metrics = std::collections::HashMap::with_capacity(MAX_HEALTH_METRICS);
+                metrics.insert("active_streams".to_string(), health.active_streams as f64);
+                metrics.insert(
+                    "total_bytes".to_string(),
+                    session.stats().total_bytes as f64,
+                );
+                // Health monitoring wants a recency-sensitive signal, not the
+                // lifetime mean, so this reads the EMA field (#458). The key is
+                // named to match, so a consumer of both this snapshot and
+                // `GET /pjs/sessions/{id}/stats` (which serializes `SessionStats`
+                // verbatim) sees the same name for the same value instead of
+                // `avg_duration_ms` silently aliasing `recent_avg_duration_ms`.
+                metrics.insert(
+                    "recent_avg_duration_ms".to_string(),
+                    session.stats().recent_avg_duration_ms,
+                );
 
-                    debug_assert!(
-                        metrics.len() <= MAX_HEALTH_METRICS,
-                        "Health metrics exceeded MAX_HEALTH_METRICS"
-                    );
+                debug_assert!(
+                    metrics.len() <= MAX_HEALTH_METRICS,
+                    "Health metrics exceeded MAX_HEALTH_METRICS"
+                );
 
-                    Ok(SessionHealthSnapshot {
-                        session_id,
-                        is_healthy: health.is_healthy,
-                        active_streams: health.active_streams,
-                        total_frames,
-                        last_activity: session.updated_at(),
-                        error_rate,
-                        metrics,
-                    })
-                }
-                // ERR-001 fix: Return NotFound for non-existent sessions
-                None => Err(DomainError::SessionNotFound(format!(
-                    "Session {} not found",
-                    session_id
-                ))),
+                Ok(SessionHealthSnapshot {
+                    session_id,
+                    is_healthy: health.is_healthy,
+                    active_streams: health.active_streams,
+                    total_frames,
+                    last_activity: session.updated_at(),
+                    error_rate,
+                    metrics,
+                })
             }
+            // ERR-001 fix: Return NotFound for non-existent sessions
+            None => Err(DomainError::SessionNotFound(format!(
+                "Session {} not found",
+                session_id
+            ))),
         }
     }
 
     #[inline]
-    fn session_exists(&self, session_id: SessionId) -> Self::SessionExistsFuture<'_> {
-        async move { Ok(self.store.contains_key(&session_id)) }
+    async fn session_exists(&self, session_id: SessionId) -> DomainResult<bool> {
+        Ok(self.store.contains_key(&session_id))
     }
 }
 
@@ -732,18 +642,6 @@ impl GatInMemoryStreamStore {
         self.store.all_keys()
     }
 
-    /// Helper: Check if stream state matches requested status
-    fn stream_state_matches_status(state: &StreamState, status: &StreamStatus) -> bool {
-        matches!(
-            (state, status),
-            (StreamState::Preparing, StreamStatus::Created)
-                | (StreamState::Streaming, StreamStatus::Active)
-                | (StreamState::Completed, StreamStatus::Completed)
-                | (StreamState::Failed, StreamStatus::Failed)
-                | (StreamState::Cancelled, StreamStatus::Cancelled)
-        )
-    }
-
     /// Helper: Check if stream matches filter criteria
     fn matches_stream_filter(
         stream: &Stream,
@@ -757,11 +655,7 @@ impl GatInMemoryStreamStore {
 
         // Apply status filter
         if let Some(statuses) = filter.statuses() {
-            let matches_status = statuses
-                .as_slice()
-                .iter()
-                .any(|status| Self::stream_state_matches_status(stream.state(), status));
-            if !matches_status {
+            if !statuses.as_slice().contains(stream.state()) {
                 return false;
             }
         }
@@ -786,57 +680,18 @@ impl GatInMemoryStreamStore {
 }
 
 impl StreamStoreGat for GatInMemoryStreamStore {
-    type StoreStreamFuture<'a>
-        = impl Future<Output = DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    type GetStreamFuture<'a>
-        = impl Future<Output = DomainResult<Option<Stream>>> + Send + 'a
-    where
-        Self: 'a;
-
-    type DeleteStreamFuture<'a>
-        = impl Future<Output = DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    type ListStreamsForSessionFuture<'a>
-        = impl Future<Output = DomainResult<Vec<Stream>>> + Send + 'a
-    where
-        Self: 'a;
-
-    type FindStreamsBySessionFuture<'a>
-        = impl Future<Output = DomainResult<Vec<Stream>>> + Send + 'a
-    where
-        Self: 'a;
-
-    type UpdateStreamStatusFuture<'a>
-        = impl Future<Output = DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    type GetStreamStatisticsFuture<'a>
-        = impl Future<Output = DomainResult<StreamStatistics>> + Send + 'a
-    where
-        Self: 'a;
-
-    fn store_stream(&self, stream: Stream) -> Self::StoreStreamFuture<'_> {
-        async move {
-            self.store.insert(stream.id(), stream);
-            Ok(())
-        }
+    async fn store_stream(&self, stream: Stream) -> DomainResult<()> {
+        self.store.insert(stream.id(), stream);
+        Ok(())
     }
 
-    fn get_stream(&self, stream_id: StreamId) -> Self::GetStreamFuture<'_> {
-        async move { Ok(self.store.get(&stream_id)) }
+    async fn get_stream(&self, stream_id: StreamId) -> DomainResult<Option<Stream>> {
+        Ok(self.store.get(&stream_id))
     }
 
-    fn delete_stream(&self, stream_id: StreamId) -> Self::DeleteStreamFuture<'_> {
-        async move {
-            self.store.remove(&stream_id);
-            Ok(())
-        }
+    async fn delete_stream(&self, stream_id: StreamId) -> DomainResult<()> {
+        self.store.remove(&stream_id);
+        Ok(())
     }
 
     /// List all streams for a session.
@@ -846,19 +701,14 @@ impl StreamStoreGat for GatInMemoryStreamStore {
     /// Results are weakly consistent. Streams added or removed during iteration
     /// may or may not be included. For authoritative checks, use `get_stream()`
     /// for single-stream lookups.
-    fn list_streams_for_session(
-        &self,
-        session_id: SessionId,
-    ) -> Self::ListStreamsForSessionFuture<'_> {
-        async move {
-            // Use bounded iteration for DOS protection
-            let (streams, _) = self.store.filter_limited(
-                |s| s.session_id() == session_id,
-                MAX_RESULTS_LIMIT,
-                MAX_SCAN_LIMIT,
-            );
-            Ok(streams)
-        }
+    async fn list_streams_for_session(&self, session_id: SessionId) -> DomainResult<Vec<Stream>> {
+        // Use bounded iteration for DOS protection
+        let (streams, _) = self.store.filter_limited(
+            |s| s.session_id() == session_id,
+            MAX_RESULTS_LIMIT,
+            MAX_SCAN_LIMIT,
+        );
+        Ok(streams)
     }
 
     /// Find streams matching filter criteria.
@@ -868,104 +718,84 @@ impl StreamStoreGat for GatInMemoryStreamStore {
     /// Results are weakly consistent. Streams added or removed during iteration
     /// may or may not be included. For authoritative checks, use `get_stream()`
     /// for single-stream lookups.
-    fn find_streams_by_session(
+    async fn find_streams_by_session(
         &self,
         session_id: SessionId,
         filter: StreamFilter,
-    ) -> Self::FindStreamsBySessionFuture<'_> {
-        async move {
-            // DOS-002 fix: Use bounded iteration
-            let (streams, _) = self.store.filter_limited(
-                |stream| Self::matches_stream_filter(stream, session_id, &filter),
-                MAX_RESULTS_LIMIT,
-                MAX_SCAN_LIMIT,
-            );
+    ) -> DomainResult<Vec<Stream>> {
+        // DOS-002 fix: Use bounded iteration
+        let (streams, _) = self.store.filter_limited(
+            |stream| Self::matches_stream_filter(stream, session_id, &filter),
+            MAX_RESULTS_LIMIT,
+            MAX_SCAN_LIMIT,
+        );
 
-            Ok(streams)
-        }
+        Ok(streams)
     }
 
-    fn update_stream_status(
+    async fn update_stream_status(
         &self,
         stream_id: StreamId,
-        status: StreamStatus,
-    ) -> Self::UpdateStreamStatusFuture<'_> {
-        async move {
-            // ERR-001 fix: Return NotFound for missing streams
-            match self.store.update_with(&stream_id, |stream| {
-                // Apply status transition based on requested status
-                match status {
-                    StreamStatus::Active => stream.start_streaming(),
-                    StreamStatus::Completed => stream.complete(),
-                    StreamStatus::Failed => stream.fail("Status update to Failed".to_string()),
-                    StreamStatus::Cancelled => stream.cancel(),
-                    StreamStatus::Paused => {
-                        // Paused not directly supported by Stream entity; treat as invalid transition
-                        Err(DomainError::InvalidStateTransition(
-                            "Cannot transition to Paused status: not supported by StreamState"
-                                .to_string(),
-                        ))
-                    }
-                    StreamStatus::Created => {
-                        // Cannot transition to Created
-                        Err(DomainError::InvalidStateTransition(
-                            "Cannot transition to Created status".to_string(),
-                        ))
-                    }
-                }
+        transition: StreamTransition,
+    ) -> DomainResult<()> {
+        // ERR-001 fix: Return NotFound for missing streams
+        match self
+            .store
+            .update_with(&stream_id, |stream| match transition {
+                StreamTransition::Start => stream.start_streaming(),
+                StreamTransition::Complete => stream.complete(),
+                StreamTransition::Fail { reason } => stream.fail(reason),
+                StreamTransition::Cancel => stream.cancel(),
             }) {
-                Some(result) => result,
-                None => Err(DomainError::StreamNotFound(format!(
-                    "Stream {} not found",
-                    stream_id
-                ))),
-            }
+            Some(result) => result,
+            None => Err(DomainError::StreamNotFound(format!(
+                "Stream {} not found",
+                stream_id
+            ))),
         }
     }
 
-    fn get_stream_statistics(&self, stream_id: StreamId) -> Self::GetStreamStatisticsFuture<'_> {
-        async move {
-            match self.store.get(&stream_id) {
-                Some(stream) => {
-                    let stats = stream.stats();
+    async fn get_stream_statistics(&self, stream_id: StreamId) -> DomainResult<StreamStatistics> {
+        match self.store.get(&stream_id) {
+            Some(stream) => {
+                let stats = stream.stats();
 
-                    // Build PriorityDistribution from stream stats with saturating casts
-                    let high_frames = if stats.average_frame_size > 0.0 {
-                        // Saturating cast: clamp to u64::MAX to prevent overflow
-                        let ratio = stats.high_priority_bytes as f64 / stats.average_frame_size;
-                        saturating_f64_to_u64(ratio)
-                    } else {
-                        0
-                    };
+                // Build PriorityDistribution from stream stats with saturating casts
+                let high_frames = if stats.average_frame_size > 0.0 {
+                    // Saturating cast: clamp to u64::MAX to prevent overflow
+                    let ratio = stats.high_priority_bytes as f64 / stats.average_frame_size;
+                    saturating_f64_to_u64(ratio)
+                } else {
+                    0
+                };
 
-                    let priority_dist = PriorityDistribution {
-                        critical_frames: stats.skeleton_frames
-                            + stats.complete_frames
-                            + stats.error_frames,
-                        high_frames,
-                        medium_frames: 0, // Would need to track in StreamStats
-                        low_frames: 0,
-                        background_frames: 0,
-                    };
+                let priority_dist = PriorityDistribution {
+                    critical_frames: stats.skeleton_frames
+                        + stats.complete_frames
+                        + stats.error_frames,
+                    high_frames,
+                    medium_frames: 0, // Would need to track in StreamStats
+                    low_frames: 0,
+                    background_frames: 0,
+                };
 
-                    Ok(StreamStatistics {
-                        total_frames: stats.total_frames,
-                        total_bytes: stats.total_bytes,
-                        priority_distribution: priority_dist,
-                        avg_frame_size: stats.average_frame_size,
-                        creation_time: stream.created_at(),
-                        completion_time: stream.completed_at(),
-                        processing_duration: stream.duration().map(|d| {
-                            std::time::Duration::from_millis(d.as_millis().try_into().unwrap_or(0))
-                        }),
-                    })
-                }
-                // ERR-001 fix: Return NotFound for non-existent streams
-                None => Err(DomainError::StreamNotFound(format!(
-                    "Stream {} not found",
-                    stream_id
-                ))),
+                Ok(StreamStatistics {
+                    total_frames: stats.total_frames,
+                    total_bytes: stats.total_bytes,
+                    priority_distribution: priority_dist,
+                    avg_frame_size: stats.average_frame_size,
+                    creation_time: stream.created_at(),
+                    completion_time: stream.completed_at(),
+                    processing_duration: stream.duration().map(|d| {
+                        std::time::Duration::from_millis(d.as_millis().try_into().unwrap_or(0))
+                    }),
+                })
             }
+            // ERR-001 fix: Return NotFound for non-existent streams
+            None => Err(DomainError::StreamNotFound(format!(
+                "Stream {} not found",
+                stream_id
+            ))),
         }
     }
 }
@@ -995,6 +825,7 @@ fn saturating_f64_to_u64(value: f64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::entities::stream::StreamState;
     use crate::domain::{
         aggregates::stream_session::{MaxConcurrentStreams, SessionConfig},
         entities::stream::StreamConfig,
@@ -1532,7 +1363,7 @@ mod tests {
 
         // Filter by Created status (matches Preparing state)
         let filter = StreamFilter::builder()
-            .statuses(vec![StreamStatus::Created])
+            .statuses(vec![StreamState::Preparing])
             .build()
             .unwrap();
 
@@ -1546,7 +1377,7 @@ mod tests {
 
         // Filter by Active status (should not match Preparing)
         let filter_active = StreamFilter::builder()
-            .statuses(vec![StreamStatus::Active])
+            .statuses(vec![StreamState::Streaming])
             .build()
             .unwrap();
 
@@ -1650,7 +1481,7 @@ mod tests {
         store.store_stream(stream).await.unwrap();
 
         store
-            .update_stream_status(stream_id, StreamStatus::Active)
+            .update_stream_status(stream_id, StreamTransition::Start)
             .await
             .unwrap();
 
@@ -1673,7 +1504,7 @@ mod tests {
         store.store_stream(stream).await.unwrap();
 
         store
-            .update_stream_status(stream_id, StreamStatus::Completed)
+            .update_stream_status(stream_id, StreamTransition::Complete)
             .await
             .unwrap();
 
@@ -1688,11 +1519,115 @@ mod tests {
         let missing_stream_id = StreamId::new();
 
         let result = store
-            .update_stream_status(missing_stream_id, StreamStatus::Active)
+            .update_stream_status(missing_stream_id, StreamTransition::Start)
             .await;
 
         assert!(result.is_err());
         assert_matches!(result.unwrap_err(), DomainError::StreamNotFound(_));
+    }
+
+    #[tokio::test]
+    async fn test_update_stream_status_fail_stores_reason_verbatim() {
+        let store = GatInMemoryStreamStore::new();
+        let stream = Stream::new(
+            SessionId::new(),
+            JsonData::String("test".to_string()),
+            StreamConfig::default(),
+        );
+        let stream_id = stream.id();
+        store.store_stream(stream).await.unwrap();
+
+        store
+            .update_stream_status(
+                stream_id,
+                StreamTransition::Fail {
+                    reason: "upstream reset".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let updated = store.get_stream(stream_id).await.unwrap().unwrap();
+        assert_matches!(updated.state(), StreamState::Failed);
+        assert_eq!(updated.failure_reason(), Some("upstream reset"));
+    }
+
+    #[tokio::test]
+    async fn test_update_stream_status_cancel_active_stream() {
+        let store = GatInMemoryStreamStore::new();
+        let stream = Stream::new(
+            SessionId::new(),
+            JsonData::String("test".to_string()),
+            StreamConfig::default(),
+        );
+        let stream_id = stream.id();
+        store.store_stream(stream).await.unwrap();
+
+        store
+            .update_stream_status(stream_id, StreamTransition::Cancel)
+            .await
+            .unwrap();
+
+        let updated = store.get_stream(stream_id).await.unwrap().unwrap();
+        assert_matches!(updated.state(), StreamState::Cancelled);
+    }
+
+    #[tokio::test]
+    async fn test_update_stream_status_complete_requires_streaming() {
+        let store = GatInMemoryStreamStore::new();
+        let stream = Stream::new(
+            SessionId::new(),
+            JsonData::String("test".to_string()),
+            StreamConfig::default(),
+        );
+        let stream_id = stream.id();
+        store.store_stream(stream).await.unwrap();
+
+        let result = store
+            .update_stream_status(stream_id, StreamTransition::Complete)
+            .await;
+
+        assert_matches!(result.unwrap_err(), DomainError::InvalidStateTransition(_));
+    }
+
+    #[tokio::test]
+    async fn test_find_streams_by_session_filters_by_failed_state() {
+        let store = GatInMemoryStreamStore::new();
+        let session_id = SessionId::new();
+        let failed = Stream::new(
+            session_id,
+            JsonData::String("a".to_string()),
+            StreamConfig::default(),
+        );
+        let failed_id = failed.id();
+        let preparing = Stream::new(
+            session_id,
+            JsonData::String("b".to_string()),
+            StreamConfig::default(),
+        );
+        store.store_stream(failed).await.unwrap();
+        store.store_stream(preparing).await.unwrap();
+        store
+            .update_stream_status(
+                failed_id,
+                StreamTransition::Fail {
+                    reason: "x".to_string(),
+                },
+            )
+            .await
+            .unwrap();
+
+        let filter = StreamFilter::builder()
+            .statuses(vec![StreamState::Failed])
+            .build()
+            .unwrap();
+        let found = store
+            .find_streams_by_session(session_id, filter)
+            .await
+            .unwrap();
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].id(), failed_id);
     }
 
     // ===== StreamStoreGat Tests: get_stream_statistics =====

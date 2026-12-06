@@ -3,9 +3,10 @@
 //! These tests ensure that the port interfaces are well-defined and
 //! that supporting types behave correctly.
 
+use pjson_rs::domain::entities::stream::StreamState;
 use pjson_rs::domain::ports::{
     FramePresence, SessionPagination, SessionQueryCriteria, SessionQueryResult, SessionSortField,
-    SortOrder, StreamFilter, StreamStatistics, StreamStatus, SystemTimeProvider, TimeProvider,
+    SortOrder, StreamFilter, StreamStatistics, SystemTimeProvider, TimeProvider,
 };
 use std::time::Duration;
 
@@ -185,7 +186,7 @@ fn test_stream_filter_empty() {
 #[test]
 fn test_stream_filter_with_criteria() {
     let filter = StreamFilter::builder()
-        .statuses(vec![StreamStatus::Active, StreamStatus::Completed])
+        .statuses(vec![StreamState::Streaming, StreamState::Completed])
         .created_after(jiff::Timestamp::now())
         .has_frames(FramePresence::WithFrames)
         .build()
@@ -199,7 +200,7 @@ fn test_stream_filter_with_criteria() {
 #[test]
 fn test_stream_filter_clone() {
     let filter = StreamFilter::builder()
-        .statuses(vec![StreamStatus::Active])
+        .statuses(vec![StreamState::Streaming])
         .has_frames(FramePresence::WithoutFrames)
         .build()
         .unwrap();
@@ -207,42 +208,6 @@ fn test_stream_filter_clone() {
     let cloned = filter.clone();
     assert_eq!(cloned.statuses().unwrap().as_slice().len(), 1);
     assert_eq!(cloned.has_frames(), Some(FramePresence::WithoutFrames));
-}
-
-// StreamStatus tests
-
-#[test]
-fn test_stream_status_variants() {
-    let statuses = [
-        StreamStatus::Created,
-        StreamStatus::Active,
-        StreamStatus::Paused,
-        StreamStatus::Completed,
-        StreamStatus::Failed,
-        StreamStatus::Cancelled,
-    ];
-
-    assert_eq!(statuses.len(), 6);
-}
-
-#[test]
-fn test_stream_status_equality() {
-    assert_eq!(StreamStatus::Active, StreamStatus::Active);
-    assert_ne!(StreamStatus::Active, StreamStatus::Paused);
-}
-
-#[test]
-fn test_stream_status_clone() {
-    let status = StreamStatus::Active;
-    let cloned = status.clone();
-    assert_eq!(status, cloned);
-}
-
-#[test]
-fn test_stream_status_debug() {
-    let status = StreamStatus::Completed;
-    let debug_str = format!("{:?}", status);
-    assert!(debug_str.contains("Completed"));
 }
 
 // SessionQueryResult tests

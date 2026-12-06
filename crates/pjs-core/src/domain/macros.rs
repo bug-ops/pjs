@@ -35,8 +35,8 @@
 
 /// Macro for declaring GAT-based domain ports with async fn syntax
 ///
-/// Converts ergonomic async fn declarations into proper GAT traits with
-/// associated future types. All methods return `DomainResult<T>`.
+/// Converts ergonomic async fn declarations into traits whose methods return
+/// `impl Future + Send`. All methods return `DomainResult<T>`.
 ///
 /// # Syntax
 ///

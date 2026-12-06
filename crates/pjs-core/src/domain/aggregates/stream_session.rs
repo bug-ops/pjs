@@ -961,9 +961,12 @@ impl StreamSession {
                     .collect();
 
                 for stream_id in active_stream_ids {
-                    if let Some(mut stream) = self.streams.get_mut(stream_id) {
-                        let _ = stream.cancel(); // Best effort
-                    }
+                    let Some(mut stream) = self.streams.get_mut(stream_id) else {
+                        continue;
+                    };
+                    stream.cancel()?;
+                    drop(stream);
+                    self.add_stream_cancelled_event(stream_id);
                 }
 
                 self.state = SessionState::Completed;
@@ -996,9 +999,15 @@ impl StreamSession {
         self.completed_at = Some(self.time_provider.now());
         self.update_timestamp();
 
-        // Force cancel all streams with timeout reason
+        let mut cancelled_ids = Vec::new();
         for mut stream in self.streams.drain() {
-            let _ = stream.cancel(); // Best effort cleanup
+            if stream.is_active() {
+                stream.cancel()?;
+                cancelled_ids.push(stream.id());
+            }
+        }
+        for stream_id in cancelled_ids {
+            self.add_stream_cancelled_event(stream_id);
         }
 
         // Emit timeout event
@@ -1107,6 +1116,15 @@ impl StreamSession {
     /// Private helper: Add domain event
     fn add_event(&mut self, event: DomainEvent) {
         self.pending_events.push_back(event);
+    }
+
+    /// Private helper: Record that a stream was cancelled by the session
+    fn add_stream_cancelled_event(&mut self, stream_id: StreamId) {
+        self.add_event(DomainEvent::StreamCancelled {
+            session_id: self.id,
+            stream_id,
+            timestamp: self.time_provider.now(),
+        });
     }
 
     /// Private helper: Update timestamp

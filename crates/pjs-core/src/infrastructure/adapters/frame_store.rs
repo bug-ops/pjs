@@ -11,7 +11,6 @@
 //! growing the store without bound.
 
 use std::collections::VecDeque;
-use std::future::Future;
 use std::sync::Arc;
 
 use dashmap::DashMap;
@@ -71,93 +70,65 @@ impl Default for InMemoryFrameStore {
 }
 
 impl FrameStoreGat for InMemoryFrameStore {
-    type AppendFramesFuture<'a>
-        = impl Future<Output = DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    type GetFramesFuture<'a>
-        = impl Future<Output = DomainResult<FrameStorePage>> + Send + 'a
-    where
-        Self: 'a;
-
-    type DeleteFramesForStreamFuture<'a>
-        = impl Future<Output = DomainResult<()>> + Send + 'a
-    where
-        Self: 'a;
-
-    fn append_frames(
-        &self,
-        stream_id: StreamId,
-        frames: Vec<Frame>,
-    ) -> Self::AppendFramesFuture<'_> {
-        async move {
-            if frames.is_empty() {
-                return Ok(());
-            }
-            let cap = self.max_frames_per_stream;
-            let mut entry = self.frames.entry(stream_id).or_default();
-            let history = entry.value_mut();
-            for frame in frames {
-                if history.len() >= cap {
-                    history.pop_front();
-                }
-                history.push_back(frame);
-            }
-            Ok(())
+    async fn append_frames(&self, stream_id: StreamId, frames: Vec<Frame>) -> DomainResult<()> {
+        if frames.is_empty() {
+            return Ok(());
         }
+        let cap = self.max_frames_per_stream;
+        let mut entry = self.frames.entry(stream_id).or_default();
+        let history = entry.value_mut();
+        for frame in frames {
+            if history.len() >= cap {
+                history.pop_front();
+            }
+            history.push_back(frame);
+        }
+        Ok(())
     }
 
-    fn get_frames(
+    async fn get_frames(
         &self,
         stream_id: StreamId,
         since_sequence: Option<u64>,
         priority_filter: Option<Priority>,
         limit: Option<usize>,
-    ) -> Self::GetFramesFuture<'_> {
-        async move {
-            let Some(entry) = self.frames.get(&stream_id) else {
-                return Ok(FrameStorePage {
-                    frames: Vec::new(),
-                    total_matching: 0,
-                });
-            };
-            let min_priority = priority_filter.map(|p| p.value());
-            let history = entry.value();
-            let mut total_matching = 0usize;
-            let cap = limit.unwrap_or(usize::MAX);
-            let mut out = Vec::new();
-            for frame in history.iter() {
-                if let Some(since) = since_sequence
-                    && frame.sequence() <= since
-                {
-                    continue;
-                }
-                if let Some(min) = min_priority
-                    && frame.priority().value() < min
-                {
-                    continue;
-                }
-                total_matching += 1;
-                if out.len() < cap {
-                    out.push(frame.clone());
-                }
+    ) -> DomainResult<FrameStorePage> {
+        let Some(entry) = self.frames.get(&stream_id) else {
+            return Ok(FrameStorePage {
+                frames: Vec::new(),
+                total_matching: 0,
+            });
+        };
+        let min_priority = priority_filter.map(|p| p.value());
+        let history = entry.value();
+        let mut total_matching = 0usize;
+        let cap = limit.unwrap_or(usize::MAX);
+        let mut out = Vec::new();
+        for frame in history.iter() {
+            if let Some(since) = since_sequence
+                && frame.sequence() <= since
+            {
+                continue;
             }
-            Ok(FrameStorePage {
-                frames: out,
-                total_matching,
-            })
+            if let Some(min) = min_priority
+                && frame.priority().value() < min
+            {
+                continue;
+            }
+            total_matching += 1;
+            if out.len() < cap {
+                out.push(frame.clone());
+            }
         }
+        Ok(FrameStorePage {
+            frames: out,
+            total_matching,
+        })
     }
 
-    fn delete_frames_for_stream(
-        &self,
-        stream_id: StreamId,
-    ) -> Self::DeleteFramesForStreamFuture<'_> {
-        async move {
-            self.frames.remove(&stream_id);
-            Ok(())
-        }
+    async fn delete_frames_for_stream(&self, stream_id: StreamId) -> DomainResult<()> {
+        self.frames.remove(&stream_id);
+        Ok(())
     }
 }
 

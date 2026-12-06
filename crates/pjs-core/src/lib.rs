@@ -4,8 +4,6 @@
 //! This crate provides zero-copy JSON parsing, priority-based streaming,
 //! and schema-aware compression.
 
-#![feature(impl_trait_in_assoc_type)]
-#![cfg_attr(feature = "metrics", feature(once_cell_try))]
 #![warn(missing_docs)]
 
 pub mod application;
@@ -25,10 +23,6 @@ mod test_support;
 
 // Global allocator diagnostics
 pub use global_alloc::global_allocator_name;
-
-/// Re-export of `pastey` for the `gat_port!` macro's expansion; not part of the public API.
-#[doc(hidden)]
-pub use pastey as __pastey;
 
 // Domain layer exports
 pub use domain::{

@@ -2,15 +2,6 @@
 //! `pjs_websocket_connections` gauge follows the number of open WebSocket
 //! connections. Own binary with one test: the gauge is process-global.
 
-#![cfg_attr(
-    all(
-        feature = "http-server",
-        feature = "metrics",
-        feature = "websocket-server",
-        feature = "websocket-client"
-    ),
-    feature(impl_trait_in_assoc_type)
-)]
 #![cfg(all(
     feature = "http-server",
     feature = "metrics",

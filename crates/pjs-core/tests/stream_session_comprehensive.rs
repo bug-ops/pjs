@@ -491,6 +491,35 @@ fn test_close_session_generates_event() {
 }
 
 #[test]
+fn test_close_emits_one_stream_cancelled_per_active_stream_before_session_closed() {
+    let mut session = StreamSession::new(default_config());
+    session.activate().unwrap();
+    let preparing = session.create_stream(json_str("a", "1")).unwrap();
+    let streaming = session.create_stream(json_str("b", "2")).unwrap();
+    session.start_stream(streaming).unwrap();
+    let completed = session.create_stream(json_str("c", "3")).unwrap();
+    session.start_stream(completed).unwrap();
+    session.complete_stream(completed).unwrap();
+    session.take_events();
+
+    session.close().unwrap();
+
+    let events: Vec<_> = session.pending_events().iter().collect();
+    let mut cancelled: Vec<StreamId> = events
+        .iter()
+        .filter_map(|e| match e {
+            DomainEvent::StreamCancelled { stream_id, .. } => Some(*stream_id),
+            _ => None,
+        })
+        .collect();
+    cancelled.sort_by_key(|id| id.as_uuid());
+    let mut expected = vec![preparing, streaming];
+    expected.sort_by_key(|id| id.as_uuid());
+    assert_eq!(cancelled, expected);
+    assert_matches!(events.last(), Some(DomainEvent::SessionClosed { .. }));
+}
+
+#[test]
 fn test_close_before_activation_fails() {
     let mut session = StreamSession::new(default_config());
 
@@ -588,6 +617,30 @@ fn test_force_close_expired_generates_event() {
         .iter()
         .any(|e| matches!(e, DomainEvent::SessionTimedOut { .. }));
     assert!(has_timeout_event);
+}
+
+#[test]
+fn test_force_close_expired_emits_stream_cancelled_only_for_active_streams() {
+    let config = custom_config(10, 1);
+    let clock = Arc::new(ManualTimeProvider::new());
+    let mut session = StreamSession::with_time_provider(config, clock.clone());
+    session.activate().unwrap();
+    let active = session.create_stream(json_str("a", "1")).unwrap();
+    let completed = session.create_stream(json_str("b", "2")).unwrap();
+    session.start_stream(completed).unwrap();
+    session.complete_stream(completed).unwrap();
+    session.take_events();
+
+    clock.advance(jiff::SignedDuration::from_millis(1100));
+    session.force_close_expired().unwrap();
+
+    let events: Vec<_> = session.pending_events().iter().collect();
+    assert_eq!(events.len(), 2);
+    assert_matches!(
+        events[0],
+        DomainEvent::StreamCancelled { stream_id, .. } if *stream_id == active
+    );
+    assert_matches!(events[1], DomainEvent::SessionTimedOut { .. });
 }
 
 #[test]

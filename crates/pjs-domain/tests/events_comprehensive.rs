@@ -12,7 +12,7 @@
 use jiff::Timestamp;
 use pjson_rs_domain::{
     events::{
-        DomainEvent, EventStore, InMemoryEventStore, PerformanceMetrics, PriorityDistribution,
+        DomainEvent, DomainEventKind, EventStore, InMemoryEventStore, PriorityDistribution,
         SessionState,
     },
     value_objects::{SessionId, StreamId},
@@ -57,22 +57,6 @@ mod domain_event_creation_tests {
     }
 
     #[test]
-    fn test_session_expired_event() {
-        let session_id = SessionId::new();
-        let timestamp = Timestamp::now();
-
-        let event = DomainEvent::SessionExpired {
-            session_id,
-            timestamp,
-        };
-
-        assert_eq!(event.session_id(), session_id);
-        assert_eq!(event.event_type(), "session_expired");
-        assert!(event.is_critical());
-        assert!(!event.is_error());
-    }
-
-    #[test]
     fn test_session_timed_out_event() {
         let session_id = SessionId::new();
         let timestamp = Timestamp::now();
@@ -86,7 +70,7 @@ mod domain_event_creation_tests {
 
         assert_eq!(event.session_id(), session_id);
         assert_eq!(event.event_type(), "session_timed_out");
-        assert!(!event.is_critical()); // Not classified as critical
+        assert!(event.is_critical());
     }
 
     #[test]
@@ -193,42 +177,6 @@ mod domain_event_creation_tests {
     }
 
     #[test]
-    fn test_skeleton_generated_event() {
-        let session_id = SessionId::new();
-        let stream_id = StreamId::new();
-        let timestamp = Timestamp::now();
-
-        let event = DomainEvent::SkeletonGenerated {
-            session_id,
-            stream_id,
-            frame_size_bytes: 1024,
-            timestamp,
-        };
-
-        assert_eq!(event.stream_id(), Some(stream_id));
-        assert_eq!(event.event_type(), "skeleton_generated");
-    }
-
-    #[test]
-    fn test_patch_frames_generated_event() {
-        let session_id = SessionId::new();
-        let stream_id = StreamId::new();
-        let timestamp = Timestamp::now();
-
-        let event = DomainEvent::PatchFramesGenerated {
-            session_id,
-            stream_id,
-            frame_count: 5,
-            total_bytes: 2048,
-            highest_priority: 255,
-            timestamp,
-        };
-
-        assert_eq!(event.stream_id(), Some(stream_id));
-        assert_eq!(event.event_type(), "patch_frames_generated");
-    }
-
-    #[test]
     fn test_frames_batched_event() {
         let session_id = SessionId::new();
         let timestamp = Timestamp::now();
@@ -245,22 +193,6 @@ mod domain_event_creation_tests {
     }
 
     #[test]
-    fn test_priority_threshold_adjusted_event() {
-        let session_id = SessionId::new();
-        let timestamp = Timestamp::now();
-
-        let event = DomainEvent::PriorityThresholdAdjusted {
-            session_id,
-            old_threshold: 128,
-            new_threshold: 192,
-            reason: "Network congestion detected".to_string(),
-            timestamp,
-        };
-
-        assert_eq!(event.event_type(), "priority_threshold_adjusted");
-    }
-
-    #[test]
     fn test_stream_config_updated_event() {
         let session_id = SessionId::new();
         let stream_id = StreamId::new();
@@ -274,27 +206,6 @@ mod domain_event_creation_tests {
 
         assert_eq!(event.stream_id(), Some(stream_id));
         assert_eq!(event.event_type(), "stream_config_updated");
-    }
-
-    #[test]
-    fn test_performance_metrics_recorded_event() {
-        let session_id = SessionId::new();
-        let timestamp = Timestamp::now();
-        let metrics = PerformanceMetrics {
-            frames_per_second: 100.0,
-            bytes_per_second: 1024000.0,
-            average_frame_size: 10240.0,
-            priority_distribution: PriorityDistribution::default(),
-            latency_ms: Some(50),
-        };
-
-        let event = DomainEvent::PerformanceMetricsRecorded {
-            session_id,
-            metrics,
-            timestamp,
-        };
-
-        assert_eq!(event.event_type(), "performance_metrics_recorded");
     }
 }
 
@@ -609,27 +520,6 @@ mod event_serialization_tests {
         assert!(serialized.contains("stream_failed"));
         assert!(serialized.contains("Test error"));
     }
-
-    #[test]
-    fn test_serialize_performance_metrics() {
-        let session_id = SessionId::new();
-        let metrics = PerformanceMetrics {
-            frames_per_second: 100.0,
-            bytes_per_second: 1024000.0,
-            average_frame_size: 10240.0,
-            priority_distribution: PriorityDistribution::default(),
-            latency_ms: Some(50),
-        };
-
-        let event = DomainEvent::PerformanceMetricsRecorded {
-            session_id,
-            metrics,
-            timestamp: Timestamp::now(),
-        };
-
-        let serialized = serde_json::to_string(&event).expect("should serialize");
-        assert!(serialized.contains("performance_metrics_recorded"));
-    }
 }
 
 mod session_state_tests {
@@ -717,8 +607,10 @@ mod event_classification_tests {
                 error: "Error".to_string(),
                 timestamp,
             },
-            DomainEvent::SessionExpired {
+            DomainEvent::SessionTimedOut {
                 session_id,
+                original_state: SessionState::Active,
+                timeout_duration: 60,
                 timestamp,
             },
         ];
@@ -765,5 +657,94 @@ mod event_classification_tests {
         for event in completion_events {
             assert!(event.is_completion());
         }
+    }
+}
+
+mod event_kind_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    const VARIANT_COUNT: usize = 11;
+
+    fn sample_event(index: usize) -> DomainEvent {
+        let session_id = SessionId::new();
+        let stream_id = StreamId::new();
+        let timestamp = Timestamp::now();
+        match index {
+            0 => DomainEvent::SessionActivated {
+                session_id,
+                timestamp,
+            },
+            1 => DomainEvent::SessionClosed {
+                session_id,
+                timestamp,
+            },
+            2 => DomainEvent::SessionTimedOut {
+                session_id,
+                original_state: SessionState::Active,
+                timeout_duration: 60,
+                timestamp,
+            },
+            3 => DomainEvent::SessionTimeoutExtended {
+                session_id,
+                additional_seconds: 30,
+                new_expires_at: timestamp,
+                timestamp,
+            },
+            4 => DomainEvent::StreamCreated {
+                session_id,
+                stream_id,
+                timestamp,
+            },
+            5 => DomainEvent::StreamStarted {
+                session_id,
+                stream_id,
+                timestamp,
+            },
+            6 => DomainEvent::StreamCompleted {
+                session_id,
+                stream_id,
+                timestamp,
+            },
+            7 => DomainEvent::StreamFailed {
+                session_id,
+                stream_id,
+                error: "boom".to_string(),
+                timestamp,
+            },
+            8 => DomainEvent::StreamCancelled {
+                session_id,
+                stream_id,
+                timestamp,
+            },
+            9 => DomainEvent::FramesBatched {
+                session_id,
+                frame_count: 3,
+                timestamp,
+            },
+            10 => DomainEvent::StreamConfigUpdated {
+                session_id,
+                stream_id,
+                timestamp,
+            },
+            _ => unreachable!("index is bounded by VARIANT_COUNT"),
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn kind_tag_matches_serde_event_type(index in 0..VARIANT_COUNT) {
+            let event = sample_event(index);
+            let value = serde_json::to_value(&event).expect("should serialize");
+            prop_assert_eq!(value["event_type"].as_str(), Some(event.kind().as_str()));
+            prop_assert_eq!(event.event_type(), event.kind().as_str());
+        }
+    }
+
+    #[test]
+    fn kinds_are_distinct_per_variant() {
+        let kinds: std::collections::HashSet<DomainEventKind> =
+            (0..VARIANT_COUNT).map(|i| sample_event(i).kind()).collect();
+        assert_eq!(kinds.len(), VARIANT_COUNT);
     }
 }

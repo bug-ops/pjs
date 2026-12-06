@@ -71,24 +71,14 @@ fn event_wire_format_is_unchanged() {
 }
 
 #[test]
-fn backpressure_event_with_and_without_stream_id() {
-    assert_golden::<DomainEvent>(&format!(
-        r#"{{"event_type":"backpressure_received","session_id":"{SESSION}","stream_id":"{STREAM}","signal":"SlowDown","timestamp":"{TS}"}}"#
-    ));
-    assert_golden::<DomainEvent>(&format!(
-        r#"{{"event_type":"backpressure_received","session_id":"{SESSION}","signal":"Pause","timestamp":"{TS}"}}"#
-    ));
-}
-
-#[test]
 fn event_rejects_malformed_ids() {
     let bad_session = format!(
         r#"{{"event_type":"stream_created","session_id":"bad","stream_id":"{STREAM}","timestamp":"{TS}"}}"#
     );
     assert!(serde_json::from_str::<DomainEvent>(&bad_session).is_err());
 
-    let bad_option_stream = format!(
-        r#"{{"event_type":"backpressure_received","session_id":"{SESSION}","stream_id":"bad","signal":"Ok","timestamp":"{TS}"}}"#
+    let bad_stream = format!(
+        r#"{{"event_type":"stream_created","session_id":"{SESSION}","stream_id":"bad","timestamp":"{TS}"}}"#
     );
-    assert!(serde_json::from_str::<DomainEvent>(&bad_option_stream).is_err());
+    assert!(serde_json::from_str::<DomainEvent>(&bad_stream).is_err());
 }

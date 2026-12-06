@@ -23,7 +23,7 @@ pub use repositories::{
     FramePresence, NonEmptyStatuses, Pagination, PriorityDistribution, SessionHealthSnapshot,
     SessionPagination, SessionQueryCriteria, SessionQueryCriteriaBuilder, SessionQueryResult,
     SessionSortField, SortOrder, StreamFilter, StreamFilterBuilder, StreamStatistics,
-    StreamStatus,
+    StreamTransition,
 };
 
 // Legacy async_trait implementations removed - use GAT versions instead
