@@ -122,7 +122,11 @@ describe('a server-sent error event', () => {
     expect(error).toBeInstanceOf(PJSError);
     expect((error as PJSError).type).toBe(PJSErrorType.ProtocolError);
     expect((error as PJSError).message).toContain('maxStreamBytes');
-    expect(errors).toEqual([]);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toBeInstanceOf(PJSError);
+    expect((errors[0] as PJSError).type).toBe(PJSErrorType.ProtocolError);
+    expect(errors[0]?.message).toContain('maxStreamBytes');
+    expect(errors.some((emitted) => emitted.message.includes('x'.repeat(100)))).toBe(false);
     expect(source.closed).toBe(true);
   });
 
