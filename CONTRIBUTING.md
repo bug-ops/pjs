@@ -477,6 +477,7 @@ PJS uses feature flags to minimize compile times and binary size. Be mindful whe
 
 ### Optional Features
 - `http-auth-jwt` - JWT authentication for the HTTP server (implies `http-server`)
+- `http-auth-ml-dsa` - Post-quantum ML-DSA (RFC 9964) token verifier and issuer for the HTTP server (implies `http-server`)
 - `metrics` - Prometheus `/metrics` endpoint (implies `http-server`)
 - `partial-parse` - Partial JSON parsing via `jiter`
 - `float-roundtrip` - Exact `f64` round trips in `serde_json` parsing

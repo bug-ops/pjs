@@ -49,7 +49,7 @@ flowchart TB
 
 ## Public API surface
 
-`RateLimitMiddleware`, `TrustedProxyConfig` (re-exported from `infrastructure::http`); `middleware::{PjsMiddleware, security_middleware, ContentValidationConfig, content_validation_middleware}` (module-public only); `auth::{ApiKeyConfig, ApiKeyAuthLayer, ApiKeyAuthService, AuthConfigError}` and with `http-auth-jwt` `{JwtConfig, JwtAuthLayer, JwtAuthService}`.
+`RateLimitMiddleware`, `TrustedProxyConfig` (re-exported from `infrastructure::http`); `middleware::{PjsMiddleware, security_middleware, ContentValidationConfig, content_validation_middleware}` (module-public only); `auth::{ApiKeyConfig, ApiKeyAuthLayer, ApiKeyAuthService, AuthConfigError}` and with `http-auth-jwt` `{JwtAuthLayer, JsonWebTokenVerifier, JsonWebTokenVerifierError}`; with `http-auth-ml-dsa` `{MlDsaVerifier, MlDsaSigningKey, MlDsaPublicKey, MlDsaAlgorithm, MlDsaKeyError, MlDsaSignError, JwkProblem}`.
 
 ## Contracts
 

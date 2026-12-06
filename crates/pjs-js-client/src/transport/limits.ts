@@ -3,6 +3,8 @@
  * the package entry point).
  */
 
+import { PJSError, PJSErrorType } from '../types/index.js';
+
 /** UTF-8 byte length of a string without encoding it; a lone surrogate counts as U+FFFD (3 bytes), as in `TextEncoder`. */
 export function utf8ByteLength(text: string): number {
   let bytes = 0;
@@ -43,4 +45,15 @@ export class StreamByteBudget {
   get overflowMessage(): string {
     return `Stream exceeded maxStreamBytes (${this.limit})`;
   }
+}
+
+/** Validates a configured `maxStreamBytes` and returns it; throws `ConfigurationError` when it is not a positive safe integer. */
+export function parseMaxStreamBytes(value: number): number {
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    throw new PJSError(
+      PJSErrorType.ConfigurationError,
+      `maxStreamBytes must be a positive safe integer, got ${String(value)}`
+    );
+  }
+  return value;
 }

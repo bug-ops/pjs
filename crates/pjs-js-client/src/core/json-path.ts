@@ -14,6 +14,8 @@
  * surrogates.
  */
 
+import { MAX_PATCH_PATH_DEPTH } from '../types/index.js';
+
 /** One tokenized path segment. */
 export type JsonPathSegment =
   | { readonly kind: 'key'; readonly key: string }
@@ -165,4 +167,29 @@ export function formatJsonPath(segments: readonly JsonPathSegment[]): string {
     }
   }
   return path;
+}
+
+/**
+ * Returns `true` when `pathLength` plus the container depth of `value` exceeds
+ * `MAX_PATCH_PATH_DEPTH`, mirroring the server's depth check. Iterative with an
+ * early exit, so a hostile value cannot overflow the call stack.
+ */
+export function exceedsPatchDepth(pathLength: number, value: unknown): boolean {
+  const budget = MAX_PATCH_PATH_DEPTH - pathLength;
+  if (budget < 0) return true;
+  if (typeof value !== 'object' || value === null) return false;
+  let level: object[] = [value];
+  let depth = 0;
+  while (level.length > 0) {
+    depth++;
+    if (depth > budget) return true;
+    const next: object[] = [];
+    for (const container of level) {
+      for (const child of Array.isArray(container) ? container : Object.values(container)) {
+        if (typeof child === 'object' && child !== null) next.push(child as object);
+      }
+    }
+    level = next;
+  }
+  return false;
 }

@@ -1945,7 +1945,9 @@ name = "pjson-rs"
 version = "0.8.0"
 dependencies = [
  "async-stream",
+ "aws-lc-rs",
  "axum",
+ "base64 0.23.1",
  "brotli",
  "bytes",
  "dashmap",
@@ -1965,6 +1967,7 @@ dependencies = [
  "mimalloc",
  "parking_lot 0.13.0",
  "pjson-rs-domain",
+ "proptest",
  "rayon",
  "regex",
  "rmp-serde",
@@ -1985,6 +1988,7 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "uuid",
+ "zeroize",
  "zstd",
 ]
 

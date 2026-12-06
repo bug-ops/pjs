@@ -314,7 +314,14 @@ impl BufferPool {
 
     /// Perform cleanup of old unused buffers
     pub fn cleanup(&self) -> DomainResult<CleanupStats> {
-        let now = Instant::now();
+        self.cleanup_at(Instant::now())
+    }
+
+    /// [`cleanup`](Self::cleanup) against an explicit clock reading
+    ///
+    /// A buffer is freed when its age is strictly greater than the TTL; an empty
+    /// bucket is dropped once its age reaches the TTL.
+    fn cleanup_at(&self, now: Instant) -> DomainResult<CleanupStats> {
         let mut freed_buffers = 0;
         let mut freed_memory = 0;
 
@@ -680,19 +687,6 @@ pub enum SimdType {
     Avx512,
     /// ARM NEON instructions (16-byte alignment)
     Neon,
-}
-
-#[expect(
-    clippy::expect_used,
-    reason = "Clone cannot return an error; allocation failure of a same-size block is treated as fatal"
-)]
-impl Clone for AlignedBuffer {
-    fn clone(&self) -> Self {
-        let mut new_buffer =
-            Self::new(self.capacity(), self.alignment()).expect("Failed to clone buffer");
-        new_buffer.bytes.extend_from_slice(&self.bytes);
-        new_buffer
-    }
 }
 
 /// Grow `bytes` to exactly `capacity` bytes (a multiple of its alignment)
@@ -1239,27 +1233,6 @@ mod tests {
     }
 
     #[test]
-    fn test_buffer_clone() {
-        let mut original = AlignedBuffer::new(512, 64).unwrap();
-        original.extend_from_slice(b"Original data").unwrap();
-
-        let cloned = original.clone();
-
-        // Verify clone has same properties
-        assert_eq!(cloned.len(), original.len());
-        assert_eq!(cloned.capacity(), original.capacity());
-        assert_eq!(cloned.alignment(), original.alignment());
-        assert_eq!(cloned.as_slice(), original.as_slice());
-
-        // Verify clone has different memory location
-        assert_ne!(cloned.as_ptr(), original.as_ptr());
-
-        // Verify clone is also properly aligned
-        assert!(cloned.is_aligned());
-        assert!(cloned.actual_alignment() >= 64);
-    }
-
-    #[test]
     fn test_alignment_validation() {
         // Test valid power-of-2 alignments
         let valid_alignments = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
@@ -1352,6 +1325,73 @@ mod tests {
         buffer.reserve(2048).unwrap();
         // After reserve, pointer might change but should still be aligned
         assert!(buffer.is_aligned());
+    }
+
+    const CLEANUP_TTL: Duration = Duration::from_secs(60);
+
+    fn pool_holding_one_small_buffer() -> (BufferPool, Instant, usize) {
+        let pool = BufferPool::with_config(PoolConfig {
+            buffer_ttl: CLEANUP_TTL,
+            ..Default::default()
+        });
+        drop(pool.acquire(BufferSize::Small).unwrap());
+        let (last_used, capacity) = {
+            let mut bucket = pool.pools.get_mut(&BufferSize::Small).unwrap();
+            let last_used = bucket.buffers[0].last_used;
+            bucket.last_access = last_used;
+            (last_used, bucket.buffers[0].capacity())
+        };
+        (pool, last_used, capacity)
+    }
+
+    #[test]
+    fn test_cleanup_keeps_buffer_whose_age_equals_ttl() {
+        let (pool, last_used, _) = pool_holding_one_small_buffer();
+
+        let stats = pool.cleanup_at(last_used + CLEANUP_TTL).unwrap();
+
+        assert_eq!((stats.freed_buffers, stats.freed_memory), (0, 0));
+        assert_eq!(pool.pools.get(&BufferSize::Small).unwrap().buffers.len(), 1);
+        assert_eq!(pool.stats().unwrap().cleanup_count, 1);
+    }
+
+    #[test]
+    fn test_cleanup_frees_buffer_older_than_ttl_and_reports_exact_stats() {
+        let (pool, last_used, capacity) = pool_holding_one_small_buffer();
+        assert_eq!(pool.stats().unwrap().current_memory_usage, capacity);
+
+        let stats = pool
+            .cleanup_at(last_used + CLEANUP_TTL + Duration::from_nanos(1))
+            .unwrap();
+
+        assert_eq!(stats.freed_buffers, 1);
+        assert_eq!(stats.freed_memory, capacity);
+        assert_eq!(pool.stats().unwrap().current_memory_usage, 0);
+        assert!(!pool.pools.contains_key(&BufferSize::Small));
+    }
+
+    #[test]
+    fn test_cleanup_drops_empty_bucket_once_age_reaches_ttl() {
+        let pool = BufferPool::with_config(PoolConfig {
+            buffer_ttl: CLEANUP_TTL,
+            ..Default::default()
+        });
+        let accessed = Instant::now();
+        pool.pools.insert(
+            BufferSize::Large,
+            BufferBucket {
+                buffers: Vec::new(),
+                last_access: accessed,
+            },
+        );
+
+        let just_before = CLEANUP_TTL - Duration::from_nanos(1);
+        let stats = pool.cleanup_at(accessed + just_before).unwrap();
+        assert_eq!((stats.freed_buffers, stats.freed_memory), (0, 0));
+        assert!(pool.pools.contains_key(&BufferSize::Large));
+
+        pool.cleanup_at(accessed + CLEANUP_TTL).unwrap();
+        assert!(!pool.pools.contains_key(&BufferSize::Large));
     }
 
     #[test]
@@ -1455,14 +1495,6 @@ mod tests {
         for _ in 0..100 {
             let buffer = AlignedBuffer::new(1024, 64).unwrap();
             drop(buffer);
-        }
-
-        // Test clone and drop
-        for _ in 0..100 {
-            let buffer = AlignedBuffer::new(512, 32).unwrap();
-            let cloned = buffer.clone();
-            drop(buffer);
-            drop(cloned);
         }
     }
 

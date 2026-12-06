@@ -36,7 +36,7 @@ verified: 2026-12-06
 > - No `continue-on-error` on the job; #178 was fixed in the same PR #192.
 > - `tsc --noEmit` runs as `npm run typecheck`, not a bare `npx` call.
 > - Supply chain (#776, #803): `typedoc`, the `docs` script and the nested typedoc override are removed (`npm audit` leaves no dev `minimatch` 10 path); overrides are `cross-spawn ^7.1.0`, `glob ^14.0.7`, `minimatch ^11.0.10`; `ws` is a peer dependency `^8.23.0` and a dev dependency `^8.23.1`.
-> - Node policy updated by #743: `js-client-test` runs a Node 22 and 24 matrix; the WASM Node jobs run Node 24.
+> - Node policy updated by #743 and #812: `js-client-test` runs a Node `22.20.0` and `24` matrix (`engines.node` `^22.20.0 || >=24.5.0`, OpenSSL 3.5+); the WASM Node jobs run Node 24.
 
 ## Problem
 
@@ -57,7 +57,7 @@ Status: done (`npm run typecheck`).
 Status: done.
 
 ### FR-5 Single LTS Node version
-Status: done. `js-client-test` runs on the maintained lines 22 and 24; the WASM Node jobs use 24 (#743).
+Status: done. `js-client-test` runs on Node `22.20.0` (the engines floor) and `24` (#812); the WASM Node jobs use 24 (#743).
 
 ## Non-Functional Requirements
 

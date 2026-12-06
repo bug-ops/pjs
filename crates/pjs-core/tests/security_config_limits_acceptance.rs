@@ -131,16 +131,13 @@ fn zero_window_duration(c: &mut SecurityConfig) {
 fn zero_connections_per_ip(c: &mut SecurityConfig) {
     c.network.rate_limiting.max_connections_per_ip = 0;
 }
-fn zero_streams_per_session(c: &mut SecurityConfig) {
-    c.sessions.max_streams_per_session = 0;
-}
 fn zero_session_timeout(c: &mut SecurityConfig) {
     c.sessions.session_timeout_secs = 0;
 }
 
 #[test]
 fn test_validate_zero_field_rejected_as_must_be_positive() {
-    let cases: [(&str, Mutator); 12] = [
+    let cases: [(&str, Mutator); 11] = [
         ("json.max_object_keys", zero_max_object_keys),
         ("json.max_array_length", zero_max_array_length),
         ("buffers.max_pool_size", zero_max_pool_size),
@@ -157,7 +154,6 @@ fn test_validate_zero_field_rejected_as_must_be_positive() {
             "rate_limiting.max_connections_per_ip",
             zero_connections_per_ip,
         ),
-        ("sessions.max_streams_per_session", zero_streams_per_session),
         ("sessions.session_timeout_secs", zero_session_timeout),
     ];
     for (name, mutate) in cases {

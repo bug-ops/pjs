@@ -58,6 +58,7 @@ verified: 2026-11-15
 | `websocket-server` (default) | `http-server` | Gates `infrastructure::websocket` server module and `SecureWebSocketHandler` (re-exported at crate root); test target `websocket_security` (#598) |
 | `websocket-client` (default) | `tokio-tungstenite`, `url`; `websocket::client` | Builds on its own (#598); wire test target requires `websocket-server` + `websocket-client` |
 | `http-auth-jwt` | `http-server` + `jsonwebtoken`; `JsonWebTokenVerifier` adapter for `JwtAuthLayer<V: TokenVerifier>` | Not accepted by router constructors |
+| `http-auth-ml-dsa` | `http-server` + `aws-lc-rs` + `base64` + `zeroize`; `MlDsaVerifier` and `MlDsaSigningKey` for RFC 9964 tokens | Also a `TokenVerifier` for `JwtAuthLayer`; see [[007-http-auth-middleware/spec|007]] |
 | `metrics` | `http-server` + `metrics` + `metrics-exporter-prometheus`; `/metrics` route; `pjs_frames_total`, request series, state gauges, `pjs_websocket_connections` (needs `websocket-server`), `pjs_rate_limited_total`, `pjs_bytes_sent_total` (spec 065) | No nightly feature gate |
 | `compression` (default) | dictionary route `GET /pjs/sessions/{id}/dictionary` (not wasm32) | zstd dictionary training |
 | `http-client` | none | Listed in README.md and `.claude/CLAUDE.md`; absent from `Cargo.toml` and code |

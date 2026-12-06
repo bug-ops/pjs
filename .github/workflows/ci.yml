@@ -1040,7 +1040,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['22', '24']
+        node: ['22.20.0', '24']
     if: |
       needs.changes.outputs.wasm == 'true' ||
       needs.changes.outputs.js == 'true' ||

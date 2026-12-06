@@ -674,4 +674,115 @@ mod tests {
 
         assert_eq!(event, deserialized);
     }
+
+    use DomainEventKind as Kind;
+
+    const ALL_KINDS: [Kind; 11] = [
+        Kind::SessionActivated,
+        Kind::SessionClosed,
+        Kind::SessionTimedOut,
+        Kind::SessionTimeoutExtended,
+        Kind::StreamCreated,
+        Kind::StreamStarted,
+        Kind::StreamCompleted,
+        Kind::StreamFailed,
+        Kind::StreamCancelled,
+        Kind::FramesBatched,
+        Kind::StreamConfigUpdated,
+    ];
+
+    /// Exhaustive match: a new kind fails to compile here and in `sample`; `ALL_KINDS` must be extended by hand.
+    fn kind_position(kind: Kind) -> usize {
+        match kind {
+            Kind::SessionActivated => 0,
+            Kind::SessionClosed => 1,
+            Kind::SessionTimedOut => 2,
+            Kind::SessionTimeoutExtended => 3,
+            Kind::StreamCreated => 4,
+            Kind::StreamStarted => 5,
+            Kind::StreamCompleted => 6,
+            Kind::StreamFailed => 7,
+            Kind::StreamCancelled => 8,
+            Kind::FramesBatched => 9,
+            Kind::StreamConfigUpdated => 10,
+        }
+    }
+
+    fn sample(kind: Kind) -> DomainEvent {
+        let session_id = SessionId::new();
+        let stream_id = StreamId::new();
+        let timestamp = Timestamp::now();
+        match kind {
+            Kind::SessionActivated => DomainEvent::SessionActivated {
+                session_id,
+                timestamp,
+            },
+            Kind::SessionClosed => DomainEvent::SessionClosed {
+                session_id,
+                timestamp,
+            },
+            Kind::SessionTimedOut => DomainEvent::SessionTimedOut {
+                session_id,
+                original_state: SessionState::Active,
+                timeout_duration: 60,
+                timestamp,
+            },
+            Kind::SessionTimeoutExtended => DomainEvent::SessionTimeoutExtended {
+                session_id,
+                additional_seconds: 30,
+                new_expires_at: timestamp,
+                timestamp,
+            },
+            Kind::StreamCreated => DomainEvent::StreamCreated {
+                session_id,
+                stream_id,
+                timestamp,
+            },
+            Kind::StreamStarted => DomainEvent::StreamStarted {
+                session_id,
+                stream_id,
+                timestamp,
+            },
+            Kind::StreamCompleted => DomainEvent::StreamCompleted {
+                session_id,
+                stream_id,
+                timestamp,
+            },
+            Kind::StreamFailed => DomainEvent::StreamFailed {
+                session_id,
+                stream_id,
+                error: "boom".to_string(),
+                timestamp,
+            },
+            Kind::StreamCancelled => DomainEvent::StreamCancelled {
+                session_id,
+                stream_id,
+                timestamp,
+            },
+            Kind::FramesBatched => DomainEvent::FramesBatched {
+                session_id,
+                frame_count: 3,
+                timestamp,
+            },
+            Kind::StreamConfigUpdated => DomainEvent::StreamConfigUpdated {
+                session_id,
+                stream_id,
+                timestamp,
+            },
+        }
+    }
+
+    #[test]
+    fn test_kind_tag_matches_serde_event_type_for_every_kind() {
+        for (index, kind) in ALL_KINDS.into_iter().enumerate() {
+            assert_eq!(kind_position(kind), index, "ALL_KINDS order drifted");
+
+            let event = sample(kind);
+            let value = serde_json::to_value(&event).expect("Failed to serialize event in test");
+
+            assert_eq!(event.kind(), kind);
+            assert_eq!(value["event_type"].as_str(), Some(kind.as_str()));
+            assert_eq!(event.event_type(), kind.as_str());
+        }
+    }
 }

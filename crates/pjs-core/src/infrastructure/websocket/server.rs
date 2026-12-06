@@ -575,8 +575,12 @@ impl AxumWebSocketTransport {
             Ok(guard) => guard,
             Err(e) => {
                 warn!(error = %e, "WebSocket connection rejected (rate limit)");
-                let (mut sender, _) = socket.split();
-                close_policy_violation(&mut sender, e.to_string(), write_timeout).await;
+                let (mut sender, mut receiver) = socket.split();
+                if close_policy_violation(&mut sender, e.to_string(), write_timeout).await
+                    == LoopExit::CloseSent
+                {
+                    linger_until_peer_close(&mut receiver).await;
+                }
                 return;
             }
         };
@@ -830,20 +834,25 @@ async fn wait_for_shutdown(signal: Option<&ShutdownSignal>) {
     }
 }
 
-/// Writes a Close frame and discards a write failure: the connection is
-/// ending either way.
+/// Writes a Close frame. A write failure is logged and reported as
+/// [`LoopExit::Ended`]: the connection is ending either way and there is no
+/// Close to wait for.
 async fn send_close(
     sender: &mut SplitSink<WebSocket, Message>,
     code: u16,
     reason: String,
     write_timeout: Duration,
-) {
+) -> LoopExit {
     let close = Message::Close(Some(CloseFrame {
         code,
         reason: reason.into(),
     }));
-    if let Err(e) = send_with_write_timeout(sender, close, write_timeout).await {
-        debug!(code, error = %e, "Failed to send Close frame");
+    match send_with_write_timeout(sender, close, write_timeout).await {
+        Ok(()) => LoopExit::CloseSent,
+        Err(e) => {
+            debug!(code, error = %e, "Failed to send Close frame");
+            LoopExit::Ended
+        }
     }
 }
 
@@ -852,8 +861,76 @@ async fn close_policy_violation(
     sender: &mut SplitSink<WebSocket, Message>,
     reason: String,
     write_timeout: Duration,
-) {
-    send_close(sender, CLOSE_POLICY_VIOLATION, reason, write_timeout).await;
+) -> LoopExit {
+    send_close(sender, CLOSE_POLICY_VIOLATION, reason, write_timeout).await
+}
+
+/// How a connection loop ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoopExit {
+    /// The connection ended without the server sending a Close frame.
+    Ended,
+    /// The server sent a Close frame and waits for the peer's reply.
+    CloseSent,
+}
+
+/// Longest wait for the peer's Close after the server sent its own.
+const CLOSE_LINGER_TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Most inbound frames discarded while waiting for the peer's Close.
+const CLOSE_LINGER_MAX_FRAMES: usize = 256;
+
+/// Most cumulative inbound payload bytes discarded while waiting for the
+/// peer's Close.
+const CLOSE_LINGER_MAX_BYTES: usize = 64 * 1024;
+
+/// Payload length of a data or control frame; zero for Close.
+fn payload_len(message: &Message) -> usize {
+    match message {
+        Message::Text(text) => text.len(),
+        Message::Binary(data) | Message::Ping(data) | Message::Pong(data) => data.len(),
+        Message::Close(_) => 0,
+    }
+}
+
+/// Reads and discards inbound frames until the peer's Close, EOF or an error,
+/// bounded by [`CLOSE_LINGER_TIMEOUT`], [`CLOSE_LINGER_MAX_FRAMES`] and
+/// [`CLOSE_LINGER_MAX_BYTES`]. Past the first byte or frame cap the loop stops
+/// lingering and the connection is dropped.
+///
+/// Dropping a socket whose receive buffer still holds unread peer data makes
+/// the kernel send a TCP reset, and the peer then loses the Close frame it had
+/// not read yet. Reading until the peer answers the Close lets the handshake
+/// finish cleanly (#815).
+///
+/// The payload cap is checked after each frame is read, so one frame of up to
+/// the transport's maximum frame size (1 MiB by default) can overshoot it; the
+/// cumulative payload read is below `CLOSE_LINGER_MAX_BYTES` plus one frame.
+/// Each frame is dropped right after the read. A lingering connection holds
+/// its task for at most [`CLOSE_LINGER_TIMEOUT`]; the per-IP cap
+/// (`check_request`) and the process-wide connection semaphore of
+/// `serve_with_limits` bound how many connections can linger at once.
+async fn linger_until_peer_close(receiver: &mut SplitStream<WebSocket>) {
+    let drain = async {
+        let mut bytes = 0usize;
+        for _ in 0..CLOSE_LINGER_MAX_FRAMES {
+            match receiver.next().await {
+                Some(Ok(Message::Close(_)) | Err(_)) | None => return,
+                Some(Ok(message)) => {
+                    bytes = bytes.saturating_add(payload_len(&message));
+                    if bytes > CLOSE_LINGER_MAX_BYTES {
+                        return;
+                    }
+                }
+            }
+        }
+    };
+    if tokio::time::timeout(CLOSE_LINGER_TIMEOUT, drain)
+        .await
+        .is_err()
+    {
+        debug!("Peer did not answer the Close frame in time");
+    }
 }
 
 /// Everything one connection's event loop needs besides the receive halves,
@@ -876,8 +953,9 @@ impl ConnectionLoop<'_> {
         loop {
             let flow = tokio::select! {
                 () = wait_for_shutdown(self.transport.shutdown.as_ref()) => {
-                    send_close(&mut self.sender, CLOSE_GOING_AWAY, String::new(), self.write_timeout).await;
-                    ControlFlow::Break(())
+                    ControlFlow::Break(
+                        send_close(&mut self.sender, CLOSE_GOING_AWAY, String::new(), self.write_timeout).await,
+                    )
                 }
                 // Already serialized at `send_frame` time. `split` (rather
                 // than `into_inner`) keeps the byte budget charged until the
@@ -888,15 +966,18 @@ impl ConnectionLoop<'_> {
                     self.send_text(json_str, "outgoing message").await
                 }
                 Some(msg) = receiver.next() => self.on_inbound(msg).await,
-                else => ControlFlow::Break(()),
+                else => ControlFlow::Break(LoopExit::Ended),
             };
-            if flow.is_break() {
+            if let ControlFlow::Break(exit) = flow {
+                if exit == LoopExit::CloseSent {
+                    linger_until_peer_close(&mut receiver).await;
+                }
                 break;
             }
         }
     }
 
-    async fn send_text(&mut self, json_str: String, what: &str) -> ControlFlow<()> {
+    async fn send_text(&mut self, json_str: String, what: &str) -> ControlFlow<LoopExit> {
         let len = json_str.len();
         let message = Message::Text(json_str.into());
         match send_with_write_timeout(&mut self.sender, message, self.write_timeout).await {
@@ -906,41 +987,42 @@ impl ConnectionLoop<'_> {
             }
             Err(e) => {
                 error!(what, error = %e, "Failed to send to client");
-                ControlFlow::Break(())
+                ControlFlow::Break(LoopExit::Ended)
             }
         }
     }
 
-    async fn write_reply(&mut self, reply: Reply) -> ControlFlow<()> {
+    async fn write_reply(&mut self, reply: Reply) -> ControlFlow<LoopExit> {
         match send_reply(&mut self.sender, &reply.into(), self.write_timeout).await {
             Ok(()) => ControlFlow::Continue(()),
             Err(e) => {
                 error!(error = %e, "Failed to send reply to client");
-                ControlFlow::Break(())
+                ControlFlow::Break(LoopExit::Ended)
             }
         }
     }
 
     /// Applies the connection's message budget to an inbound frame of `len`
-    /// bytes; over budget, closes with 1008 and returns `false`.
-    async fn admit(&mut self, len: usize, kind: &str) -> bool {
+    /// bytes; over budget, closes with 1008 and breaks with
+    /// [`LoopExit::CloseSent`].
+    async fn admit(&mut self, len: usize, kind: &str) -> ControlFlow<LoopExit> {
         match self.guard.check_message(len) {
-            Ok(()) => true,
+            Ok(()) => ControlFlow::Continue(()),
             Err(e) => {
                 warn!(kind, error = %e, "Inbound frame rejected (rate limit)");
                 record_ws_rate_limited();
-                close_policy_violation(&mut self.sender, e.to_string(), self.write_timeout).await;
-                false
+                ControlFlow::Break(
+                    close_policy_violation(&mut self.sender, e.to_string(), self.write_timeout)
+                        .await,
+                )
             }
         }
     }
 
-    async fn on_inbound(&mut self, msg: Result<Message, axum::Error>) -> ControlFlow<()> {
+    async fn on_inbound(&mut self, msg: Result<Message, axum::Error>) -> ControlFlow<LoopExit> {
         match msg {
             Ok(Message::Text(text)) => {
-                if !self.admit(text.len(), "text").await {
-                    return ControlFlow::Break(());
-                }
+                self.admit(text.len(), "text").await?;
                 match serde_json::from_str::<WsMessage>(&text) {
                     Ok(ws_message) => {
                         debug!(
@@ -974,35 +1056,29 @@ impl ConnectionLoop<'_> {
                 }
             }
             Ok(Message::Binary(data)) => {
-                if !self.admit(data.len(), "binary").await {
-                    return ControlFlow::Break(());
-                }
+                self.admit(data.len(), "binary").await?;
                 debug!(bytes = data.len(), "Received binary data");
                 ControlFlow::Continue(())
             }
             Ok(Message::Ping(data)) => {
-                if !self.admit(data.len(), "ping").await {
-                    return ControlFlow::Break(());
-                }
+                self.admit(data.len(), "ping").await?;
                 let pong = Message::Pong(data);
                 match send_with_write_timeout(&mut self.sender, pong, self.write_timeout).await {
                     Ok(()) => ControlFlow::Continue(()),
                     Err(e) => {
                         error!(error = %e, "Failed to send pong");
-                        ControlFlow::Break(())
+                        ControlFlow::Break(LoopExit::Ended)
                     }
                 }
             }
             Ok(Message::Pong(data)) => {
-                if !self.admit(data.len(), "pong").await {
-                    return ControlFlow::Break(());
-                }
+                self.admit(data.len(), "pong").await?;
                 debug!("Received pong from client");
                 ControlFlow::Continue(())
             }
             Ok(Message::Close(_)) => {
                 info!("Client closed WebSocket connection");
-                ControlFlow::Break(())
+                ControlFlow::Break(LoopExit::Ended)
             }
             Err(e) => {
                 match SocketErrorClass::of(&e) {
@@ -1014,7 +1090,7 @@ impl ConnectionLoop<'_> {
                     }
                     SocketErrorClass::Server => error!(error = %e, "WebSocket error"),
                 }
-                ControlFlow::Break(())
+                ControlFlow::Break(LoopExit::Ended)
             }
         }
     }
@@ -1111,6 +1187,12 @@ mod tests {
     };
     use core::assert_matches;
     use serde_json::json;
+
+    #[test]
+    fn test_socket_error_class_of_a_non_peer_io_error_is_server() {
+        let error = axum::Error::new(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(SocketErrorClass::of(&error), SocketErrorClass::Server);
+    }
 
     #[tokio::test]
     async fn test_transport_creation() {

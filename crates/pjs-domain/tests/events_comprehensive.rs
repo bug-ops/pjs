@@ -11,10 +11,7 @@
 
 use jiff::Timestamp;
 use pjson_rs_domain::{
-    events::{
-        DomainEvent, DomainEventKind, EventStore, InMemoryEventStore, PriorityDistribution,
-        SessionState,
-    },
+    events::{DomainEvent, EventStore, InMemoryEventStore, PriorityDistribution, SessionState},
     value_objects::{SessionId, StreamId},
 };
 
@@ -657,94 +654,5 @@ mod event_classification_tests {
         for event in completion_events {
             assert!(event.is_completion());
         }
-    }
-}
-
-mod event_kind_tests {
-    use super::*;
-    use proptest::prelude::*;
-
-    const VARIANT_COUNT: usize = 11;
-
-    fn sample_event(index: usize) -> DomainEvent {
-        let session_id = SessionId::new();
-        let stream_id = StreamId::new();
-        let timestamp = Timestamp::now();
-        match index {
-            0 => DomainEvent::SessionActivated {
-                session_id,
-                timestamp,
-            },
-            1 => DomainEvent::SessionClosed {
-                session_id,
-                timestamp,
-            },
-            2 => DomainEvent::SessionTimedOut {
-                session_id,
-                original_state: SessionState::Active,
-                timeout_duration: 60,
-                timestamp,
-            },
-            3 => DomainEvent::SessionTimeoutExtended {
-                session_id,
-                additional_seconds: 30,
-                new_expires_at: timestamp,
-                timestamp,
-            },
-            4 => DomainEvent::StreamCreated {
-                session_id,
-                stream_id,
-                timestamp,
-            },
-            5 => DomainEvent::StreamStarted {
-                session_id,
-                stream_id,
-                timestamp,
-            },
-            6 => DomainEvent::StreamCompleted {
-                session_id,
-                stream_id,
-                timestamp,
-            },
-            7 => DomainEvent::StreamFailed {
-                session_id,
-                stream_id,
-                error: "boom".to_string(),
-                timestamp,
-            },
-            8 => DomainEvent::StreamCancelled {
-                session_id,
-                stream_id,
-                timestamp,
-            },
-            9 => DomainEvent::FramesBatched {
-                session_id,
-                frame_count: 3,
-                timestamp,
-            },
-            10 => DomainEvent::StreamConfigUpdated {
-                session_id,
-                stream_id,
-                timestamp,
-            },
-            _ => unreachable!("index is bounded by VARIANT_COUNT"),
-        }
-    }
-
-    proptest! {
-        #[test]
-        fn kind_tag_matches_serde_event_type(index in 0..VARIANT_COUNT) {
-            let event = sample_event(index);
-            let value = serde_json::to_value(&event).expect("should serialize");
-            prop_assert_eq!(value["event_type"].as_str(), Some(event.kind().as_str()));
-            prop_assert_eq!(event.event_type(), event.kind().as_str());
-        }
-    }
-
-    #[test]
-    fn kinds_are_distinct_per_variant() {
-        let kinds: std::collections::HashSet<DomainEventKind> =
-            (0..VARIANT_COUNT).map(|i| sample_event(i).kind()).collect();
-        assert_eq!(kinds.len(), VARIANT_COUNT);
     }
 }

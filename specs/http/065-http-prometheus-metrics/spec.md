@@ -19,6 +19,8 @@ code:
   - crates/pjs-core/src/infrastructure/http/metrics.rs
   - crates/pjs-core/src/infrastructure/http/axum_adapter.rs
   - crates/pjs-core/src/application/handlers/command_handlers.rs
+  - crates/pjs-core/src/infrastructure/http/streaming.rs
+  - crates/pjs-core/tests/http_metrics_install_failure_acceptance.rs
 verified: 2026-12-06
 ---
 
@@ -58,7 +60,7 @@ Every router builder that mounts `/metrics` shall call `install_global_recorder(
 
 ### FR-006 Request series
 
-A metrics middleware, applied as the last (outermost) layer of every router builder, shall record for each request `http_requests_total{method,route,status}` (counter) and `http_request_duration_seconds{method,route}` (histogram with explicit buckets, no `status` label). The duration covers the time to the response head only, so SSE/NDJSON streaming responses record near-zero latency (known limitation). `route` is the `MatchedPath` template or `unmatched`, never the raw URI. `method` is one of `GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|other`. Routes an embedder adds after the builder returns are not measured.
+A metrics middleware, applied as the last (outermost) layer of every router builder, shall record for each request `http_requests_total{method,route,status}` (counter) and `http_request_duration_seconds{method,route}` (histogram with explicit buckets, no `status` label). The duration covers the time to the response head only, so SSE/NDJSON streaming responses record near-zero latency there; the lifetime of a streamed body is recorded by FR-009 (#783). Once the recorder is installed, handles are cached per route template, method and status (`RouteCache`, DashMap keyed by the `MatchedPath` template, which the middleware clones by `Arc`), so the steady path allocates nothing in pjs code; the exporter's histogram storage still allocates a block every few samples (#788). Residuals: the first request of each series allocates; when an embedder owns the global recorder the cache is bypassed and every request resolves its handles again; cached handles assume the exporter has no idle timeout (none is configured) and bind to a local recorder (`metrics::with_local_recorder`) if the first record is made inside one (pjs never installs local recorders). `route` is the `MatchedPath` template or `unmatched`, never the raw URI. `method` is one of `GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|other`. Routes an embedder adds after the builder returns are not measured.
 
 ### FR-007 Upkeep
 
@@ -75,7 +77,11 @@ With `metrics`, the following are emitted:
 | `pjs_rate_limited_total{transport}` | counter | HTTP `429` from the rate-limit middleware (`http`); inbound WebSocket frame rejected by the message budget (`websocket`) |
 | `pjs_bytes_sent_total{transport}` | counter | bytes of each `BatchFrameStream` chunk (`http`, streaming route only, not the JSON frame endpoints); bytes of each WebSocket text message written (`websocket`) |
 
-`transport` is `http` or `websocket`. WebSocket frame production still does not increment `pjs_frames_total`.
+`transport` is `http` or `websocket`. The four transport counters are cached `CachedCounter` handles, resolved only after the recorder is installed (#788). WebSocket frame production still does not increment `pjs_frames_total`.
+
+### FR-009 Stream duration
+
+`BatchFrameStream::into_stream` shall create a `StreamDurationTimer` drop guard that records `http_stream_duration_seconds{format}` once when the response body is dropped: at the natural end, on client disconnect mid-body, and when the body is never polled. The clock starts at the first body poll (`begin()`, first call wins), so the value is the body lifetime from first poll to end or drop; a body dropped before any poll records a zero sample (one sample per request). Only the `frames/stream` route is instrumented. `format` is the closed set `ndjson` (`Json` and `NdJson`), `sse` or `binary`. The histogram uses explicit buckets 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 300 seconds, registered in the recorder install closure (`http_request_duration_seconds` keeps its own 0.001..10 s buckets). Without the `metrics` feature the guard is a no-op stand-in (#783).
 
 ### FR-004 Error exposure
 
@@ -88,7 +94,7 @@ On install failure the handler shall respond `500` with the fixed body `metrics 
 ## Non-Functional Requirements
 
 - NFR-SEC-001: unauthenticated; deploy behind a network boundary or scrape-only listener [NEEDS CLARIFICATION: no guidance in code on isolating `/metrics`].
-- NFR-TEST-001: unit test `install_is_idempotent` in `metrics.rs`; route-presence tests in `axum_adapter.rs` (`test_metrics_router_has_metrics_route`).
+- NFR-TEST-001: unit test `install_is_idempotent` in `metrics.rs`; `install_once` seam tests (a failed install leaves the cell empty and retries; 8 concurrent first calls run the closure once); `try_acquire_at(elapsed_ms)` throttle seam tests at INTERVAL-1, INTERVAL and under 8 threads; `tests/http_metrics_install_failure_acceptance.rs` (a foreign recorder owns the global slot: two scrapes return 500 with the generic body and `install_global_recorder()` is `Err`); route-presence tests in `axum_adapter.rs` (`test_metrics_router_has_metrics_route`).
 
 ## Data Model
 
@@ -116,6 +122,7 @@ On install failure the handler shall respond `500` with the fixed body `metrics 
 ## Open Questions
 
 - `GET /pjs/stats` (`SystemStatsResponse`) is the other observability surface and is not Prometheus-backed.
+- `http_stream_duration_seconds` has no `route` label (one streaming route); revisit if more streaming routes appear.
 - Building a router claims the process-global recorder: an embedder that installs its own recorder must do so before building the router.
 
 ## See Also

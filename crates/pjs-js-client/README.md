@@ -103,7 +103,7 @@ interface PJSClientConfig {
   bufferSize?: number                // Buffer size (default: 1MB)
   priorityThreshold?: Priority       // Minimum priority to process
   maxConcurrentStreams?: number      // Max concurrent streams
-  maxStreamBytes?: number            // WebSocket: max StreamPatch bytes per stream (default: 16 MiB)
+  maxStreamBytes?: number            // Max bytes per stream: WebSocket StreamPatch messages and SSE data and error events (default: 16 MiB)
   stateDelivery?: 'live' | 'snapshot' // Per-frame state: 'live' (default, read-only, no copy) or a clone
 }
 ```
@@ -243,7 +243,7 @@ How it behaves:
   the stream that replaced it.
 - The reconstructed object has the server's **sorted** key order, not the input
   order.
-- It needs `globalThis.WebSocket` (browsers and Node 22+; on older Node assign
+- It needs `globalThis.WebSocket` (browsers and Node 22.20+; on older Node assign
   one from the `ws` package) and `globalThis.crypto.randomUUID`; without
   `randomUUID`, `stream()` rejects with a `ConfigurationError`.
 - `data` is typed `JsonValue`. A document declared as an `interface` is not
@@ -275,9 +275,10 @@ Server requirements (Rust side):
 - `PatchOperation.operation` gains `append_str`, so exhaustive switches over the
   operation need a new case; `PATCH_OPERATIONS` lists all operations.
 - A root-path `append` now pushes onto an array root instead of being skipped.
-- A patch path longer than `MAX_PATCH_PATH_DEPTH` (128 segments), or more than
-  `maxStreamBytes` of `StreamPatch` messages in one stream, drops the stream
-  with a `ProtocolError`.
+- A patch whose path length plus value depth exceeds `MAX_PATCH_PATH_DEPTH`
+  (128), or more than `maxStreamBytes` of `StreamPatch` messages in one stream,
+  drops the stream with a `ProtocolError`. A message longer than
+  `maxStreamBytes` is rejected before it is parsed.
 - A throwing `frame` listener now fails the stream with a `StreamError`
   instead of leaving it pending until the timeout.
 - `Complete.total_frames` counts the skeleton, the patch frames and the Complete
@@ -292,7 +293,8 @@ Server requirements (Rust side):
 - `onRender` and the `skeleton_ready`/`patch_applied` events receive the
   reconstructor's live state (typed `DeepReadonly`) by default; set
   `stateDelivery: 'snapshot'` for an independent copy per frame.
-- `engines.node` is `>=22`.
+- `engines.node` is `^22.20.0 || >=24.5.0` (see Requirements below).
+- An invalid `maxStreamBytes` throws a `ConfigurationError`.
 
 ### Server-Sent Events
 
@@ -304,6 +306,23 @@ const client = new PJSClient({
   transport: 'sse'
 });
 ```
+
+**Receive limits (all transports):**
+
+- `maxStreamBytes` must be a positive safe integer; anything else throws a
+  `ConfigurationError` when the client is created.
+- The SSE `error` event is charged to `maxStreamBytes` like any data event;
+  exceeding it ends the stream with a `ProtocolError`.
+- Patch nesting is bounded at 128 levels: the path length plus the depth of the
+  value. Deeper patches are rejected (WebSocket), skipped (reconstructor) or
+  reported as `success: false` (skeleton).
+
+**Limits the client cannot enforce (platform behavior):**
+
+- `EventSource` buffers a whole event before it delivers it, so a single
+  oversized SSE event is held in memory before `maxStreamBytes` can reject it.
+- The REST transport reads `response.json()`, which is bounded only by
+  `timeout`, not by `maxStreamBytes`.
 
 ## 🎨 Advanced Examples
 
@@ -503,7 +522,9 @@ npm run dev
 
 ## 📋 Requirements
 
-- **Node.js**: 22.0.0 or higher
+- **Node.js**: `^22.20.0 || >=24.5.0`. These releases bundle OpenSSL 3.5, which
+  negotiates the hybrid post-quantum key exchange `X25519MLKEM768` in TLS by
+  default; older Node versions fall back to classical key exchange.
 - **TypeScript**: 5.0+ (for TypeScript projects)
 - **Modern Browser**: ES2020 support required
 

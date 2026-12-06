@@ -10,7 +10,7 @@
 import { ConnectResult, StreamOptions, Transport } from './base.js';
 import { isRecord } from './json-record.js';
 import { StreamByteBudget, utf8ByteLength } from './limits.js';
-import { formatJsonPath, JsonPathSegment } from '../core/json-path.js';
+import { exceedsPatchDepth, formatJsonPath, JsonPathSegment } from '../core/json-path.js';
 import {
   Frame,
   FrameType,
@@ -83,6 +83,9 @@ function parsePatchMessage(data: Record<string, unknown>): ParsedPatchMessage | 
     if (!isPatchOperationKind(operation)) return `StreamPatch has unknown operation: ${String(operation)}`;
     if (segments === null) {
       return `StreamPatch path must be at most ${MAX_PATCH_PATH_DEPTH} strings or non-negative integers`;
+    }
+    if (exceedsPatchDepth(segments.length, value)) {
+      return `StreamPatch path plus value nest deeper than ${MAX_PATCH_PATH_DEPTH} levels`;
     }
     operations.push({ operation, path: formatJsonPath(segments), value });
   }
@@ -274,6 +277,16 @@ export class WebSocketTransport extends Transport {
 
   private handleMessage(raw: unknown): void {
     if (typeof raw !== 'string') return;
+    // UTF-16 length never exceeds the UTF-8 byte count, so no message that fits the per-stream cap is refused here.
+    if (raw.length > this.config.maxStreamBytes) {
+      const stream = this.active;
+      if (stream) {
+        this.failProtocol(stream, stream.budget.overflowMessage, { sessionId: stream.sessionId });
+      } else if (this.config.debug) {
+        console.log('[PJS WebSocket] Dropped an oversized message with no active stream');
+      }
+      return;
+    }
     let message: unknown;
     try {
       message = JSON.parse(raw);
@@ -373,6 +386,13 @@ export class WebSocketTransport extends Transport {
         stream_id: stream.sessionId,
         total_frames: stream.patchFrames + 2
       });
+    } catch (error) {
+      this.reportListenerFailure(new PJSError(
+        PJSErrorType.StreamError,
+        'Frame listener threw',
+        { sessionId: stream.sessionId },
+        error as Error
+      ));
     } finally {
       stream.resolve();
     }

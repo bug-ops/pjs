@@ -87,7 +87,7 @@ By default `X-Forwarded-For` and `X-Real-IP` shall be ignored. When `TrustedProx
 
 ### FR-007 Token authentication (`JwtAuthLayer<V: TokenVerifier>`)
 
-`JwtAuthLayer<V: TokenVerifier>` (compiled with `http-server`) shall validate `Authorization: Bearer <token>` through the open `TokenVerifier` trait; failure returns the same 401 body; `OPTIONS` passes. The `jsonwebtoken` adapter `JsonWebTokenVerifier<C>` (feature `http-auth-jwt`) takes a caller-supplied `DecodingKey` and `Validation`; claims are discarded (details in [[007-http-auth-middleware/spec|007]]). Status: implemented as a standalone tower layer; not accepted by `create_pjs_router_with_auth*` (typed to `ApiKeyAuthLayer`), so it must be applied manually.
+`JwtAuthLayer<V: TokenVerifier>` (compiled with `http-server`) shall validate `Authorization: Bearer <token>` through the open `TokenVerifier` trait; failure returns the same 401 body; `OPTIONS` passes. The `jsonwebtoken` adapter `JsonWebTokenVerifier<C>` (feature `http-auth-jwt`) takes a caller-supplied `DecodingKey` and `Validation`; claims are discarded (details in [[007-http-auth-middleware/spec|007]]). With `http-auth-ml-dsa`, `MlDsaVerifier` is an alternative `TokenVerifier` for RFC 9964 ML-DSA tokens. Status: implemented as a standalone tower layer; not accepted by `create_pjs_router_with_auth*` (typed to `ApiKeyAuthLayer`), so it must be applied manually.
 
 ## Non-Functional Requirements
 
@@ -98,7 +98,7 @@ By default `X-Forwarded-For` and `X-Real-IP` shall be ignored. When `TrustedProx
 
 ## Data Model
 
-`TrustedProxyConfig`, `RateLimitMiddleware`/`RateLimitService`, `ApiKeyConfig`, `ApiKeyAuthLayer`/`ApiKeyAuthService`, `AuthConfigError`, `TokenVerifier`, `TokenRejected`, `JwtAuthLayer<V>`, `JsonWebTokenVerifier<C>`, `NoCryptoProvider`; core limiter types `ClientRateLimiter`, `RateLimitGuard`, `RateLimitError { LimitExceeded, ConnectionLimitExceeded, FrameTooLarge, CapacityExceeded }` in `security::rate_limit`.
+`TrustedProxyConfig`, `RateLimitMiddleware`/`RateLimitService`, `ApiKeyConfig`, `ApiKeyAuthLayer`/`ApiKeyAuthService`, `AuthConfigError`, `TokenVerifier`, `TokenRejected`, `JwtAuthLayer<V>`, `JsonWebTokenVerifier<C>` and `JsonWebTokenVerifierError { NoCryptoProvider, HmacSecretTooShort }` (`http-auth-jwt`); with `http-auth-ml-dsa`: `MlDsaVerifier`, `MlDsaSigningKey`, `MlDsaPublicKey`, `MlDsaAlgorithm`, `MlDsaKeyError`, `MlDsaSignError`, `JwkProblem` (see [[007-http-auth-middleware/spec|007]] FR-008); core limiter types `ClientRateLimiter`, `RateLimitGuard`, `RateLimitError { LimitExceeded, ConnectionLimitExceeded, FrameTooLarge, CapacityExceeded }` in `security::rate_limit`.
 
 ## Edge Cases and Errors
 

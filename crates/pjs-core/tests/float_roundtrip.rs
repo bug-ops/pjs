@@ -5,7 +5,10 @@
 //! bit for bit. Without it the default parser may be 1 ULP off; those literals
 //! are pinned below (found with a throwaway search against serde_json 1.0.154:
 //! each one decodes 1 ULP away from `str::parse::<f64>` without the feature).
-#![cfg(feature = "float-roundtrip")]
+#![cfg(all(
+    feature = "float-roundtrip",
+    any(feature = "websocket-client", feature = "websocket-server")
+))]
 #![expect(
     clippy::expect_used,
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"

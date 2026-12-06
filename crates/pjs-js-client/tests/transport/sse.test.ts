@@ -34,7 +34,9 @@ class RecordingEventSource extends EventTarget {
   }
 
   emitNamed(type: string, data: string): void {
-    this.dispatchEvent(new MessageEvent(type, { data }));
+    const event = new MessageEvent(type, { data });
+    if (type === 'error') this.onerror?.(event);
+    this.dispatchEvent(event);
   }
 }
 

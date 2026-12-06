@@ -83,7 +83,7 @@ Status: done. Test: `test_per_bucket_limit_enforcement`.
 
 ### FR-040-009 Cleanup
 
-`BufferPool::cleanup()` shall free idle buffers older than `buffer_ttl` since last use, remove buckets that are empty and not accessed within the TTL, and return `CleanupStats { freed_buffers, freed_memory }`. Each freed buffer releases its charge from the live bytes. It is never invoked automatically.
+`BufferPool::cleanup()` shall free idle buffers older than `buffer_ttl` since last use, remove buckets that are empty and not accessed within the TTL, and return `CleanupStats { freed_buffers, freed_memory }`. Each freed buffer releases its charge from the live bytes. It is never invoked automatically. `cleanup()` delegates to the private `cleanup_at(now)` (a test seam). TTL boundary semantics: a buffer is freed only when its idle age is strictly greater than `buffer_ttl` (age == ttl is kept, ttl + 1 ns is freed); an empty bucket is removed when its age is at least `buffer_ttl` (age ttl - 1 ns is kept, age == ttl is removed).
 Status: done.
 
 ### FR-040-010 Configuration
@@ -115,6 +115,8 @@ Status: done (#790).
 
 ## Non-Functional Requirements
 
+- NFR-TEST-040-002: `tests/buffer_pool_concurrency_acceptance.rs` runs 8 threads behind barriers for 50 rounds and asserts live bytes never exceed `max_total_memory`, statistics stay consistent and the full budget is available after eviction (#786).
+
 - NFR-SEC-040-001: `pjson-rs` denies `unsafe_code` crate-wide (see [[059-crate-api-errors-features/spec|059]]); `parser::buffer_pool` opts in with `#[expect(unsafe_code, reason)]`; every `unsafe` block carries a `SAFETY` comment and `unsafe_op_in_unsafe_fn` is denied. The remaining `unsafe` is the `SimdAligned` allocator impl and `set_len`.
 - NFR-SEC-040-002: size arithmetic uses checked operations (FR-040-003/004); regression tests exist for `usize::MAX` and the wraparound boundary.
 - NFR-PERF-040-001: `acquire` is O(1) with a single stats lock and no thread-pool fan-out; pooled reuse avoids allocation; covered by the cache-hit counters in tests and by `crates/pjs-bench/benches/buffer_pool.rs` (a regression above 10 percent is a defect).
@@ -125,7 +127,7 @@ Status: done (#790).
 | Type | Notes |
 |---|---|
 | `SimdAligned` | `align`; `Debug + Clone + Copy`; `unsafe impl Allocator` over `Global` |
-| `AlignedBuffer` | `bytes: Vec<u8, SimdAligned>`, timestamps; `Send + Sync` derived, no manual impl; `Clone` deep-copies |
+| `AlignedBuffer` | `bytes: Vec<u8, SimdAligned>`, timestamps; `Send + Sync` derived, no manual impl; not `Clone` (the impl and its panic path were removed in #818, with no `try_clone` replacement) |
 | `BufferPool` | `Arc<DashMap<BufferSize, BufferBucket>>`, `PoolConfig`, `Arc<parking_lot::Mutex<PoolStats>>`, `Arc<MemoryBudget>` (atomic live and peak bytes) |
 | `PooledBuffer` | owns `Option<AlignedBuffer>` plus the pool handle; `buffer()`/`buffer_mut()` return `Option` |
 | `PoolConfig` | `max_buffers_per_bucket`, `max_total_memory`, `buffer_ttl`, `track_stats`, `simd_alignment`, `SecurityValidator` |
@@ -157,7 +159,6 @@ Status: done (#790).
 
 ## Open Questions
 
-- `AlignedBuffer::clone` uses `.expect("Failed to clone buffer")`, a panic path on allocation failure.
 - `BufferLimits::max_pool_size` exists in the security config presets but is not read by `BufferPool`.
 - `PooledBuffer::buffer()`/`buffer_mut()` return `Option` although the inner value is always `Some` until drop.
 - A dropped buffer is pooled without checking `max_total_memory` or its TTL; only `cleanup()` removes stale buffers, and nothing calls it.
