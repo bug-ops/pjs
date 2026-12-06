@@ -395,7 +395,7 @@ Closes #123
    - Tests (Linux, macOS, Windows; system allocator and `mimalloc`)
    - Feature matrix (`cargo hack --each-feature`)
    - MSRV checks: 1.89 for `pjson-rs-domain` and `pjs-wasm`, 1.100 for `pjson-rs`
-   - Miri on the `unsafe` code in `parser::buffer_pool` and `parser::aligned_alloc`
+   - Miri on the `unsafe` code in `parser::buffer_pool`
    - Fuzz seed replay (`fuzz` job)
    - Coverage upload (informational)
    - Security scanning (OSV, `cargo deny`)

@@ -36,7 +36,7 @@ verified: 2026-11-15
 
 **Goal.** `GET /pjs/sessions/{sid}/streams/{stid}/frames/stream` serializes one already-materialised page of frames one frame at a time; `StreamFormat::from_accept_header` selects the format per RFC 9110.
 
-**Out of scope.** Live tail or subscription (needs a `FrameSourceGat`-backed port that does not exist in production); binary wire format; `retry:`/`Last-Event-ID`; WebSocket push ([[066-websocket-server-transport/spec|066]]).
+**Out of scope.** Live tail or subscription (needs a frame-source port that does not exist); binary wire format; `retry:`/`Last-Event-ID`; WebSocket push ([[066-websocket-server-transport/spec|066]]).
 
 Feature gate: `http-server` (deps `async-stream`, `headers-accept`, `mediatype`).
 

@@ -3,7 +3,7 @@ tags:
   - sdd
   - delta
 created: 2026-12-06
-status: open
+status: merged
 related:
   - "[[052-domain-gat-ports/spec|spec]]"
   - "[[054-domain-services/spec|054]]"
@@ -13,7 +13,7 @@ related:
 
 # Delta: rpitit-ports-dead-port-removal
 
-Issues #806 (stable return-position `impl Trait` in traits, MSRV 1.100) and #807 (dead ports removed). Open until the batch PR merges; then applied to [[052-domain-gat-ports/spec|spec]] and moved to `changes/archive/`.
+Issues #806 (stable return-position `impl Trait` in traits, MSRV 1.100) and #807 (dead ports removed). Merged into [[052-domain-gat-ports/spec|spec]] on 2026-12-06.
 
 ## MODIFIED
 - FR-001: `gat_port!` shall emit `pub trait X: Send + Sync` with, per `async fn m(..) -> T;`, the method `fn m(..) -> impl ::core::future::Future<Output = DomainResult<T>> + ::core::marker::Send;` (RPITIT, stable). There are no associated `MFuture` types, no `#![feature(impl_trait_in_assoc_type)]` and no `pastey` re-export (`pjson_rs::__pastey` is removed). Implementors may write `async fn m(..)`. The `&self` and `&mut self` receivers stay supported; every method still returns `DomainResult<T>`.
@@ -39,4 +39,4 @@ Issues #806 (stable return-position `impl Trait` in traits, MSRV 1.100) and #807
 - Frontmatter `code`: `domain/ports/writer.rs`.
 
 ## Deviations
-none yet.
+none.

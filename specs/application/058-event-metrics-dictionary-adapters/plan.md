@@ -29,7 +29,6 @@ flowchart LR
   DS --> CORP[corpus Mutex per session]
   DS --> OC[OnceCell dictionary]
   DS --> BD[CompressionBombDetector]
-  MC[InMemoryMetricsCollector] -.unused.-> CH
 ```
 
 ## Design decisions
@@ -40,7 +39,7 @@ flowchart LR
 - Metrics collector uses `parking_lot::RwLock` over plain maps (simple, not lock-free).
 
 ## Public API surface
-`infrastructure::{InMemoryEventPublisher, StoredEvent, InMemoryMetricsCollector, PerformanceMetrics, SessionMetrics, StreamMetrics, TimestampedMetrics}`; `infrastructure::repositories::InMemoryDictionaryStore` (feature `compression`); `infrastructure::bounded_channel::{byte_bounded_channel, ByteBoundedSender, Envelope, SendError, TrySendError}`.
+`infrastructure::{InMemoryEventPublisher, StoredEvent}`; `infrastructure::repositories::InMemoryDictionaryStore` (feature `compression`); `infrastructure::bounded_channel::{byte_bounded_channel, ByteBoundedSender, Envelope, SendError, TrySendError}`.
 
 ## Contracts
 
@@ -53,7 +52,7 @@ flowchart LR
 | `InMemoryDictionaryStore::train_if_ready` | feature on | at most one training per session | skips oversized/over-budget samples silently |
 | `get_dictionary` | none | `Some` only after training or `register` | `None` for unknown session |
 | `cleanup_expired(ttl)` | none | idle sessions removed, byte counter resynced | concurrent training sessions keep their reservation |
-| `InMemoryMetricsCollector::increment_counter` | none | known name updated | unknown name ignored silently |
+| `events_by_type(kind)` | a `DomainEventKind` | exactly the stored events of that kind | none stored: empty vector |
 
 ## Testing strategy
 - Unit tests in each file; eviction race hook (`EVICTION_RACE_HOOK`, `cfg(test)`) for deterministic interleaving.

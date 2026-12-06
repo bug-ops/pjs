@@ -3,7 +3,7 @@ tags:
   - sdd
   - delta
 created: 2026-12-06
-status: open
+status: merged
 related:
   - "[[045-priority-stream-planning/spec|spec]]"
   - "[[067-websocket-wire-protocol/spec|067]]"
@@ -11,7 +11,7 @@ related:
 
 # Delta: analyze-depth-bound
 
-Issue #782. `PriorityStreamer::analyze` recursed without a bound over untrusted documents. Open until the batch PR merges.
+Issue #782. `PriorityStreamer::analyze` recursed without a bound over untrusted documents. Merged into [[045-priority-stream-planning/spec|spec]] on 2026-12-06.
 
 ## ADDED
 - FR-011 Depth bound: `analyze` shall begin with an iterative depth probe (no recursion). When the container nesting depth D (the root container is depth 1) exceeds `MAX_PATCH_PATH_DEPTH` (128), it shall return `Err(PlanRejected(PlanError::PathTooDeep { depth: D, max: MAX_PATCH_PATH_DEPTH }))` without entering the recursive walk. A document of depth 128 or less is never rejected for depth, and anything `serde_json::from_str` accepts by default (recursion limit 128) passes.
@@ -26,4 +26,4 @@ Issue #782. `PriorityStreamer::analyze` recursed without a bound over untrusted 
 - Edge case row "`analyze` error": `analyze` returns `Err` for a document nested deeper than 128 containers (`PathTooDeep`).
 
 ## Deviations
-none yet.
+none.

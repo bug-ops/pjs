@@ -23,7 +23,7 @@ code:
   - crates/pjs-core/tests/stream_session_comprehensive.rs
   - crates/pjs-domain/src/events/mod.rs
   - crates/pjs-domain/src/entities/stream.rs
-verified: 2026-11-15
+verified: 2026-12-06
 ---
 
 # Spec 053: StreamSession Aggregate
@@ -69,8 +69,8 @@ stateDiagram-v2
 ```
 
 - `activate()` shall succeed only from `Initializing` and emit `SessionActivated`; otherwise `DomainError::InvalidStateTransition`.
-- `close()` shall succeed only from `Active`, cancel every active stream (best effort), set `Completed`, set `completed_at`, emit `SessionClosed`. `SessionState::Closing` is assigned and overwritten inside the same call and is never observable.
-- `force_close_expired()` shall return `Ok(false)` if not expired; otherwise set `Failed` from any state, drain (remove) all streams after cancelling them, emit `SessionTimedOut { original_state, timeout_duration }` and return `Ok(true)`.
+- `close()` shall succeed only from `Active`, cancel every active stream and emit exactly one `StreamCancelled` per stream that was active (streams already terminal get none), set `Completed`, set `completed_at`, then emit `SessionClosed` (#808). `SessionState::Closing` is assigned and overwritten inside the same call and is never observable.
+- `force_close_expired()` shall return `Ok(false)` if not expired; otherwise set `Failed` from any state, drain (remove) all streams, cancelling those that `is_active()` and emitting one `StreamCancelled` for each, then emit `SessionTimedOut { original_state, timeout_duration }` and return `Ok(true)`.
 - `is_active()` shall be `state == Active && !is_expired()`; `is_expired()` is `now > expires_at`.
 Code: `stream_session.rs`. `SessionState` is `#[non_exhaustive]` in `pjs-domain`.
 
@@ -142,8 +142,8 @@ Code: `health_check`.
 - Never: call `Stream` mutators from handlers or adapters; bypass `take_events` inside `*_atomic` repository methods.
 
 ## 9. Open Questions
-- `close()` cancels streams but does not decrement `stats.active_streams`, emit `StreamCancelled`, or count them in `failed_streams`; `force_close_expired()` removes streams but leaves stats unchanged. [NEEDS CLARIFICATION: intended?]
-- `fail_stream`, `force_close_expired`, `extend_timeout` and the `SessionExpired` event have no production caller or emitter; nothing sweeps expired sessions (see [[057-in-memory-repositories/spec|057]]).
+- `close()` cancels streams but does not decrement `stats.active_streams` or count them in `failed_streams`; `force_close_expired()` removes streams but leaves stats unchanged. [NEEDS CLARIFICATION: intended?]
+- `fail_stream`, `force_close_expired` and `extend_timeout` have no production caller; nothing sweeps expired sessions (see [[057-in-memory-repositories/spec|057]]).
 - `SessionConfig` fields are `pub`; both `max_concurrent_streams` (`MaxConcurrentStreams`, 1..=1000, #769) and the timeout range are typed.
 - `client_info`, `user_agent`, `ip_address` are `Option<String>` (primitive obsession).
 - `pending_events` is unbounded if no caller drains it; only `*_atomic` methods and `save_and_publish` drain.

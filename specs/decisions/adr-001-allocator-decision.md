@@ -16,7 +16,7 @@ issue: "#160"
 pr: "#171"
 code:
   - crates/pjs-core/src/global_alloc.rs
-  - crates/pjs-core/src/parser/aligned_alloc.rs
+  - crates/pjs-core/src/parser/buffer_pool/simd_aligned.rs
   - crates/pjs-core/src/parser/buffer_pool.rs
   - crates/pjs-core/Cargo.toml
   - .github/workflows/ci.yml
@@ -80,7 +80,7 @@ The deciding factor was uniform platform support. No project benchmark backs eit
 | Diagnostics | `pjson_rs::global_allocator_name() -> &'static str` returns `"mimalloc"` or `"system"`; re-exported in `crates/pjs-core/src/lib.rs`; tested in `crates/pjs-core/tests/parser_allocator_comprehensive.rs` (`test_global_allocator_name`) |
 | Feature | `mimalloc = ["dep:mimalloc"]` in `crates/pjs-core/Cargo.toml`; not in `default` (default = `simd-auto`, `schema-validation`, `compression`, `http-server`, `websocket-server`, `websocket-client`); `cargo-machete` ignore entry for `mimalloc` |
 | Removed | no `jemalloc`, `tikv-jemalloc*`, `libmimalloc-sys` in any `Cargo.toml`; no `extern crate` linkage in `lib.rs` |
-| Aligned allocator | `crates/pjs-core/src/parser/aligned_alloc.rs`: zero-sized `AlignedAllocator`, `aligned_allocator()` singleton accessor; used three times in `parser/buffer_pool.rs`; re-exported from `parser/mod.rs` |
+| Aligned allocator | `crates/pjs-core/src/parser/buffer_pool/simd_aligned.rs`: `SimdAligned`, an `Allocator` over `Global` backing `AlignedBuffer` (replaced the zero-sized `AlignedAllocator` of `parser/aligned_alloc.rs`, #790, see [[040-buffer-pool-aligned-alloc/spec\|040]]) |
 | Library-consumer caveat | `global_alloc.rs` module docs: enabling `mimalloc` in a binary that declares its own `#[global_allocator]` causes a link-time conflict |
 | WASM | `pjs-wasm` depends only on `pjson-rs-domain`; the feature is also cfg-guarded |
 | CI | `.github/workflows/ci.yml`: `build` matrix `os x [system, mimalloc]`; `extra_features: ",mimalloc"` for the mimalloc leg; `cargo nextest archive --workspace --exclude pjs-wasm --features "default${{ matrix.extra_features }}" --lib --bins`; `test` matrix `os x allocator x partition 1..4` (24 jobs) |

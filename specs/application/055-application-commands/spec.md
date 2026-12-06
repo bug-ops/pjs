@@ -57,7 +57,7 @@ The crate shall define `CreateSessionCommand { config: SessionConfig, client_inf
 Code: `application/commands/mod.rs`.
 
 ### FR-002 GAT handler traits
-`CommandHandlerGat<TCommand>` shall declare `type Response`, `type HandleFuture<'a>: Future<Output = ApplicationResult<Self::Response>> + Send + 'a` and `fn handle(&self, TCommand)`. `SessionCommandHandler<R, P, F = InMemoryFrameStore>` shall implement it for all seven commands, with `R: StreamRepositoryGat`, `P: EventPublisherGat`, `F: FrameStoreGat`. Responses: `SessionId`, `StreamId`, `()`, `Vec<Frame>`.
+`CommandHandlerGat<TCommand>` shall declare `type Response` and `fn handle(&self, command: TCommand) -> impl Future<Output = ApplicationResult<Self::Response>> + Send;` (return-position `impl Trait` in traits, stable, #806; implementors write `async fn handle`). `SessionCommandHandler<R, P, F = InMemoryFrameStore>` shall implement it for all seven commands, with `R: StreamRepositoryGat`, `P: EventPublisherGat`, `F: FrameStoreGat`. Responses: `SessionId`, `StreamId`, `()`, `Vec<Frame>`.
 Code: `application/handlers/mod.rs`, `command_handlers.rs`.
 
 ### FR-003 Construction

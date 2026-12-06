@@ -20,7 +20,7 @@ related:
 code:
   - .github/workflows/ci.yml
   - crates/pjs-js-client/package.json
-verified: 2026-11-15
+verified: 2026-12-06
 ---
 
 # Spec 022: CI Enforcement for pjs-js-client npm Tests
@@ -28,13 +28,14 @@ verified: 2026-11-15
 > [!info] Verification (2026-11-15)
 > **State: implemented.** Issue #180 CLOSED 2026-04-28; job added by PR #192 (`dce0e2b`), extended by PR #351 (typecheck step, `wasm-types-drift` job) and #389.
 >
-> Evidence: `.github/workflows/ci.yml` job `js-client-test` (runs `npm ci`, `npm run typecheck`, `npm test` in `crates/pjs-js-client`), listed in `ci-success` `needs` and in its `check` script.
+> Evidence: `.github/workflows/ci.yml` job `js-client-test` (runs `npm ci --ignore-scripts`, `npm run typecheck`, `npm run lint`, `npm test`, `npm run build` and the cross-stack suite in `crates/pjs-js-client`), listed in `ci-success` `needs` and in its `check` script.
 >
 > Drift from original spec:
 > - Node version was 20 (spec said 22), now a 22/24 matrix (#743); actions are pinned to commit SHAs.
 > - `needs: [changes, wasm-build]`: the job downloads the real `wasm-build-web` artifact into `crates/pjs-wasm/pkg` instead of mocking `pjs-wasm` in Jest (spec Option 1). Gate condition adds `needs.changes.outputs.wasm == 'true'` to the `js` filter, so WASM-only PRs also run it.
 > - No `continue-on-error` on the job; #178 was fixed in the same PR #192.
 > - `tsc --noEmit` runs as `npm run typecheck`, not a bare `npx` call.
+> - Supply chain (#776, #803): `typedoc`, the `docs` script and the nested typedoc override are removed (`npm audit` leaves no dev `minimatch` 10 path); overrides are `cross-spawn ^7.1.0`, `glob ^14.0.7`, `minimatch ^11.0.10`; `ws` is a peer dependency `^8.23.0` and a dev dependency `^8.23.1`.
 > - Node policy updated by #743: `js-client-test` runs a Node 22 and 24 matrix; the WASM Node jobs run Node 24.
 
 ## Problem

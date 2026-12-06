@@ -3,7 +3,7 @@ tags:
   - sdd
   - delta
 created: 2026-12-06
-status: open
+status: merged
 related:
   - "[[053-stream-session-aggregate/spec|spec]]"
   - "[[044-domain-entities-events-priority-heuristic/spec|044]]"
@@ -11,7 +11,7 @@ related:
 
 # Delta: close-emits-stream-cancelled
 
-Issue #808. A session close cancelled streams without telling subscribers. Open until the batch PR merges.
+Issue #808. A session close cancelled streams without telling subscribers. Merged into [[053-stream-session-aggregate/spec|spec]] on 2026-12-06.
 
 ## MODIFIED
 - `close()`: shall cancel every active stream and emit exactly one `StreamCancelled` per stream that was active, before `SessionClosed`. Streams already terminal (`Completed`, `Failed`, `Cancelled`) get no event.
@@ -22,4 +22,4 @@ Issue #808. A session close cancelled streams without telling subscribers. Open 
 - Open Question that `close()` does not emit `StreamCancelled` (resolved), and the mention of the `SessionExpired` event in the "no production caller" question.
 
 ## Deviations
-none yet.
+none.

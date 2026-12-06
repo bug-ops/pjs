@@ -3,7 +3,7 @@ tags:
   - sdd
   - delta
 created: 2026-12-06
-status: open
+status: merged
 related:
   - "[[054-domain-services/spec|spec]]"
   - "[[052-domain-gat-ports/spec|052]]"
@@ -11,7 +11,7 @@ related:
 
 # Delta: remove-gat-orchestrator
 
-Issue #807. `GatStreamingOrchestrator` had no caller and simulated processing. Open until the batch PR merges.
+Issue #807. `GatStreamingOrchestrator` had no caller and simulated processing. Merged into [[054-domain-services/spec|spec]] on 2026-12-06.
 
 ## MODIFIED
 - Overview Goal: document `domain::services::ValidationService` only. Frontmatter aliases and `code` drop `gat_orchestrator.rs`.
@@ -24,4 +24,4 @@ Issue #807. `GatStreamingOrchestrator` had no caller and simulated processing. O
 - Agent boundary "wiring the orchestrator into HTTP/WebSocket".
 
 ## Deviations
-none yet.
+none.

@@ -3,7 +3,7 @@ tags:
   - sdd
   - delta
 created: 2026-12-06
-status: open
+status: merged
 related:
   - "[[059-crate-api-errors-features/spec|spec]]"
   - "[[052-domain-gat-ports/spec|052]]"
@@ -13,7 +13,7 @@ related:
 
 # Delta: stable-ports-msrv-1100-unsafe-gate
 
-Issues #806, #807, #809, #795. Constitution sections I, II and III were amended with it (approved by the maintainer). Open until the batch PR merges.
+Issues #806, #807, #809, #795. Constitution sections I, II and III were amended with it (approved by the maintainer). Merged into [[059-crate-api-errors-features/spec|spec]] on 2026-12-06.
 
 ## MODIFIED
 - FR-001 Crate-level attributes: the crate no longer enables `#![feature(impl_trait_in_assoc_type)]` or `feature(once_cell_try)`; it builds without nightly features. It adds `#![deny(unsafe_code)]` (a module that needs `unsafe` opts in with `#[expect(unsafe_code, reason = "...")]`; `parser::buffer_pool` is the first) next to `#![warn(rust_2018_idioms)]`, `#![warn(missing_docs)]` and `#![deny(unsafe_op_in_unsafe_fn)]`. A workspace `[workspace.lints]` table sets `allow_attributes` and `allow_attributes_without_reason` to deny and `unwrap_used`, `expect_used`, `undocumented_unsafe_blocks`, `multiple_unsafe_ops_per_block` to warn; `#[allow(...)]` is replaced by `#[expect(..., reason = "...")]`; `clippy.toml` allows `unwrap` and `expect` in tests; `.cargo/config.toml` sets `build.warnings = "deny"`. `rust-toolchain.toml` keeps the dated nightly pin for tooling (078 FR-012).
@@ -26,4 +26,4 @@ Issues #806, #807, #809, #795. Constitution sections I, II and III were amended 
 - Claim in the Verification callout that the crate is nightly-only for ports.
 
 ## Deviations
-none yet.
+none.

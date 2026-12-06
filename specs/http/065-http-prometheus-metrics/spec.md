@@ -19,7 +19,7 @@ code:
   - crates/pjs-core/src/infrastructure/http/metrics.rs
   - crates/pjs-core/src/infrastructure/http/axum_adapter.rs
   - crates/pjs-core/src/application/handlers/command_handlers.rs
-verified: 2026-11-18
+verified: 2026-12-06
 ---
 
 # Prometheus `/metrics` endpoint
@@ -35,7 +35,7 @@ verified: 2026-11-18
 
 **Out of scope.** Authentication of `/metrics`, `pjs_frames_total` for WebSocket frames.
 
-Feature gate: `metrics` = `http-server` + `metrics` + `metrics-exporter-prometheus`. It also enables `#![feature(once_cell_try)]` in `lib.rs` (nightly).
+Feature gate: `metrics` = `http-server` + `metrics` + `metrics-exporter-prometheus`. It needs no nightly feature gate (#806).
 
 ## User Stories
 
@@ -54,7 +54,7 @@ Every router builder that mounts `/metrics` shall call `install_global_recorder(
 
 ### FR-003 Recorder lifecycle
 
-`install_global_recorder()` shall store the first successful `PrometheusHandle` in a `OnceLock` and return clones thereafter; on failure nothing is cached and the next call retries; the raw error is logged once per process and the caller receives `PjsError::HttpError("failed to install metrics recorder")`.
+`install_global_recorder()` shall store the first successful `PrometheusHandle` in a `OnceLock` and return clones thereafter (a `RECORDER.get()` fast path, then a `static INSTALL: Mutex` slow path that re-checks, installs and sets); on failure nothing is cached and the next call retries; the raw error is logged once per process and the caller receives `PjsError::HttpError("failed to install metrics recorder")`.
 
 ### FR-006 Request series
 
@@ -62,7 +62,7 @@ A metrics middleware, applied as the last (outermost) layer of every router buil
 
 ### FR-007 Upkeep
 
-A background task shall run the recorder upkeep every 5 seconds; it starts the first time `install_global_recorder()` is called with a Tokio runtime current (a router built outside a runtime starts it at the latest on the first scrape, and the exporter buffers samples until then); `metrics_handler` also runs it before rendering.
+A named std thread (`pjs-metrics-upkeep`, independent of any Tokio runtime) shall run the recorder upkeep every 5 seconds. It is spawned exactly once per process, right after the first successful install, so a router built outside a runtime still drains samples (#784). Each pass runs the upkeep, then increments a static run counter (`UPKEEP_RUNS`, beside `RECORDER`), then sleeps, so the first pass does not wait a full interval. A spawn failure is logged once and scraping still drains; `metrics_handler` also runs the upkeep before rendering. Tests: a plain `#[test]` with no runtime current calls `install_for_router()` and sees the counter grow, and one with a 10 ms interval sees at least 2 runs within 1 s without `render()`.
 
 ### FR-008 State, WebSocket and transport series
 
@@ -117,7 +117,6 @@ On install failure the handler shall respond `500` with the fixed body `metrics 
 
 - `GET /pjs/stats` (`SystemStatsResponse`) is the other observability surface and is not Prometheus-backed.
 - Building a router claims the process-global recorder: an embedder that installs its own recorder must do so before building the router.
-- Gate `once_cell_try` makes the `metrics` feature nightly-only, which is already the project baseline.
 
 ## See Also
 

@@ -21,7 +21,7 @@ code:
   - crates/pjs-core/src/infrastructure/http/mod.rs
   - crates/pjs-core/tests/http_middleware_tests.rs
   - crates/pjs-core/Cargo.toml
-verified: 2026-11-15
+verified: 2026-12-06
 ---
 
 # Spec 007: HTTP Authentication Middleware for PJS Endpoints
@@ -51,9 +51,14 @@ Status: done (`ApiKeyAuthLayer` via `create_pjs_router_with_auth`).
 The layer shall read `Authorization: Bearer <token>` (first) or `X-PJS-API-Key: <token>`, trim ASCII whitespace, compare in constant time, and answer `401` with JSON `{"error":"Unauthorized"}` on missing or non-matching token.
 Status: done. Tests in `auth.rs`: `valid_bearer_token_returns_200`, `valid_x_pjs_api_key_returns_200`, `wrong_token_returns_401`, `missing_header_returns_401`, `options_bypasses_auth`, `extract_token_bearer_preferred_over_x_pjs`.
 
-### FR-003: Optional JWT middleware (`http-auth-jwt`)
-Verify `Authorization: Bearer <jwt>` via `jsonwebtoken`; reject invalid/expired with 401; forward claims as request extensions.
-Status: partial. Verification and 401 done (`Validation` supplied by caller decides expiry/audience/algorithm); claims forwarding open. No JWT unit or integration tests found (`rg Jwt crates/pjs-core/tests` is empty; module tests in `auth.rs` cover API key only).
+### FR-003: Pluggable bearer-token middleware (`JwtAuthLayer<V: TokenVerifier>`)
+`JwtAuthLayer<V: TokenVerifier>` (compiled with `http-server`) shall verify `Authorization: Bearer <token>` through the open `TokenVerifier` trait and reject with 401 and the generic body; `OPTIONS` bypasses it. The `jsonwebtoken` adapter `JsonWebTokenVerifier<C>::new(DecodingKey, Validation) -> Result<Self, NoCryptoProvider>` (feature `http-auth-jwt`; `jsonwebtoken` with the `aws_lc_rs` backend, no global provider install) returns `NoCryptoProvider` when `jsonwebtoken` has no process-default crypto provider, because verification would otherwise panic; `Validation` supplied by the caller decides expiry, audience and algorithm. `JwtConfig` was removed (#804).
+Status: partial. Verification, 401 and tests (a custom verifier accepts and rejects, the `OPTIONS` bypass, HS256 through the adapter) are done; forwarding claims as request extensions is open (claims are discarded).
+
+### FR-007: `TokenVerifier` trait
+`pub trait TokenVerifier: Send + Sync + 'static { fn verify(&self, token: &str) -> Result<(), TokenRejected>; }`. `verify` receives the raw Bearer value as UTF-8; `Err` yields 401 with `{"error":"Unauthorized"}`.
+Security note (module doc): HS256, HS384 and HS512 with a secret of at least 256 bits are symmetric and post-quantum safe; RS, PS, ES and EdDSA are classical-only. An RFC 9964 ML-DSA verifier is a follow-up to #804.
+Status: done.
 
 ### FR-004: Tower `Layer` composable with rate limit and tracing
 Status: done. `ApiKeyAuthLayer: Clone + Layer<S>`; `create_pjs_router_with_rate_limit_and_auth` puts rate limit outside auth (documented trade-off: unauthenticated floods consume rate-limit quota).
@@ -68,13 +73,13 @@ Status: done (public sub-router merged without the auth layer; covered by `tests
 
 - Constant-time comparison: met (`subtle::ConstantTimeEq`, HMAC tags).
 - No heap allocation for token comparison: token is borrowed from the header; each check allocates nothing beyond the HMAC state [NEEDS CLARIFICATION: not benchmarked].
-- `jsonwebtoken` only with `http-auth-jwt`: met (`http-auth-jwt = ["http-server", "dep:jsonwebtoken"]`).
+- `jsonwebtoken` only with `http-auth-jwt`: met (`http-auth-jwt = ["http-server", "dep:jsonwebtoken"]`); `TokenVerifier` and the layer need no extra dependency.
 - `Clone`: met.
 
 ## Open questions
 
 - Should factories accept a generic `Layer` so `JwtAuthLayer` can be used with `create_pjs_router_with_auth`?
-- Claims forwarding for JWT, and JWT tests (feature not exercised by default features).
+- Claims forwarding for JWT.
 - `ApiKeyAuthService::Future` is a boxed `dyn Future` per request.
 
 ## See Also

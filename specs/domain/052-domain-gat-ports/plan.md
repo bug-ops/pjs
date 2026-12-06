@@ -31,14 +31,13 @@ flowchart LR
 ```
 
 ## Design decisions
-- `gat_port!` generates `type XFuture<'a>: Future<Output = DomainResult<T>> + Send + 'a where Self: 'a` per method. Adapters implement with `impl Future` in associated types (`#![feature(impl_trait_in_assoc_type)]`, crate-level, nightly). Upstream stabilisation is tracked in issue #580.
-- Hand-written GAT traits (`MetricsCollectorGat`, `CacheGat`, `SessionTransactionGat`, `WriterFactoryGat`, `ConnectionMonitorGat`) exist where borrowed `&str` arguments or `Box<Self>` receivers do not fit the macro grammar.
+- `gat_port!` generates `fn m(..) -> impl ::core::future::Future<Output = DomainResult<T>> + ::core::marker::Send;` per method (return-position `impl Trait` in traits, stable; no crate-level feature gate). Adapters implement with `async fn`.
 - Atomic repository methods push the read-modify-write into the port so adapters can hold a per-key lock; the generic handler no longer does find-mutate-save (PR #472, #499).
-- Supporting types sit in `repositories.rs` and `writer.rs`; the trait definitions are all in `gat.rs` (re-exported through `ports/mod.rs`).
+- Supporting types sit in `repositories.rs`; the trait definitions are all in `gat.rs` (re-exported through `ports/mod.rs`).
 - `DictionaryStore` is intentionally outside `gat` and uses boxed futures to avoid `async-trait`.
 
 ## Public API surface
-`pjson_rs::domain::ports::*`: traits listed in spec FR-002..FR-008, `FrameStorePage`, `Pagination`, `SessionPagination`, `FramePagination`, `SessionSortField`, `FrameSortField`, `SortOrder`, `SessionQueryCriteria`, `SessionQueryResult`, `SessionHealthSnapshot`, `StreamFilter`, `StreamStatus`, `StreamMetadata`, `StreamStatistics`, `FrameQueryResult`, `CacheStatistics`, `WriterConfig`, `WriterMetrics`, `BackpressureStrategy`, `ConnectionState`, `ConnectionMetrics`, `DictionaryStore`, `DictionaryFuture`, `NoopDictionaryStore`, `TimeProvider`, `SystemTimeProvider`. At crate root only `EventPublisherGat`, `FrameSinkGat`, `FrameSinkGatExt`, `FrameSourceGat`, `StreamRepositoryGat`, `StreamStoreGat` are re-exported.
+`pjson_rs::domain::ports::*`: traits listed in spec FR-003..FR-006, `FrameStorePage`, `Pagination`, `SessionPagination`, `SessionSortField`, `SortOrder`, `SessionQueryCriteria`, `SessionQueryResult`, `SessionHealthSnapshot`, `StreamFilter`, `StreamTransition`, `StreamStatistics`, `DictionaryStore`, `DictionaryFuture`, `NoopDictionaryStore`, `TimeProvider`, `SystemTimeProvider`. At crate root only `EventPublisherGat`, `StreamRepositoryGat`, `StreamStoreGat` are re-exported.
 
 ## Contracts
 
@@ -54,7 +53,7 @@ flowchart LR
 | `DictionaryStore::train_if_ready` | none (not feature-gated) | corpus grows, trains once at `N_TRAIN` samples | best-effort: oversized or over-budget samples are skipped |
 
 ## Testing strategy
-- Unit tests in `gat.rs` (mock `FrameSinkGat`, extension trait), `macros.rs` (generated traits compile), `repositories.rs` (pagination, criteria, filter validation, serde of `SessionSortField`), `limits.rs` (const relations), `writer.rs`.
+- Unit tests in `gat.rs` (mock ports), `macros.rs` (generated traits compile), `repositories.rs` (pagination, criteria, filter validation, serde of `SessionSortField`), `limits.rs` (const relations).
 - Integration: `crates/pjs-core/tests/domain_ports_test.rs`, `tests/repositories_comprehensive.rs`.
 - Bench: `crates/pjs-bench/benches/gat_query_benchmarks.rs`.
 - No fuzz target covers ports.

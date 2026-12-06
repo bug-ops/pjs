@@ -59,7 +59,7 @@ The crate shall define `GetSessionQuery`, `GetActiveSessionsQuery { limit, offse
 Code: `application/queries/mod.rs`.
 
 ### FR-002 QueryHandlerGat
-`QueryHandlerGat<TQuery>` shall mirror `CommandHandlerGat` (GAT `HandleFuture`, `Response`). `SessionQueryHandler<R>` handles session queries, `StreamQueryHandler<R, S, F>` handles stream and frame queries, `SystemQueryHandler<R>` handles `GetSystemStatsQuery` (`with_start_time` injects the uptime origin).
+`QueryHandlerGat<TQuery>` shall mirror `CommandHandlerGat` (`type Response` and `fn handle(&self, query: TQuery) -> impl Future<Output = ApplicationResult<Self::Response>> + Send;`, no `HandleFuture`, #806). `SessionQueryHandler<R>` handles session queries, `StreamQueryHandler<R, S, F>` handles stream and frame queries, `SystemQueryHandler<R>` handles `GetSystemStatsQuery` (`with_start_time` injects the uptime origin).
 
 ### FR-003 Single-session queries
 `GetSessionQuery`, `GetSessionHealthQuery`, `GetSessionStatsQuery` shall call `find_session` and return `ApplicationError::NotFound("Session {id} not found")` when absent. Stats response carries `SessionStats`, stream count, active stream count, timestamps and `duration_ms`. Health response is `StreamSession::health_check()`.

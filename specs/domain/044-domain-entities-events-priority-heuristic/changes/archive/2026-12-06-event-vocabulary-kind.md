@@ -3,7 +3,7 @@ tags:
   - sdd
   - delta
 created: 2026-12-06
-status: open
+status: merged
 related:
   - "[[044-domain-entities-events-priority-heuristic/spec|spec]]"
   - "[[053-stream-session-aggregate/spec|053]]"
@@ -12,12 +12,13 @@ related:
 
 # Delta: event-vocabulary-kind
 
-Issue #808 (and `EventSubscriber` from #806). Wire-format change for `event_type`; it goes in CHANGELOG. Open until the batch PR merges.
+Issue #808 (and `EventSubscriber` from #806). Wire-format change for `event_type`; it goes in CHANGELOG. Merged into [[044-domain-entities-events-priority-heuristic/spec|spec]] on 2026-12-06.
 
 ## MODIFIED
-- FR-044-009 Domain events: `DomainEvent` has 10 variants (down from 20), serialised with the same snake_case `event_type` tag:
+- FR-044-009 Domain events: `DomainEvent` has 11 variants (down from 20), serialised with the same snake_case `event_type` tag:
   - session: `SessionActivated`, `SessionClosed`, `SessionTimedOut`, `SessionTimeoutExtended`;
-  - stream lifecycle: `StreamCreated`, `StreamStarted`, `StreamCompleted`, `StreamFailed { error }`, `StreamCancelled`, `StreamConfigUpdated`.
+  - stream lifecycle: `StreamCreated`, `StreamStarted`, `StreamCompleted`, `StreamFailed { error }`, `StreamCancelled`, `StreamConfigUpdated`;
+  - generation: `FramesBatched { frame_count }` (it is emitted, so it stays).
   - `SessionExpired` is merged into `SessionTimedOut`; `SessionTimedOut` becomes critical, so `is_critical()` is true for `StreamFailed` and `SessionTimedOut`.
   - `event_type()` stays and equals `self.kind().as_str()`.
 - FR-044-010: `EventSubscriber` declares `fn handle(&self, event: &DomainEvent) -> impl Future<Output = DomainResult<()>> + Send;` (RPITIT; no `HandleFuture` associated type).
@@ -32,7 +33,8 @@ Issue #808 (and `EventSubscriber` from #806). Wire-format change for `event_type
 
 ## REMOVED
 - Variants never constructed anywhere: `SessionExpired`, `SkeletonGenerated`, `PatchFramesGenerated`, `PriorityThresholdAdjusted`, `PerformanceMetricsRecorded`, `BackpressureReceived`, `StreamPaused`, `StreamResumed`, `CreditsUpdated` (9; #808). `StreamCancelled` stays and is now emitted.
-- Open Question that `DomainEvent` carries raw `u8` priorities and `usize` counts for the removed generation variants (the remaining variants carry neither).
+- Open Question that `DomainEvent` carries raw `u8` priorities (only `FramesBatched`'s `usize` count remains).
+- `serde_support::option_stream_id` (its only user was a removed variant).
 
 ## Deviations
-none yet.
+none.

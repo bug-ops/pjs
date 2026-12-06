@@ -3,7 +3,7 @@ tags:
   - sdd
   - delta
 created: 2026-12-06
-status: open
+status: merged
 related:
   - "[[058-event-metrics-dictionary-adapters/spec|spec]]"
   - "[[044-domain-entities-events-priority-heuristic/spec|044]]"
@@ -11,7 +11,7 @@ related:
 
 # Delta: remove-metrics-collector-event-kind
 
-Issues #807 (metrics collector removed) and #808 (typed event kinds). Open until the batch PR merges.
+Issues #807 (metrics collector removed) and #808 (typed event kinds). Merged into [[058-event-metrics-dictionary-adapters/spec|spec]] on 2026-12-06.
 
 ## MODIFIED
 - FR-005: `events_by_type(DomainEventKind)` returns exactly the stored events of that kind; the string overload is gone.
@@ -24,4 +24,4 @@ Issues #807 (metrics collector removed) and #808 (typed event kinds). Open until
 - Open Questions: the unused and unbounded collector, and "`StoredEvent.event_type` is a `String`" (resolved by `kind`).
 
 ## Deviations
-none yet.
+none.

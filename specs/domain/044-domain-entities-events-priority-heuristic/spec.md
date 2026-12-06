@@ -29,7 +29,7 @@ related:
   - "[[045-priority-stream-planning/spec]]"
   - "[[046-json-reconstruction/spec]]"
   - "[[070-wasm-bindings-api/spec]]"
-verified: 2026-11-18
+verified: 2026-12-06
 ---
 
 # Spec 044: Domain Entities, Events and Priority Heuristic
@@ -106,18 +106,23 @@ Status: done.
 
 ### FR-044-009 Domain events
 
-`DomainEvent` shall be a `#[non_exhaustive]` enum serialised with an `event_type` tag in `snake_case` and timestamped (`jiff::Timestamp`, serialised as RFC 3339 UTC with a `Z` suffix and the shortest exact fraction; `metadata()["timestamp"]` uses the same form), with these 20 variants:
-- session: `SessionActivated`, `SessionClosed`, `SessionExpired`, `SessionTimedOut`, `SessionTimeoutExtended`;
+`DomainEvent` shall be a `#[non_exhaustive]` enum serialised with an `event_type` tag in `snake_case` and timestamped (`jiff::Timestamp`, serialised as RFC 3339 UTC with a `Z` suffix and the shortest exact fraction; `metadata()["timestamp"]` uses the same form), with these 11 variants (every one is emitted by the aggregate; the 9 never-constructed variants `SessionExpired`, `SkeletonGenerated`, `PatchFramesGenerated`, `PriorityThresholdAdjusted`, `PerformanceMetricsRecorded`, `BackpressureReceived`, `StreamPaused`, `StreamResumed` and `CreditsUpdated` were removed in #808):
+- session: `SessionActivated`, `SessionClosed`, `SessionTimedOut`, `SessionTimeoutExtended`;
 - stream lifecycle: `StreamCreated`, `StreamStarted`, `StreamCompleted`, `StreamFailed { error }`, `StreamCancelled`, `StreamConfigUpdated`;
-- generation: `SkeletonGenerated { frame_size_bytes }`, `PatchFramesGenerated { frame_count, total_bytes, highest_priority }`, `FramesBatched { frame_count }`, `PriorityThresholdAdjusted { old_threshold, new_threshold, reason }`, `PerformanceMetricsRecorded { metrics }`;
-- flow control: `BackpressureReceived { stream_id: Option<_>, signal }`, `StreamPaused { reason }`, `StreamResumed { paused_duration_ms }`, `CreditsUpdated { available_credits, max_credits }`.
-Accessors: `session_id()`, `stream_id() -> Option`, `timestamp()`, `occurred_at()` (alias), `event_type() -> &'static str` (equal to the serde tag), `is_critical()` (`StreamFailed`, `SessionExpired`), `is_error()` (`StreamFailed`), `is_completion()` (`StreamCompleted`, `SessionClosed`), `metadata() -> HashMap<String,String>`.
+- generation: `FramesBatched { frame_count }`.
+`SessionTimedOut` is the only timeout event (the former `SessionExpired` was merged into it). `StreamCancelled` is emitted when a session close or forced timeout cancels an active stream (see [[053-stream-session-aggregate/spec|053]]).
+Accessors: `session_id()`, `stream_id() -> Option`, `timestamp()`, `occurred_at()` (alias), `kind() -> DomainEventKind`, `event_type() -> &'static str` (equal to `kind().as_str()` and to the serde tag), `is_critical()` (`StreamFailed`, `SessionTimedOut`), `is_error()` (`StreamFailed`), `is_completion()` (`StreamCompleted`, `SessionClosed`), `metadata() -> HashMap<String,String>`.
 Status: done.
 
 ### FR-044-010 Session state, event store, subscriber
 
-`SessionState` shall be `Initializing | Active | Closing | Completed | Failed` (`as_str`). The `EventStore` trait shall provide `append_events`, `get_events_for_session`, `get_events_for_stream`, `get_events_since` (all `Result<_, String>`); `InMemoryEventStore` implements it for tests. `EventId` wraps a UUID. `EventSubscriber` is a GAT-based trait (`handle(&self, &DomainEvent) -> HandleFuture`). `PerformanceMetrics`, `PriorityDistribution` (with `total_frames`, `as_percentages`, `from_counts`) and `PriorityPercentages` support the metrics event.
-Status: done. These items have no users outside `pjs-domain` (see Open Questions); `pjs-core` defines its own ports (`EventPublisherGat`, `EventStoreGat`).
+`SessionState` shall be `Initializing | Active | Closing | Completed | Failed` (`as_str`). The `EventStore` trait shall provide `append_events`, `get_events_for_session`, `get_events_for_stream`, `get_events_since` (all `Result<_, String>`); `InMemoryEventStore` implements it for tests. `EventId` wraps a UUID. `EventSubscriber` declares `fn handle(&self, event: &DomainEvent) -> impl Future<Output = DomainResult<()>> + Send;` (return-position `impl Trait` in traits, #806). `PriorityDistribution` (with `total_frames`, `as_percentages`, `from_counts`) and `PriorityPercentages` are standalone statistics types; the `events::PerformanceMetrics` payload was removed with its event (#808).
+Status: done. These items have no users outside `pjs-domain` (see Open Questions); `pjs-core` defines its own port (`EventPublisherGat`).
+
+### FR-044-012 Event kinds
+
+`DomainEventKind` shall be a `Copy` enum with one unit variant per `DomainEvent` variant and `as_str() -> &'static str` returning the serde `event_type` tag. `DomainEvent::kind()` is total: for every variant `serde_json::to_value(&e)["event_type"] == e.kind().as_str()` (property test). `InMemoryEventPublisher::events_by_type(kind)` and `StoredEvent.kind` use it instead of strings (#808).
+Status: done.
 
 ### FR-044-011 Priority heuristic
 
@@ -138,7 +143,7 @@ Status: done.
 
 ## Data Model
 
-`Frame`, `FrameType`, `FrameBody`, `FramePatch`, `Stream`, `StreamState`, `StreamConfig`, `StreamStats`, `StreamMap`, `DomainEvent`, `SessionState`, `PerformanceMetrics`, `PriorityDistribution`, `PriorityPercentages`, `EventStore`, `InMemoryEventStore`, `EventId`, `EventSubscriber`, `PriorityHeuristicConfig`, `ValueShape`, `FrameBody`, `compute_priority`.
+`Frame`, `FrameType`, `FrameBody`, `FramePatch`, `Stream`, `StreamState`, `StreamConfig`, `StreamStats`, `StreamMap`, `DomainEvent`, `DomainEventKind`, `SessionState`, `PriorityDistribution`, `PriorityPercentages`, `EventStore`, `InMemoryEventStore`, `EventId`, `EventSubscriber`, `PriorityHeuristicConfig`, `ValueShape`, `FrameBody`, `compute_priority`.
 
 ## Edge Cases and Errors
 
@@ -171,7 +176,7 @@ Status: done.
 - Patch order within one priority level is hash-map dependent (`HashMap` iteration then a stable sort by priority).
 - Patches treat whole arrays as leaf values, so array elements are never prioritised individually; the domain patch model is set-only (#751 narrowed to this; a domain-owned op type with a payload per op remains open).
 - `DomainEvent` deserialises without invariant checks (`Frame` and `Stream` validate since #752 and #753).
-- Events carry priorities as raw `u8` (`highest_priority`, `old_threshold`, `new_threshold`) and counts as `usize` (platform-width on the wire); `Priority` and fixed-width integers would be stricter.
+- `FramesBatched` carries its count as `usize` (platform-width on the wire); a fixed-width integer would be stricter.
 - `EventStore` returns `Result<_, String>` (stringly typed errors); `EventStore`, `InMemoryEventStore`, `EventId`, `EventSubscriber` are unused outside the domain crate.
 - `Stream::progress` is a frame-count heuristic, not a measure of delivered data.
 - `PriorityPercentages::default` is hand-written equivalent to a derive.

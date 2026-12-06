@@ -34,7 +34,7 @@ Security-critical code requiring complete test coverage.
 ## Unsafe Code Requirements
 
 - The workspace denies `unsafe_op_in_unsafe_fn`; every `unsafe` operation sits in an explicit block
-- 100% test coverage for unsafe code, plus Miri in CI for `parser::buffer_pool` and `parser::aligned_alloc`
+- 100% test coverage for unsafe code, plus Miri in CI for `parser::buffer_pool`
 - Document justification for each unsafe block
 - Minimize unsafe scope to smallest possible region
 

@@ -896,8 +896,8 @@ jobs:
       - name: Check pjson-rs MSRV
         run: cargo +1.100 check -p pjson-rs --all-features --all-targets --locked
 
-  # Machine-checks the SAFETY invariants of the only `unsafe` in pjs-core
-  # (raw alloc/realloc/dealloc, Send/Sync impls, set_len).
+  # Machine-checks the SAFETY invariants of the `unsafe` in pjs-core's
+  # parser::buffer_pool (set_len over a Vec with the SimdAligned allocator).
   miri:
     name: Miri (buffer_pool)
     runs-on: ubuntu-latest

@@ -10,7 +10,7 @@ The plan below has been carried out. Where it differs from the plan, the code is
 
 - `crates/pjs-domain` is published as `pjson-rs-domain`. It depends on `serde`, `serde_json`, `jiff`, `smallvec`, `uuid` and `thiserror`, requires `std`, and forbids `unsafe`. There is no `no_std` mode.
 - `crates/pjs-wasm` is a workspace crate named `pjs-wasm`; the release workflow publishes the built package to npm as `@pjson/wasm`. The bindings are `wasm-bindgen` with `serde-wasm-bindgen` and `tsify`, optimized with `wasm-opt -Os`.
-- `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89, checked in CI on the native and `wasm32-unknown-unknown` targets. `pjson-rs` itself is nightly-only.
+- `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89, checked in CI on the native and `wasm32-unknown-unknown` targets. `pjson-rs` builds on stable Rust 1.100 or newer (async ports use return-position `impl Trait`); the pinned nightly is used only for formatting, Miri and fuzzing.
 - CI builds the WASM package for the `web`, `nodejs` and `bundler` targets, reports bundle sizes, runs a Node.js example, validates the npm package, and type-checks the JS client declarations against the real bindings (`wasm-types-drift`).
 - `crates/pjs-js-client` (`@pjs/client`) loads the `pjs-wasm` bindings through `src/utils/wasm-loader.ts` and `src/parser/wasm-parser.ts`; its HTTP, SSE and WebSocket transports are experimental. It requires Node 22 or newer and is tested on Node 22 and 24, including a cross-stack suite against a Rust WebSocket fixture (`crates/pjs-core/examples/js_client_ws_fixture.rs`).
 - Patches use the unified `WirePatch` vocabulary (`set`, `merge`, `append`, `append_str`) and `JsonPath` with quoted segments; see `specs/` for the exact contracts.
@@ -506,8 +506,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust nightly
-        uses: dtolnay/rust-toolchain@nightly
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
 
@@ -577,7 +577,6 @@ jobs:
 | Bundle size too large | Medium | Low | Use `opt-level="s"`, tree shaking |
 | Browser compatibility | Medium | Low | Test Firefox, Chrome, Safari |
 | Maintenance overhead | High | High | Automate testing, shared domain logic |
-| GAT feature instability | Low | Low | WASM supports nightly |
 | pjs-js-client breaking changes | Medium | Medium | Version lock, comprehensive tests |
 
 ## Success Metrics

@@ -27,7 +27,7 @@ code:
   - crates/pjs-core/tests/gat_repository_comprehensive.rs
   - crates/pjs-core/tests/repositories_comprehensive.rs
   - crates/pjs-core/tests/security_bounded_iteration_integration.rs
-verified: 2026-11-15
+verified: 2026-12-06
 ---
 
 # Spec 057: In-Memory Repository, Stream Store, Frame Store and Limits
@@ -80,8 +80,8 @@ Without `sort_by` the order is the DashMap iteration order, which is not stable 
 
 ### FR-007 Stream store
 `GatInMemoryStreamStore` shall implement `StreamStoreGat` over `StreamStore`: `store_stream`, `get_stream`, `delete_stream` (no error if absent), `list_streams_for_session` and `find_streams_by_session` through `filter_limited` with the same caps, `update_stream_status`, `get_stream_statistics`.
-- `find_streams_by_session` shall match on session id, status (`Created`=`Preparing`, `Active`=`Streaming`, `Completed`, `Failed`, `Cancelled`), `created_after`, `has_frames`. `StreamFilter` has no priority bounds (#604).
-- `update_stream_status` shall call `start_streaming` (`Active`), `complete`, `fail("Status update to Failed")`, `cancel`; `Paused` and `Created` return `InvalidStateTransition`; an unknown id returns `StreamNotFound`.
+- `find_streams_by_session` shall match on session id, `StreamState` (`Preparing`, `Streaming`, `Completed`, `Failed`, `Cancelled`), `created_after`, `has_frames`. `StreamFilter` has no priority bounds (#604).
+- `update_stream_status(stream_id, StreamTransition)` shall call `start_streaming` (`Start`), `complete` (`Complete`), `fail(reason)` (`Fail { reason }`, the reason is stored verbatim) or `cancel` (`Cancel`); a transition the stream state forbids returns `InvalidStateTransition`; an unknown id returns `StreamNotFound` (#808).
 - `get_stream_statistics` shall derive a `PriorityDistribution` where only `critical_frames` and `high_frames` are populated (approximate); `medium`, `low`, `background` are 0.
 
 ### FR-008 Frame store
@@ -108,7 +108,7 @@ Without `sort_by` the order is the DashMap iteration order, which is not stable 
 | criteria built with `states = Some([])` | `InvalidInput` (from `build`) |
 | more than 10 000 sessions | scan stops, `scan_limit_reached = true`, `total_count` reflects only scanned matches |
 | `get_session_health` unknown id | `SessionNotFound` |
-| `update_stream_status(Paused)` | `InvalidStateTransition` |
+| `update_stream_status` with a forbidden transition (for example `Complete` on a `Preparing` stream) | `InvalidStateTransition` |
 | `get_frames` unknown stream | empty page |
 
 ## 7. Success Criteria
@@ -126,7 +126,6 @@ Without `sort_by` the order is the DashMap iteration order, which is not stable 
 - `GatInMemoryStreamRepository::clone` shares `store` but copies `stats_cache` (`DashMap::clone`), so clones can serve stale `total_frames` up to 5 s after the other instance invalidates.
 - `stats_cache` uses wall-clock seconds from `SystemTime`, not the injected `TimeProvider`.
 - `GatInMemoryStreamStore` is constructed by `PjsAppState` but no query handler reads it (`StreamQueryHandler` ignores it); streams live inside `StreamSession`. Two sources of truth would result if it were used.
-- `StreamStatus::Paused` unsupported.
 - Priority distribution in `get_stream_statistics` is derived from byte ratios, not counted per frame.
 - `find_sessions_by_criteria` clones up to 10 000 sessions per call, then sorts clones.
 - `InMemoryStore::filter` (unbounded) is `pub` and still available to callers.

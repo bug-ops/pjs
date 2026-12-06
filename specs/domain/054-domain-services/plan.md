@@ -24,18 +24,14 @@ flowchart LR
   EX[example and tests] --> VS[ValidationService]
   SR[SchemaRepository infra, store only] -.no call.-> VS
   VS --> SCH[Schema and JsonData pjs-domain]
-  ORCH[GatStreamingOrchestrator] --> REPO[StreamRepositoryGat]
-  ORCH --> PUB[EventPublisherGat]
 ```
 
 ## Design decisions
 - `ValidationService` holds the regex cache as instance state (`DashMap<String, Arc<Regex>>`); one service instance per registry shares compiled patterns.
 - First-error semantics keep validation O(n) and bounded; `AllOf` is the only combinator that aggregates.
-- The orchestrator is generic over its ports (no `dyn`), requiring `R: 'static`, `P: 'static` and `Self: 'static` on methods because of GAT lifetimes.
-- Orchestrator concurrency uses `futures::future::try_join_all`, not spawned tasks.
 
 ## Public API surface
-`pjson_rs::ValidationService`, `GatStreamingOrchestrator`, `GatOrchestratorFactory`, `OrchestratorConfig`, `HealthStatus` (crate root); `domain::services::gat_orchestrator::StreamingStats` (module path only).
+`pjson_rs::ValidationService` (crate root). The orchestrator types were removed (#807).
 
 ## Contracts
 

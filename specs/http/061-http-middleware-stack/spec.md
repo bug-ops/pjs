@@ -24,13 +24,13 @@ code:
   - crates/pjs-core/src/infrastructure/http/middleware.rs
   - crates/pjs-core/src/infrastructure/http/auth.rs
   - crates/pjs-core/src/security/rate_limit.rs
-verified: 2026-11-18
+verified: 2026-12-06
 ---
 
 # HTTP middleware stack: layers, rate limiting, auth, security headers
 
 > [!info] Status
-> `partial`: the wired stack (timeouts, concurrency cap, body limit, CORS, security headers, per-IP rate limit, API-key auth) is implemented. Several public middleware types in `middleware.rs` are not wired into any router (see Open Questions), and `JwtAuthLayer` exists but cannot be passed to the router constructors.
+> `partial`: the wired stack (timeouts, concurrency cap, body limit, CORS, security headers, per-IP rate limit, API-key auth) is implemented. Several public middleware types in `middleware.rs` are not wired into any router (see Open Questions), and `JwtAuthLayer` exists but cannot be passed to the router constructors (apply it on the caller's router).
 
 ## Overview
 
@@ -85,9 +85,9 @@ By default `X-Forwarded-For` and `X-Real-IP` shall be ignored. When `TrustedProx
 
 `ApiKeyAuthLayer::new(ApiKeyConfig)` shall accept a request only if its token matches a configured key. Token sources, first match wins: `Authorization: Bearer <token>`, then `X-PJS-API-Key`. Keys are stored as HMAC-SHA256 tags under a per-process random 32-byte key; comparison tags the candidate and ORs `ConstantTimeEq` results over the whole list (no early exit, fixed 32-byte width). Failure returns `401` with JSON `{"error":"Unauthorized"}`. `OPTIONS` requests pass through unauthenticated. `ApiKeyConfig::new(&[&str])` errors: `EmptyKeyList`, `WhitespaceInKey`, `RngFailure(getrandom::Error)`. `ApiKeyConfig`'s `Debug` redacts keys and the HMAC seed.
 
-### FR-007 JWT authentication (feature `http-auth-jwt`)
+### FR-007 Token authentication (`JwtAuthLayer<V: TokenVerifier>`)
 
-`JwtAuthLayer<C>` shall validate `Authorization: Bearer <jwt>` with a caller-supplied `jsonwebtoken` `DecodingKey` and `Validation`; claims are discarded; failure returns the same 401 body; `OPTIONS` passes. Status: implemented as a standalone tower layer; not accepted by `create_pjs_router_with_auth*` (typed to `ApiKeyAuthLayer`), so it must be applied manually.
+`JwtAuthLayer<V: TokenVerifier>` (compiled with `http-server`) shall validate `Authorization: Bearer <token>` through the open `TokenVerifier` trait; failure returns the same 401 body; `OPTIONS` passes. The `jsonwebtoken` adapter `JsonWebTokenVerifier<C>` (feature `http-auth-jwt`) takes a caller-supplied `DecodingKey` and `Validation`; claims are discarded (details in [[007-http-auth-middleware/spec|007]]). Status: implemented as a standalone tower layer; not accepted by `create_pjs_router_with_auth*` (typed to `ApiKeyAuthLayer`), so it must be applied manually.
 
 ## Non-Functional Requirements
 
@@ -98,7 +98,7 @@ By default `X-Forwarded-For` and `X-Real-IP` shall be ignored. When `TrustedProx
 
 ## Data Model
 
-`TrustedProxyConfig`, `RateLimitMiddleware`/`RateLimitService`, `ApiKeyConfig`, `ApiKeyAuthLayer`/`ApiKeyAuthService`, `AuthConfigError`, `JwtConfig { decoding_key, validation }`, `JwtAuthLayer<C>`; core limiter types `ClientRateLimiter`, `RateLimitGuard`, `RateLimitError { LimitExceeded, ConnectionLimitExceeded, FrameTooLarge, CapacityExceeded }` in `security::rate_limit`.
+`TrustedProxyConfig`, `RateLimitMiddleware`/`RateLimitService`, `ApiKeyConfig`, `ApiKeyAuthLayer`/`ApiKeyAuthService`, `AuthConfigError`, `TokenVerifier`, `TokenRejected`, `JwtAuthLayer<V>`, `JsonWebTokenVerifier<C>`, `NoCryptoProvider`; core limiter types `ClientRateLimiter`, `RateLimitGuard`, `RateLimitError { LimitExceeded, ConnectionLimitExceeded, FrameTooLarge, CapacityExceeded }` in `security::rate_limit`.
 
 ## Edge Cases and Errors
 

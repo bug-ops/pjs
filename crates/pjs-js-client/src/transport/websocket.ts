@@ -92,10 +92,10 @@ function parsePatchMessage(data: Record<string, unknown>): ParsedPatchMessage | 
 /**
  * WebSocket transport implementation.
  *
- * @experimental The transport surface may change before it is declared stable.
- *
  * Requires `globalThis.WebSocket` (browsers, Node 22+, or a polyfill such as
  * `ws`) and `globalThis.crypto.randomUUID`.
+ *
+ * @experimental The transport surface may change before it is declared stable.
  */
 export class WebSocketTransport extends Transport {
   private ws?: WebSocket;

@@ -3,7 +3,7 @@ tags:
   - sdd
   - delta
 created: 2026-12-06
-status: open
+status: merged
 related:
   - "[[040-buffer-pool-aligned-alloc/spec|spec]]"
   - "[[078-ci-pipeline/spec|078]]"
@@ -11,7 +11,7 @@ related:
 
 # Delta: simd-aligned-allocator
 
-Issue #790. `AlignedBuffer` stops hand-managing a raw pointer. Open until the batch PR merges.
+Issue #790. `AlignedBuffer` stops hand-managing a raw pointer. Merged into [[040-buffer-pool-aligned-alloc/spec|spec]] on 2026-12-06.
 
 ## ADDED
 - FR-040-014 `SimdAligned { align }` allocator: an `unsafe impl Allocator` over `Global` that serves each layout widened to `max(align, layout.align())` and re-derives the same widened layout in `deallocate`, `grow` and `shrink`.
@@ -22,7 +22,7 @@ Issue #790. `AlignedBuffer` stops hand-managing a raw pointer. Open until the ba
 - Tests: Miri unit tests for grow and shrink across alignments and for a zero-sized layout; `pjs-bench/benches/buffer_pool.rs` covers acquire, extend, reserve and release from 1 KiB to 1 MiB under the system allocator and `mimalloc` (a regression above 10 percent reverts the change).
 
 ## MODIFIED
-- Goal and FR-040-003..005: `AlignedBuffer` is a newtype over a private `Vec<u8, SimdAligned>` with the same public methods and the same checks (alignment 4096 cap, checked arithmetic, `isize::MAX` cap); `as_mut_capacity_slice` is `spare_capacity_mut`-based. There is no manual `unsafe impl Send` or `Sync`.
+- Goal and FR-040-003..005: `AlignedBuffer` is a newtype over a private `Vec<u8, SimdAligned>` with the same public methods and the same checks (alignment 4096 cap, checked arithmetic, `isize::MAX` cap); `as_mut_capacity_slice` was replaced by the safe `spare_capacity_mut`, which exposes the window `[len, capacity)`. There is no manual `unsafe impl Send` or `Sync`.
 - NFR-SEC-040-001: the remaining `unsafe` is the allocator impl; `parser::buffer_pool` opts into `unsafe` through `#[expect(unsafe_code, reason)]` (crate-level `#![deny(unsafe_code)]`, see the 059 delta).
 - NFR-PERF-040-001: a dedicated benchmark now exists; resolves its `[NEEDS CLARIFICATION]`.
 - Data Model: `AlignedBuffer` is a `Vec<u8, SimdAligned>` newtype with its timestamps; `AlignedAllocator` is gone.
@@ -34,4 +34,4 @@ Issue #790. `AlignedBuffer` stops hand-managing a raw pointer. Open until the ba
 - Open Question "no benchmark covers the pool".
 
 ## Deviations
-none yet.
+none.

@@ -240,7 +240,7 @@ PJS includes defense-in-depth security:
 - `serve_with_limits` caps connections (1024 total, 64 per source IP by default), header read time (10 s) and connection lifetime (300 s)
 - WebSocket servers enforce per-IP connection, message-rate and frame-size limits (`RateLimitConfig`) and a write timeout against peers that stop reading
 - The aligned `BufferPool` enforces a total memory budget (`max_total_memory`) and fails allocations that exceed it
-- The only `unsafe` code (`parser::buffer_pool`, `parser::aligned_alloc`) is checked under Miri in CI
+- The only `unsafe` code (`parser::buffer_pool`) is checked under Miri in CI
 
 ## Security Advisories
 

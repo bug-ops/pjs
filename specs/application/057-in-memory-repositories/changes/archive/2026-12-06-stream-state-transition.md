@@ -3,7 +3,7 @@ tags:
   - sdd
   - delta
 created: 2026-12-06
-status: open
+status: merged
 related:
   - "[[057-in-memory-repositories/spec|spec]]"
   - "[[052-domain-gat-ports/spec|052]]"
@@ -11,7 +11,7 @@ related:
 
 # Delta: stream-state-transition
 
-Issue #808 (and the `async fn` port impls of #806). Open until the batch PR merges.
+Issue #808 (and the `async fn` port impls of #806). Merged into [[057-in-memory-repositories/spec|spec]] on 2026-12-06.
 
 ## MODIFIED
 - FR-007 `find_streams_by_session`: matches on session id, `StreamState` (`Preparing`, `Streaming`, `Completed`, `Failed`, `Cancelled`; no name mapping), `created_after`, `has_frames`.
@@ -25,4 +25,4 @@ Issue #808 (and the `async fn` port impls of #806). Open until the batch PR merg
 - The "`Paused` and `Created` return `InvalidStateTransition`" rule, the edge case row `update_stream_status(Paused)`, the fixed failure reason `"Status update to Failed"`, and the Open Question "`StreamStatus::Paused` unsupported".
 
 ## Deviations
-none yet.
+none.
