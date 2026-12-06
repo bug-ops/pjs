@@ -31,7 +31,7 @@ related:
 
 ## II. Technology Stack
 
-- Rust edition 2024, resolver 3. MSRV 1.89 for `pjson-rs-domain` and `pjs-wasm`, MSRV 1.100 for `pjson-rs` (`rust-version = "1.100"`, no nightly-only language or library features, checked in CI by the `msrv` job). The dated nightly pin in `rust-toolchain.toml` stays for tooling only (rustfmt, miri, fuzz, bench cfg); moving the default toolchain to stable is tracked separately (amended 2026-12-06, see Amendments).
+- Rust edition 2024, resolver 3. MSRV 1.89 for `pjson-rs-domain` and `pjs-wasm`, MSRV 1.100 for `pjson-rs` (`rust-version = "1.100"`, no nightly-only language or library features, checked in CI: 1.89 by the `msrv` job, 1.100 by the ordinary jobs on the default toolchain). `rust-toolchain.toml` selects stable 1.100 as the default toolchain; no nightly is pinned as the default. Nightly is used only by the Miri and fuzz CI jobs, which install one dated nightly explicitly (amended 2026-12-06, see Amendments).
 - Primary parser backend: `sonic-rs` (SIMD) selected at runtime in `parser/hybrid.rs`; zero-copy and simple parsers are fallbacks; `jiter` for partial parsing behind `partial-parse`.
 - Transport: `axum` 0.8 / `hyper` / `tokio-tungstenite`; compression via `brotli`, `flate2`, `zstd` behind `compression`.
 - The `mimalloc` allocator is opt-in and must not conflict with a consumer's `#[global_allocator]`; see [[decisions/adr-001-allocator-decision]].
@@ -79,7 +79,7 @@ related:
 ## VIII. Git, CI and Documentation Workflow
 
 - Branches: `feat/issue-{n}/{slug}`, `fix/{n}-{slug}`, `hotfix/{n}-{slug}`. Commits follow Conventional Commits with the project scopes (`pjson-rs`, `pjson-rs-domain`, `wasm`, `parser`, `stream`, `http`, `security`, `bench`, `ci`), no emoji.
-- Pre-commit gate: `cargo +nightly fmt --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo nextest run --workspace --all-features --lib --bins`; `cargo test --workspace --doc --all-features`; rustdoc with `--deny rustdoc::broken_intra_doc_links --deny rustdoc::private_intra_doc_links --deny rustdoc::redundant_explicit_links` when public API changed; WASM build and tests when `pjs-wasm` changed.
+- Pre-commit gate: `cargo fmt --check`; `cargo clippy --workspace --all-targets --all-features -- -D warnings`; `cargo nextest run --workspace --all-features --lib --bins`; `cargo test --workspace --doc --all-features`; rustdoc with `--deny rustdoc::broken_intra_doc_links --deny rustdoc::private_intra_doc_links --deny rustdoc::redundant_explicit_links` when public API changed; WASM build and tests when `pjs-wasm` changed.
 - `CHANGELOG.md` is updated per PR under `[Unreleased]`: one line per change ending with the PR number.
 - Issues carry exactly one `P0`-`P4` label; a PR closing several issues lists each `Closes #N` on its own line.
 - Documentation, comments, specs and plans are written in English.
@@ -87,7 +87,7 @@ related:
 ## Amendments
 
 > [!info] 2026-12-06, issue batch #807
-> Amended by explicit maintainer decision, recorded through the approved plan decisions U5 (MSRV 1.100 and stable return-position `impl Trait` in traits, issue #806, which supersedes #580) and the P4 lint work (#809): section I, async ports (RPITIT instead of nightly `impl_trait_in_assoc_type`); section II, MSRV and toolchain (pjs-core MSRV 1.100, nightly pin kept for tooling only); section III, crate-level unsafe gate in `pjson-rs`. Effective when the batch PR merges.
+> Amended by explicit maintainer decision, recorded through the approved plan decisions U5 (MSRV 1.100 and stable return-position `impl Trait` in traits, issue #806, which supersedes #580) and the P4 lint work (#809): section I, async ports (RPITIT instead of nightly `impl_trait_in_assoc_type`); section II, MSRV and toolchain (pjs-core MSRV 1.100; the dated nightly default was dropped in this batch, #813, per [[decisions/adr-003-stable-default-toolchain|ADR-003]], because nightly is needed only for Miri and fuzz and rustfmt no longer needs it); section III, crate-level unsafe gate in `pjson-rs`. Effective when the batch PR merges.
 
 ## See Also
 

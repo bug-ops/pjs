@@ -26,7 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed 11 unimplemented GAT ports, `GatStreamingOrchestrator` and `InMemoryMetricsCollector` (**BREAKING**) (#807) (#819)
 - `metrics` 0.25 and `metrics-exporter-prometheus` 0.19; histogram upkeep starts without a Tokio runtime (#810, #784) (#819)
 - `pjs-js-client` transports carry the `@experimental` marker; `SPECIFICATION.md` describes the shipped protocol (#793, #794) (#819)
-- CI: `pjs-bench` in the rust path filter, release publish skips already published crates, MSRV job also checks `pjson-rs` on 1.100 (#779, #787) (#819)
+- CI: `pjs-bench` in the rust path filter, release publish skips already published crates (#779, #787) (#819)
+- Toolchain: `rust-toolchain.toml` selects stable 1.100 and formatting uses plain `cargo fmt`; a dated nightly remains only for the Miri and fuzz jobs (#813) (#819)
 
 ## [0.8.0] - 2026-11-18
 

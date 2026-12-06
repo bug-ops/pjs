@@ -29,6 +29,8 @@ env:
   SCCACHE_SKIP_CACHE_CHECK: "true"
   # CI tool pins; refresh together with the Actions bump
   CARGO_FUZZ_VERSION: 0.13.2
+  # Dated nightly for the jobs that need it (cargo-fuzz sanitizers, Miri); the single place to bump
+  NIGHTLY_TOOLCHAIN: nightly-2026-11-12
   CARGO_HACK_VERSION: 0.6.46
   CARGO_LLVM_COV_VERSION: 0.9.1
   CARGO_NEXTEST_VERSION: 0.9.152
@@ -163,6 +165,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
         with:
+          toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -215,6 +218,8 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -858,10 +863,10 @@ jobs:
           RUSTFLAGS: "-D warnings --cfg pjs_bench"
         run: cargo check -p pjs-bench --bench client_apply_patches
 
-  # Each crate is checked on its own declared rust-version: pjson-rs-domain and
-  # pjs-wasm on 1.89 (workspace.package), pjson-rs on 1.100.
+  # pjson-rs-domain and pjs-wasm declare rust-version 1.89 (workspace.package);
+  # pjson-rs (1.100) is covered by the main jobs running on rust-toolchain.toml.
   msrv:
-    name: MSRV (1.89, 1.100)
+    name: MSRV (1.89)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [changes]
@@ -878,10 +883,6 @@ jobs:
           toolchain: "1.89"
           targets: wasm32-unknown-unknown
 
-      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
-        with:
-          toolchain: "1.100"
-
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "msrv"
@@ -892,9 +893,6 @@ jobs:
 
       - name: Check pjs-wasm MSRV (wasm32)
         run: cargo +1.89 check -p pjs-wasm --target wasm32-unknown-unknown --locked
-
-      - name: Check pjson-rs MSRV
-        run: cargo +1.100 check -p pjson-rs --all-features --all-targets --locked
 
   # Machine-checks the SAFETY invariants of the `unsafe` in pjs-core's
   # parser::buffer_pool (set_len over a Vec with the SimdAligned allocator).
@@ -917,6 +915,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
         with:
+          toolchain: ${{ env.NIGHTLY_TOOLCHAIN }}
           components: miri, rust-src
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

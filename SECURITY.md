@@ -18,7 +18,7 @@ We actively support the following versions of PJS with security updates:
 - **Previous Patch Releases**: Security fixes backported for critical vulnerabilities (CVSS >= 7.0)
 - **EOL Versions**: No security support - users must upgrade
 
-**Rust toolchain:** `pjson-rs` builds on stable Rust 1.100 or newer (MSRV 1.100). `pjson-rs-domain` and `pjs-wasm` have an MSRV of Rust 1.89. `rust-toolchain.toml` pins a dated nightly for the project's own tooling (formatting and CI), not as a requirement for users of the crates.
+**Rust toolchain:** `pjson-rs` builds on stable Rust 1.100 or newer (MSRV 1.100). `pjson-rs-domain` and `pjs-wasm` have an MSRV of Rust 1.89. `rust-toolchain.toml` selects stable Rust 1.100 for development and CI; only the Miri and fuzz jobs use a dated nightly, which is not a requirement for users of the crates.
 
 ## Reporting a Vulnerability
 

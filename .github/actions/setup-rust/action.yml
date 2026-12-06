@@ -1,6 +1,10 @@
 name: Setup Rust
-description: Install the dated nightly pinned in rust-toolchain.toml (single source of truth). Requires the repository to be checked out first.
+description: Install the Rust toolchain pinned in rust-toolchain.toml (single source of truth), or the one given by the `toolchain` input. Requires the repository to be checked out first.
 inputs:
+  toolchain:
+    description: Toolchain override (e.g. a dated nightly); when set it also overrides rust-toolchain.toml for the rest of the job via RUSTUP_TOOLCHAIN
+    required: false
+    default: ""
   components:
     description: Extra rustup components, comma-separated
     required: false
@@ -12,17 +16,24 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Read pinned channel
+    - name: Resolve toolchain
       id: channel
       shell: bash
+      env:
+        OVERRIDE: ${{ inputs.toolchain }}
       run: |
-        channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
-        if [[ ! "$channel" =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
-          echo "::error file=rust-toolchain.toml::channel must be a dated nightly (nightly-YYYY-MM-DD), got '$channel'"
+        if [[ -n "$OVERRIDE" ]]; then
+          channel="$OVERRIDE"
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+        else
+          channel="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' rust-toolchain.toml)"
+        fi
+        if [[ ! "$channel" =~ ^(stable|beta|nightly(-[0-9]{4}-[0-9]{2}-[0-9]{2})?|[0-9]+\.[0-9]+(\.[0-9]+)?)$ ]]; then
+          echo "::error::toolchain must be stable, beta, nightly[-YYYY-MM-DD] or a version (X.Y[.Z]), got '$channel'"
           exit 1
         fi
         echo "toolchain=$channel" >> "$GITHUB_OUTPUT"
-    - name: Install Rust nightly
+    - name: Install Rust
       uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
       with:
         toolchain: ${{ steps.channel.outputs.toolchain }}

@@ -309,7 +309,7 @@ Gating idiom: `#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
 - `CHANGELOG.md` is Keep-a-Changelog; pre-1.0 breaking changes are allowed without deprecation but must be marked BREAKING and carry `!`/`BREAKING CHANGE:` in the commit.
 - Conventional Commits per `.claude/rules/commits-and-issues.md`.
 
-CI observations: the publish job installs nightly (#617) and dependabot proposes semver-major updates (#616).
+CI observations: the whole pipeline runs on stable 1.100 except Miri and fuzz, which install one dated nightly (#813; the publish job no longer installs nightly), and dependabot proposes semver-major updates (#616).
 
 ---
 

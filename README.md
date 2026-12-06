@@ -196,7 +196,7 @@ Defaults cover the common server + browser path; everything else is opt-in.
 `0.8.x` — the core protocol works end to end (Rust server, WASM browser client, Node.js), CI on Linux/macOS/Windows.
 
 > [!IMPORTANT]
-> `pjson-rs` builds on stable Rust 1.100 or newer (MSRV, checked in CI); `pjson-rs-domain` and `pjs-wasm` build on stable Rust 1.89+. `rust-toolchain.toml` pins a dated nightly only for the project's own tooling (rustfmt, miri, fuzzing), so contributors get it automatically and users of the crates do not need it.
+> `pjson-rs` builds on stable Rust 1.100 or newer (MSRV, checked in CI); `pjson-rs-domain` and `pjs-wasm` build on stable Rust 1.89+. `rust-toolchain.toml` selects stable Rust 1.100, so contributors get it automatically. Only the Miri and fuzz jobs in CI install a dated nightly, and users of the crates do not need it.
 
 > [!NOTE]
 > Pre-`1.0`: the wire format may still change. The [specification](docs/architecture/SPECIFICATION.md) describes the shipped protocol (`WsMessage` over WebSocket, NDJSON and SSE over HTTP). Feedback on the frame format is the most valuable contribution right now.
@@ -208,8 +208,8 @@ Workspace crates, one line each: `pjs-domain` (pure protocol logic, WASM-compati
 ## Contributing
 
 ```bash
-# rust-toolchain.toml selects the pinned nightly automatically (tooling only)
-cargo +nightly fmt --check
+# rust-toolchain.toml selects stable Rust 1.100 automatically
+cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo nextest run --workspace --all-features --lib --bins
 ```

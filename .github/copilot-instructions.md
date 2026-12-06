@@ -4,10 +4,10 @@ High-performance Rust library for priority-based JSON streaming with SIMD accele
 
 ## Rust Toolchain
 
-`pjson-rs` builds on stable Rust (MSRV 1.100); async ports use return-position `impl Trait` in traits, so no nightly feature is required. `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. `rust-toolchain.toml` pins a dated nightly for the project's own tooling (rustfmt and CI); rustup selects it automatically.
+`pjson-rs` builds on stable Rust (MSRV 1.100); async ports use return-position `impl Trait` in traits, so no nightly feature is required. `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. `rust-toolchain.toml` selects stable Rust 1.100 (formatting and CI); rustup selects it automatically. Only the Miri and fuzz jobs install a dated nightly explicitly.
 
 ```bash
-rustc --version  # shows the pinned nightly
+rustc --version  # shows stable 1.100
 ```
 
 ## Build Commands
@@ -17,7 +17,7 @@ cargo build                                    # Debug build
 cargo build --release                          # Release build with LTO
 cargo nextest run --workspace --all-features   # Run tests
 cargo clippy --workspace --all-targets --all-features -- -D warnings  # Lint (zero warnings)
-cargo +nightly fmt --all --check               # Format check
+cargo fmt --all --check                       # Format check
 cargo test --workspace --doc --all-features    # Doctests
 cargo bench -p pjs-bench                       # Benchmarks
 RUSTFLAGS="-C target-cpu=native --cfg pjs_bench" cargo bench -p pjs-bench  # Full suite incl. client_apply_patches

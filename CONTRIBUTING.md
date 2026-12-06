@@ -22,20 +22,24 @@ This project adheres to the Rust Project Code of Conduct. By participating, you 
 
 ### Prerequisites
 
-`pjson-rs` builds on stable Rust 1.100 or newer (its `rust-version`); `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. Both are checked in CI. `rust-toolchain.toml` pins a dated nightly that the project uses for `cargo +nightly fmt`, miri and fuzzing; rustup installs and selects it automatically in this repository.
+`pjson-rs` builds on stable Rust 1.100 or newer (its `rust-version`); `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. The `MSRV (1.89)` job checks the 1.89 crates; `pjson-rs` is checked by the regular jobs on stable 1.100. `rust-toolchain.toml` selects stable Rust 1.100 for development, formatting and CI; rustup installs and selects it automatically in this repository. Nightly is needed only for Miri and fuzzing, see [Fuzzing](#fuzzing).
 
 ```bash
 # Verify the pinned toolchain is active
-rustc --version  # Shows the pinned nightly
+rustc --version  # Shows stable 1.100
 ```
 
-#### Bumping the nightly pin
+#### Bumping the stable toolchain
 
-`rust-toolchain.toml` is the single source of truth for the dated nightly. CI and release jobs install it through the local composite action `.github/actions/setup-rust`, which reads the channel from that file (the `msrv` job is the only exception and pins `1.89` and `1.100`). To bump:
+`rust-toolchain.toml` is the single source of truth for the stable toolchain. CI and release jobs install it through the local composite action `.github/actions/setup-rust`, which reads the channel from that file (the `MSRV (1.89)` job is the only exception and pins `1.89`). To bump:
 
-1. Change `channel` in `rust-toolchain.toml` to the new `nightly-YYYY-MM-DD`.
-2. Run the full check suite locally on the new nightly (fmt, clippy, nextest, doc tests, doc gate).
-3. Open one PR with that change; CI must pass on it. No other file needs editing.
+1. Change `channel` in `rust-toolchain.toml` to the new stable version.
+2. Run the full check suite locally on the new toolchain (fmt, clippy, nextest, doc tests, doc gate).
+3. Open one PR with that change; CI must pass on it. If the new version raises the minimum Rust version, update `rust-version` in the crate manifests and the MSRV statements in the docs in the same PR.
+
+#### Bumping the Miri and fuzz nightly
+
+The Miri and fuzz jobs install one dated nightly explicitly; it is defined once at workflow level in `.github/workflows/ci.yml`. To bump, change that single value to the new `nightly-YYYY-MM-DD`, confirm the Miri and fuzz jobs pass, and open one PR.
 
 ### Clone and Build
 
@@ -162,7 +166,7 @@ cargo test --workspace --doc
 
 ### Fuzzing
 
-Fuzz targets live in the standalone `fuzz/` crate (its own workspace, excluded from the root workspace) and require `cargo-fuzz` and nightly Rust:
+Fuzz targets live in the standalone `fuzz/` crate (its own workspace, excluded from the root workspace) and require `cargo-fuzz` and a nightly toolchain (CI uses the dated nightly defined in `.github/workflows/ci.yml`):
 
 ```bash
 cargo install cargo-fuzz
@@ -279,10 +283,10 @@ All code must pass strict quality checks before merging:
 
 ```bash
 # Check formatting (required before commit)
-cargo +nightly fmt --all --check
+cargo fmt --all --check
 
 # Auto-format code
-cargo +nightly fmt --all
+cargo fmt --all
 ```
 
 ### Linting
@@ -300,7 +304,7 @@ Before committing, run:
 
 ```bash
 # 1. Format code
-cargo +nightly fmt --all
+cargo fmt --all
 
 # 2. Check for clippy warnings
 cargo clippy --workspace --all-features --all-targets -- -D warnings
@@ -331,7 +335,7 @@ cargo llvm-cov nextest --workspace --summary-only
 
 2. Run the full CI check locally:
    ```bash
-   cargo +nightly fmt --all --check
+   cargo fmt --all --check
    cargo clippy --workspace --all-features --all-targets -- -D warnings
    cargo nextest run --workspace --all-features
    cargo test --workspace --doc --all-features
@@ -381,7 +385,7 @@ Describe how you tested these changes:
 - [ ] Documentation updated
 - [ ] CHANGELOG.md updated
 - [ ] No clippy warnings
-- [ ] Formatted with `cargo +nightly fmt`
+- [ ] Formatted with `cargo fmt`
 
 ## Related Issues
 
@@ -394,7 +398,7 @@ Closes #123
    - Code quality (formatting, clippy)
    - Tests (Linux, macOS, Windows; system allocator and `mimalloc`)
    - Feature matrix (`cargo hack --each-feature`)
-   - MSRV checks: 1.89 for `pjson-rs-domain` and `pjs-wasm`, 1.100 for `pjson-rs`
+   - MSRV check (1.89) for `pjson-rs-domain` and `pjs-wasm`; `pjson-rs` 1.100 is covered by the regular jobs on stable 1.100
    - Miri on the `unsafe` code in `parser::buffer_pool`
    - Fuzz seed replay (`fuzz` job)
    - Coverage upload (informational)
