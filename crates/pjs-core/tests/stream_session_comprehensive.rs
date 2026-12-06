@@ -1399,6 +1399,10 @@ proptest! {
             }
             let active = session.streams().values().filter(|s| s.is_active()).count() as u64;
             prop_assert_eq!(session.stats().active_streams, active);
+            // Decoding rejects a finish order that is not exactly the finished
+            // streams, or is longer than the retention bound.
+            let encoded = serde_json::to_value(&session).unwrap();
+            prop_assert!(serde_json::from_value::<StreamSession>(encoded).is_ok());
         }
     }
 }

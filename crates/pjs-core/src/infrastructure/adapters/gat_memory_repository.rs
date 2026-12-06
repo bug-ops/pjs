@@ -1967,6 +1967,29 @@ mod tests {
         assert!(session.stats().total_bytes > 0);
     }
 
+    #[tokio::test]
+    async fn test_stream_exists() {
+        let repo = GatInMemoryStreamRepository::new();
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        let session_id = session.id();
+        let mut finish = || {
+            let id = session.create_stream(JsonData::Null).unwrap();
+            session.cancel_stream(id).unwrap();
+            id
+        };
+        let evicted = finish();
+        let mut kept = evicted;
+        for _ in 0..crate::domain::config::MAX_FINISHED_STREAMS_PER_SESSION {
+            kept = finish();
+        }
+        repo.save_session(session).await.unwrap();
+
+        assert!(repo.stream_exists(session_id, kept).await.unwrap());
+        assert!(!repo.stream_exists(session_id, evicted).await.unwrap());
+        assert!(!repo.stream_exists(SessionId::new(), kept).await.unwrap());
+    }
+
     // ===== batch_generate_frames_atomic tests (#477) =====
 
     #[tokio::test]

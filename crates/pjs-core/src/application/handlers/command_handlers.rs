@@ -123,17 +123,17 @@ where
         stream_id: StreamId,
         frames: Vec<Frame>,
     ) -> ApplicationResult<()> {
+        if frames.is_empty() {
+            return Ok(());
+        }
         self.frame_store
             .append_frames(stream_id, frames)
             .await
             .map_err(ApplicationError::Domain)?;
-        if !self
-            .repository
-            .stream_exists(session_id, stream_id)
-            .await
-            .map_err(ApplicationError::Domain)?
-        {
-            self.delete_frames(stream_id).await;
+        match self.repository.stream_exists(session_id, stream_id).await {
+            Ok(true) => {}
+            Ok(false) => self.delete_frames(stream_id).await,
+            Err(error) => tracing::warn!(%stream_id, %error, "failed to re-check the stream"),
         }
         Ok(())
     }

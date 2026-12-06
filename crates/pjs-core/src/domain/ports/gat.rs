@@ -144,6 +144,9 @@ gat_port! {
 
         /// Whether `session_id` currently holds `stream_id`; `false` for an
         /// unknown session. Must not copy the session.
+        ///
+        /// The answer is a snapshot that may be stale as soon as it is
+        /// returned; callers may use it only for best-effort cleanup.
         async fn stream_exists(&self, session_id: SessionId, stream_id: StreamId) -> bool;
 
         /// Atomically generate priority frames across every `Streaming`
