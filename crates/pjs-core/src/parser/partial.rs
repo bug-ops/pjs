@@ -199,7 +199,7 @@ pub enum ParseDiagnostic {
         key: String,
     },
 
-    /// jiter parsed an integer that does not fit in `i64`.
+    /// jiter parsed an integer that fits in neither `i64` nor `u64`.
     ///
     /// With jiter's default `num-bigint` feature, such values surface as
     /// `NumberInt::BigInt` rather than `JsonError::NumberOutOfRange`.
@@ -607,10 +607,17 @@ fn walk_number(jiter: &mut Tokens<'_>, peek: Peek, pre: usize, path: &JsonPath) 
             diagnostics: vec![],
         },
         Ok(NumberAny::Int(NumberInt::BigInt(b))) => {
+            let original = b.to_string();
+            if let Ok(value) = original.parse::<u64>() {
+                return WalkOutcome::Complete {
+                    value: JsonData::from(value),
+                    cursor: jiter.index(),
+                    diagnostics: vec![],
+                };
+            }
             // M4 fix: use expect() (BigInt::to_string() always produces a valid
             // decimal that f64::from_str can attempt); detect overflow via
             // is_infinite() and emit a rich diagnostic.
-            let original = b.to_string();
             #[expect(
                 clippy::expect_used,
                 reason = "a BigInt's decimal rendering always parses as f64"
@@ -1138,6 +1145,20 @@ mod tests {
         assert!(r.is_complete);
         assert_eq!(r.consumed, 3);
         assert_matches!(r.value, JsonData::Integer(42));
+    }
+
+    #[test]
+    fn test_large_u64_is_exact_and_beyond_u64_is_lossy() {
+        let exact = parser().parse_partial(b"18446744073709551615 ").unwrap();
+        assert_eq!(exact.value, JsonData::from(u64::MAX));
+        assert!(exact.diagnostics.is_empty());
+
+        let lossy = parser().parse_partial(b"18446744073709551616 ").unwrap();
+        assert_matches!(lossy.value, JsonData::Float(_));
+        assert_matches!(
+            lossy.diagnostics[..],
+            [ParseDiagnostic::BigIntLossyConversion { .. }]
+        );
     }
 
     #[test]

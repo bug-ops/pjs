@@ -47,7 +47,7 @@ fn member_placeholder(value: &JsonData, depth: usize, max_depth: usize) -> JsonD
     match value {
         JsonData::Object(_) => skeleton_at(value, depth + 1, max_depth),
         JsonData::Array(_) => JsonData::Array(Vec::new()),
-        JsonData::Integer(_) => JsonData::Integer(0),
+        JsonData::Integer(_) | JsonData::LargeUnsigned(_) => JsonData::Integer(0),
         JsonData::Float(_) => JsonData::Float(0.0),
         JsonData::Bool(_) => JsonData::Bool(false),
         JsonData::String(_) | JsonData::Null => JsonData::Null,

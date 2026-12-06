@@ -42,7 +42,8 @@ pub use domain::{
     ports::{EventPublisherGat, StreamRepositoryGat, StreamStoreGat},
     services::ValidationService,
     value_objects::{
-        JsonData, Schema, SchemaId, SchemaType, SchemaValidationError, SchemaValidationResult,
+        JsonData, LargeUnsigned, Schema, SchemaId, SchemaType, SchemaValidationError,
+        SchemaValidationResult,
     },
 };
 
