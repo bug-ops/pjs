@@ -499,7 +499,7 @@ mod inner {
     // ── jsonwebtoken adapter (feature-gated) ──────────────────────────────────────
 
     #[cfg(feature = "http-auth-jwt")]
-    pub use jsonwebtoken_adapter::{JsonWebTokenVerifier, NoCryptoProvider};
+    pub use jsonwebtoken_adapter::{JsonWebTokenVerifier, JsonWebTokenVerifierError};
 
     #[cfg(feature = "http-auth-jwt")]
     mod jsonwebtoken_adapter {
@@ -508,14 +508,25 @@ mod inner {
         use serde::de::DeserializeOwned;
         use std::{fmt, marker::PhantomData};
 
-        /// `jsonwebtoken` has no process-default crypto provider, so verification
-        /// would panic. Returned by [`JsonWebTokenVerifier::new`].
+        /// Failure to construct a [`JsonWebTokenVerifier`].
         #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-        #[error(
-            "jsonwebtoken has no default crypto provider; call \
-             jsonwebtoken::crypto::CryptoProvider::install_default() first"
-        )]
-        pub struct NoCryptoProvider;
+        pub enum JsonWebTokenVerifierError {
+            /// `jsonwebtoken` has no process-default crypto provider, so verification
+            /// would panic.
+            #[error(
+                "jsonwebtoken has no default crypto provider; call \
+                 jsonwebtoken::crypto::CryptoProvider::install_default() first"
+            )]
+            NoCryptoProvider,
+            /// An HMAC secret is shorter than RFC 7518 section 3.2 requires.
+            #[error("HMAC secret is {actual_bytes} bytes, at least {required_bytes} required")]
+            HmacSecretTooShort {
+                /// Minimum secret length for the strongest allowed HS algorithm.
+                required_bytes: usize,
+                /// Length of the supplied secret.
+                actual_bytes: usize,
+            },
+        }
 
         /// [`TokenVerifier`] adapter over the `jsonwebtoken` crate.
         ///
@@ -564,7 +575,7 @@ mod inner {
             ///
             /// # Errors
             ///
-            /// Returns [`NoCryptoProvider`] when `jsonwebtoken` has no process-default
+            /// Returns [`JsonWebTokenVerifierError::NoCryptoProvider`] when `jsonwebtoken` has no process-default
             /// crypto provider. That happens when a downstream crate enables a second
             /// `jsonwebtoken` backend (for example `rust_crypto` next to `aws_lc_rs`);
             /// without a default, every token verification would panic. Call
@@ -572,9 +583,9 @@ mod inner {
             pub fn new(
                 decoding_key: DecodingKey,
                 validation: Validation,
-            ) -> Result<Self, NoCryptoProvider> {
+            ) -> Result<Self, JsonWebTokenVerifierError> {
                 if CryptoProvider::try_get_default().is_none() {
-                    return Err(NoCryptoProvider);
+                    return Err(JsonWebTokenVerifierError::NoCryptoProvider);
                 }
                 Ok(Self {
                     decoding_key,
@@ -977,4 +988,13 @@ pub use inner::{
 };
 
 #[cfg(all(feature = "http-server", feature = "http-auth-jwt"))]
-pub use inner::{JsonWebTokenVerifier, NoCryptoProvider};
+pub use inner::{JsonWebTokenVerifier, JsonWebTokenVerifierError};
+
+#[cfg(all(feature = "http-server", feature = "http-auth-ml-dsa"))]
+mod ml_dsa;
+
+#[cfg(all(feature = "http-server", feature = "http-auth-ml-dsa"))]
+pub use ml_dsa::{
+    JwkProblem, MlDsaAlgorithm, MlDsaKeyError, MlDsaPublicKey, MlDsaSignError, MlDsaSigningKey,
+    MlDsaVerifier,
+};

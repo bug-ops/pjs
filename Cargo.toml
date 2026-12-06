@@ -19,7 +19,9 @@ categories = ["encoding", "network-programming", "parser-implementations"]
 
 [workspace.dependencies]
 async-stream = "0.3"
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 axum = "0.8"
+base64 = "0.23"
 brotli = { version = "9", default-features = false, features = ["std"] }
 bytes = "1.12"
 clap = "4.6"
@@ -72,6 +74,7 @@ url = "2.5"
 uuid = "1.24"
 wasm-bindgen = "0.2"
 wasm-bindgen-test = "0.3"
+zeroize = "1.9"
 zstd = { version = "0.14",default-features = false, features = ["zdict_builder"] }
 
 [workspace.lints.rust]

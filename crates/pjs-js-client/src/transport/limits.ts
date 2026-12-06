@@ -44,3 +44,8 @@ export class StreamByteBudget {
     return `Stream exceeded maxStreamBytes (${this.limit})`;
   }
 }
+
+/** Validates a configured `maxStreamBytes` and returns it; throws `ConfigurationError` when it is not a positive safe integer. */
+export function parseMaxStreamBytes(_value: number): number {
+  throw new Error('not implemented');
+}

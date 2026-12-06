@@ -166,3 +166,8 @@ export function formatJsonPath(segments: readonly JsonPathSegment[]): string {
   }
   return path;
 }
+
+/** Returns `true` when applying `value` at a path of `pathLength` segments would nest deeper than the patch depth limit. */
+export function exceedsPatchDepth(_pathLength: number, _value: unknown): boolean {
+  throw new Error('not implemented');
+}
