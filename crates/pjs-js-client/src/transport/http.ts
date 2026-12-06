@@ -283,6 +283,8 @@ export class HttpTransport extends Transport {
     const response = await this.makeRequest(target.url.toString(), {
       method: 'GET',
       headers: { 'Accept': this.accept, ...this.config.headers, ...options.headers },
+      // Not a `Cache-Control` header: the server's CORS allow list does not include it.
+      cache: 'no-store',
       signal
     });
     this.ensureOk(response);
