@@ -177,10 +177,11 @@ Defaults cover the common server + browser path; everything else is opt-in.
 | `compression` | zlib/gzip/brotli/zstd with per-session dictionaries | ✅ |
 | `partial-parse` | Streaming partial JSON parsing (`jiter`) | — |
 | `http-server` | Axum server with the `/pjs/*` REST routes | ✅ |
-| `http-auth-jwt` | JWT middleware | — |
+| `http-auth-jwt` | JWT middleware (classical algorithms and HMAC via `jsonwebtoken`) | — |
+| `http-auth-ml-dsa` | Post-quantum JWT verifier and issuer (ML-DSA-44/65/87, RFC 9964); independent of `http-auth-jwt` | — |
 | `websocket-server` / `websocket-client` | WebSocket transport | ✅ |
 | `mimalloc` | mimalloc as global allocator | — |
-| `metrics` | Prometheus `/metrics` endpoint (stable Rust) | — |
+| `metrics` | Prometheus `/metrics` endpoint (stable Rust): `http_request_duration_seconds` (time to response head) and `http_stream_duration_seconds{format}` (full stream, `ndjson`/`sse`/`binary`) | — |
 | `float-roundtrip` | Exact `f64` round-trip in `serde_json` parsing (about 2x cost on float tokens; unifies across the whole build) | — |
 
 > [!NOTE]
@@ -190,6 +191,28 @@ Defaults cover the common server + browser path; everything else is opt-in.
 > The `jemalloc` feature was removed in v0.6.0 — switch to `mimalloc` or the system allocator.
 
 </details>
+
+### Post-quantum token auth
+
+With `http-auth-ml-dsa`, `MlDsaSigningKey` issues ML-DSA-signed JWTs and `MlDsaVerifier` checks them. The verifier implements `TokenVerifier`, so it plugs into `JwtAuthLayer`:
+
+```rust
+use pjson_rs::infrastructure::http::auth::{
+    MlDsaAlgorithm, MlDsaSigningKey, MlDsaVerifier, TokenVerifier,
+};
+use serde_json::json;
+
+let issuer = MlDsaSigningKey::generate(MlDsaAlgorithm::MlDsa65)?;
+let token = issuer.sign(&json!({ "sub": "alice", "exp": 4_102_444_800_u64 }))?;
+
+let verifier = MlDsaVerifier::new(issuer.public_key());
+assert_eq!(verifier.verify(&token), Ok(()));
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+The header `alg` must match the key exactly, `exp` is required, and tokens are capped at 16 KiB. Public keys can also be imported from raw bytes, SPKI DER, or an AKP JWK (`MlDsaPublicKey::new`, JWK import).
+
+With `http-auth-jwt`, `JsonWebTokenVerifier::new` now returns `JsonWebTokenVerifierError`. It rejects HMAC secrets shorter than RFC 7518 requires: 32 bytes for HS256, 48 for HS384, 64 for HS512 (32 when no algorithm is listed).
 
 ## Status
 

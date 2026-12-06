@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `MlDsaVerifier` and `MlDsaSigningKey` (RFC 9964 `ML-DSA-44/65/87`) verify and issue tokens, with AKP JWK import, behind the new `http-auth-ml-dsa` feature (#811)
+- `http_stream_duration_seconds{format}` histogram for the frame streaming route; `http_request_duration_seconds` is documented as time to response head (#783)
+
+### Fixed
+
+- WebSocket server waits briefly for the peer's Close after sending 1008 or 1001, so clients receive the close code (#815)
+- `float_roundtrip` test target compiles without WebSocket features (#816)
+- `pjs-js-client`: patches whose path plus value nest deeper than 128 levels are rejected instead of overflowing the stack (#817)
+- `pjs-js-client`: a throwing `Complete` frame listener no longer escapes `onmessage` (#785)
+- `pjs-js-client`: a server `error` event on the SSE transport no longer completes the stream at once (#817)
+
+### Performance
+
+- Metrics counters and request series reuse cached handles after the recorder is installed; pjs code no longer allocates per request (#788)
+
+### Tests
+
+- Coverage for the install retry, gauge throttle, `SocketErrorClass::Server`, `BufferPool` races and cleanup boundaries, and the `DomainEvent` kind tag (#786, #818)
+
 ### Security
 
 - `ws` removed from `pjs-js-client` dependencies (peer `^8.23.0`), `pin-project-lite` 0.2.19, npm overrides for `cross-spawn`, `glob`, `minimatch`, and `typedoc` dropped (#803, #776) (#819)
@@ -26,6 +47,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed 11 unimplemented GAT ports, `GatStreamingOrchestrator` and `InMemoryMetricsCollector` (**BREAKING**) (#807) (#819)
 - `metrics` 0.25 and `metrics-exporter-prometheus` 0.19; histogram upkeep starts without a Tokio runtime (#810, #784) (#819)
 - `pjs-js-client` transports carry the `@experimental` marker; `SPECIFICATION.md` describes the shipped protocol (#793, #794) (#819)
+- **BREAKING** `JsonWebTokenVerifier::new` returns `JsonWebTokenVerifierError` and rejects HMAC secrets shorter than the algorithm requires; `NoCryptoProvider` is now a variant of it (#817)
+- **BREAKING** `SessionLimits::max_streams_per_session` removed, it was never enforced (#778)
+- **BREAKING** `AlignedBuffer` no longer implements `Clone` (#818)
+- **BREAKING** `pjs-js-client` requires Node `^22.20.0 || >=24.5.0` for hybrid post-quantum TLS; an invalid `maxStreamBytes` throws `ConfigurationError` and an oversized WebSocket message is rejected before parsing; the SSE `error` event counts against `maxStreamBytes` (#812, #781, #817)
 - CI: `pjs-bench` in the rust path filter, release publish skips already published crates (#779, #787) (#819)
 - Toolchain: `rust-toolchain.toml` selects stable 1.100 and formatting uses plain `cargo fmt`; a dated nightly remains only for the Miri and fuzz jobs (#813) (#819)
 

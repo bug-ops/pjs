@@ -94,6 +94,7 @@ Three error types coexist: `DomainError` (`pjs-domain`, `#[non_exhaustive]`), `A
 | `schema-validation` | `regex` | enables `pattern` in `ValidationService` |
 | `http-server` | `axum`, `tower`, `tower-http`, `subtle`, `hmac`, `sha2`, `getrandom`, `headers-accept`, `mediatype`, `hyper`, `hyper-util`, `async-stream`, `tokio-util` | gates `infrastructure::http` (including `ShutdownSignal`) |
 | `http-auth-jwt` | `http-server`, `jsonwebtoken` | `JsonWebTokenVerifier` adapter for `JwtAuthLayer` (the layer and `TokenVerifier` are compiled with `http-server`) |
+| `http-auth-ml-dsa` | `http-server`, `aws-lc-rs`, `base64`, `zeroize` | `MlDsaVerifier`, `MlDsaSigningKey`, `MlDsaPublicKey` and AKP JWK import for RFC 9964 ML-DSA tokens ([[007-http-auth-middleware/spec|007]] FR-008, #811); no `ring` in the tree |
 | `metrics` | `http-server`, `metrics`, `metrics-exporter-prometheus` | `pjs_frames_total` counter ([[009-realtime-metrics-observability/spec|009]]) |
 | `websocket-server` | `http-server` | gates the server module and `SecureWebSocketHandler` (#598) |
 | `websocket-client` | `tokio-tungstenite`, `url` | builds on its own (#598) |

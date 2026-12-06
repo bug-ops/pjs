@@ -50,7 +50,7 @@ verified: 2026-11-18
 ## Functional Requirements
 
 ### FR-001 Config tree and defaults
-`SecurityConfig { json: JsonLimits, buffers: BufferLimits, network: NetworkLimits, sessions: SessionLimits }` (`Serialize + Deserialize + Default`). Defaults: `json` input 100 MiB, depth 64, 10_000 keys, 1_000_000 array elements, 10 MiB string; `buffers` 256 MiB buffer, pool 1000, 512 MiB total, TTL 300 s, 50 per bucket; `network` 16 MiB WS frame, 10_000 connections, 30 s timeout, 100 req/s, 50 MiB HTTP payload, plus `RateLimitingConfig` and `CompressionBombConfig` defaults; `sessions` id length 8..=128, 100 streams, 3600 s timeout, 100 MiB data. Presets: `high_throughput` (depth 128), `low_memory` (depth 32), `development`.
+`SecurityConfig { json: JsonLimits, buffers: BufferLimits, network: NetworkLimits, sessions: SessionLimits }` (`Serialize + Deserialize + Default`). Defaults: `json` input 100 MiB, depth 64, 10_000 keys, 1_000_000 array elements, 10 MiB string; `buffers` 256 MiB buffer, pool 1000, 512 MiB total, TTL 300 s, 50 per bucket; `network` 16 MiB WS frame, 10_000 connections, 30 s timeout, 100 req/s, 50 MiB HTTP payload, plus `RateLimitingConfig` and `CompressionBombConfig` defaults; `sessions` id length 8..=128, 3600 s timeout, 100 MiB data. Presets: `high_throughput` (depth 128), `low_memory` (depth 32), `development`.
 Status: done.
 
 ### FR-002 Depth ceiling type
@@ -126,7 +126,7 @@ Types listed in the Scope callout; `ConfigError { MustBePositive{section, field}
 
 ## Open Questions
 
-1. Not read anywhere in production (by grep over `crates/pjs-core/src`): `network.{max_concurrent_connections, max_requests_per_second, rate_limiting, compression_bomb}`, `sessions.{max_streams_per_session, session_timeout_secs, max_session_data_size}`, `buffers.max_pool_size`, `max_http_payload_size`. `validate_session_id`, `validate_websocket_frame_size`, `DepthTracker` and `validate_json_depth_bytes` have no production callers (CHANGELOG records the removal of the parsers that called the byte scan). `ZeroCopyParser` now enforces `max_array_length`, `max_object_keys` and `max_string_length` (#613).
+1. Not read anywhere in production (by grep over `crates/pjs-core/src`): `network.{max_concurrent_connections, max_requests_per_second, rate_limiting, compression_bomb}`, `sessions.{session_timeout_secs, max_session_data_size}`, `buffers.max_pool_size`, `max_http_payload_size`. `SessionLimits::max_streams_per_session` was removed in #778 because nothing enforced it; the per-session stream cap is `max_concurrent_streams` in the session config (`StreamSession::create_stream`), not a `SecurityConfig` field. `validate_session_id`, `validate_websocket_frame_size`, `DepthTracker` and `validate_json_depth_bytes` have no production callers (CHANGELOG records the removal of the parsers that called the byte scan). `ZeroCopyParser` now enforces `max_array_length`, `max_object_keys` and `max_string_length` (#613).
 2. Resolved (#614): `validate` rejects zero for every limit, count and timeout and checks `max_buffer_size <= max_total_memory`, `max_websocket_frame_size <= json.max_input_size` and `max_session_data_size <= max_total_memory`.
 3. Resolved by #599: violations are typed `Error::LimitExceeded` / `Error::InvalidSessionId`.
 4. `SecurityConfig` and its sub-structs have public fields and `Deserialize`, so invalid values are representable until `validated()` is called; only the wrapper types make them unreachable by consumers.

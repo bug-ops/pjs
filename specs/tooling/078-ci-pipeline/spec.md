@@ -75,7 +75,7 @@ Jobs `wasm-native-tests` (`cargo nextest run -p pjs-wasm --tests`), `wasm-build`
 Status: done.
 
 ### FR-007 JS client job
-Job `js-client-test` (matrix Node 22 and 24, `fail-fast: false`; `npm ci --ignore-scripts`, downloads `wasm-build-web` into `crates/pjs-wasm/pkg`) shall run `npm run typecheck`, `npm run lint` and `npm test` in `crates/pjs-js-client`. It also runs `npm run build`, builds the `js_client_ws_fixture` example, and runs `npx jest --config jest.cross-stack.config.js` against `dist` with `PJS_WS_FIXTURE_BIN` (#731). It also runs for JS-only changes because `wasm-build` runs when `js` changed.
+Job `js-client-test` (matrix Node `22.20.0` and `24` (the `engines.node` floor and its newest line, #812), `fail-fast: false`; `npm ci --ignore-scripts`, downloads `wasm-build-web` into `crates/pjs-wasm/pkg`) shall run `npm run typecheck`, `npm run lint` and `npm test` in `crates/pjs-js-client`. It also runs `npm run build`, builds the `js_client_ws_fixture` example, and runs `npx jest --config jest.cross-stack.config.js` against `dist` with `PJS_WS_FIXTURE_BIN` (#731). It also runs for JS-only changes because `wasm-build` runs when `js` changed.
 Status: done ([[022-ci-js-client-enforcement/spec]]; #180).
 
 ### FR-018 Instruction-count job (report-only)

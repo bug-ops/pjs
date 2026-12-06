@@ -69,13 +69,13 @@ On upgrade the handler shall, in order: (1) apply `ClientRateLimiter::check_requ
 
 ### FR-004 Connection lifecycle
 
-`handle_socket(socket, client_ip)` runs in a `ws_connection` span (`connection_id`, `client_ip`) and each streaming task in a `ws_session` span (`session_id`, `generation`); the offloaded planner runs inside the caller's span, and websocket log sites use structured fields with static messages while peer-supplied text (Origin) stays escaped and length-bounded (#708). It shall: create a `RateLimitGuard` (per-IP concurrent-connection cap; on failure send close code `1008` and return); assign a `ConnectionId` (server-side `Uuid`, never on the wire); register an outgoing channel `byte_bounded_channel<String>(1000 messages, 16 MiB)` with the controller under that id; run one `select!` loop over the outgoing channel, inbound messages and the shutdown signal; on exit detach the connection, abort its sessions' streaming tasks and drop the guard. Frames reach a connection only through its own channel, so there is no shared broadcast. When a `ShutdownSignal` is set via `with_shutdown`, the loop sends close code `1001` and ends, and its task is tracked by the signal ([[037-graceful-shutdown-serve-with-limits/spec|037]]).
+`handle_socket(socket, client_ip)` runs in a `ws_connection` span (`connection_id`, `client_ip`) and each streaming task in a `ws_session` span (`session_id`, `generation`); the offloaded planner runs inside the caller's span, and websocket log sites use structured fields with static messages while peer-supplied text (Origin) stays escaped and length-bounded (#708). It shall: create a `RateLimitGuard` (per-IP concurrent-connection cap; on failure send close code `1008`, linger per FR-012 and return); assign a `ConnectionId` (server-side `Uuid`, never on the wire); register an outgoing channel `byte_bounded_channel<String>(1000 messages, 16 MiB)` with the controller under that id; run one `select!` loop over the outgoing channel, inbound messages and the shutdown signal; on exit detach the connection, abort its sessions' streaming tasks and drop the guard. Frames reach a connection only through its own channel, so there is no shared broadcast. When a `ShutdownSignal` is set via `with_shutdown`, the loop sends close code `1001`, lingers per FR-012 and ends, and its task is tracked by the signal ([[037-graceful-shutdown-serve-with-limits/spec|037]]).
 
 ### FR-005 Inbound handling
 
 | Inbound | Action |
 |---|---|
-| Text | `guard.check_message(len)`; on violation send close `1008` and end; parse as `WsMessage`; parse failure answers `Error{session_id: null, code: 400}` and keeps the connection: with the fixed per-field text `invalid stream option: ...` (067 FR-006) when the frame is a `StreamInit` whose `options` has an invalid field, otherwise `malformed message` |
+| Text | `guard.check_message(len)`; on violation send close `1008`, linger (FR-012) and end; parse as `WsMessage`; parse failure answers `Error{session_id: null, code: 400}` and keeps the connection: with the fixed per-field text `invalid stream option: ...` (067 FR-006) when the frame is a `StreamInit` whose `options` has an invalid field, otherwise `malformed message` |
 | Binary | `check_message(len)` then ignored (debug log only) |
 | Ping (protocol) | `check_message(len)` (close `1008` on violation), then `Pong` with same payload |
 | Pong | `check_message(len)` (close `1008` on violation), then ignored |
@@ -129,6 +129,11 @@ At session creation the server shall plan the stream (`planner.rs`, `plan_stream
 
 **Behaviour change (breaking).** Under merge framing with default options an object payload above about 64 KiB now arrives in several `StreamFrame`s and only the last has `is_complete: true`; clients must shallow-merge top-level keys. Previously the whole payload was one frame.
 
+### FR-012 Close linger
+
+After the server has written close code `1008` (in the connection loop, or in the pre-loop rejection when the per-IP connection cap is reached) or `1001` (shutdown), it shall keep reading and discarding inbound frames until the peer's Close, EOF or an error, so unread peer frames do not turn the socket drop into a TCP RST that destroys the Close the client has not read yet (#815; the in-loop failure rate was 4 of 6 runs on macOS before the fix). It runs only when the Close frame was actually written (`send_close` and `close_policy_violation` return `LoopExit`: `CloseSent` or `Ended`). The linger (`linger_until_peer_close`) is bounded by `CLOSE_LINGER_TIMEOUT` = 1 s, `CLOSE_LINGER_MAX_FRAMES` = 256 frames and `CLOSE_LINGER_MAX_BYTES` = 64 KiB cumulative payload (text, binary, ping, pong). The byte cap is checked after each frame, so the overshoot is at most one frame (up to the maximum frame size); each frame is dropped after it is read. The connection loop's internal exits are `LoopExit { Ended, CloseSent }` over `ControlFlow`. Bounds on the pre-loop hold: per IP by `ClientRateLimiter::check_request` before the upgrade (default 100 per minute), process-wide by the `serve_with_limits` connection semaphore; the in-loop path keeps its `RateLimitGuard` slot during the linger, the pre-loop path holds none. Shutdown can add up to 1 s per unresponsive connection inside the drain deadline ([[037-graceful-shutdown-serve-with-limits/spec|037]]). Security review: accepted as bounded.
+Tests: `websocket_close_linger_acceptance`, `websocket_control_frame_budget_acceptance` (looped 50 times without failure), `tests/websocket_close_linger_deterministic_acceptance.rs`.
+
 ## Non-Functional Requirements
 
 - NFR-SEC-001: bounded memory per connection: 1000 queued messages and 16 MiB queued bytes (`MAX_QUEUED_OUTGOING_BYTES`), budget held until the write completes (`Envelope::split`); live plans are additionally bounded by the plan budget (FR-011).
@@ -148,7 +153,7 @@ At session creation the server shall plan the stream (`planner.rs`, `plan_stream
 |---|---|
 | Upgrade over per-IP request budget | HTTP 429 |
 | Disallowed `Origin` | HTTP 403 |
-| Per-IP connection cap reached | close frame 1008 |
+| Per-IP connection cap reached | close frame 1008, then linger (FR-012) |
 | Inbound frame over cap | rejected at transport, or close 1008 at application check |
 | Malformed text, invalid `StreamOptions` field, or a document nested beyond the decoder limit | `Error` 400 (`malformed message`, or `invalid stream option: ...` naming the field), connection stays |
 | Nil or duplicate session id | `Error` 400 or 409; existing session untouched |
@@ -158,7 +163,7 @@ At session creation the server shall plan the stream (`planner.rs`, `plan_stream
 | Live-session cap reached | `Error` 429 `too many live sessions on this connection` |
 | Stream stalled or past deadline | best-effort `Error` 408, session removed, no `StreamComplete` |
 | Server-to-client message kind sent by a client | ignored, debug log, no reply |
-| Server shutdown | close frame 1001 |
+| Server shutdown | close frame 1001, then linger (FR-012) |
 | Slow/stalled reader | stalls only its own sessions; disconnect after write timeout |
 | Connection closes | its sessions and tasks removed |
 
