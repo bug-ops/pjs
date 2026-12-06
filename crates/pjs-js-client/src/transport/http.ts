@@ -9,6 +9,7 @@
  */
 
 import { field } from './json-record.js';
+import { StreamByteBudget } from './limits.js';
 import { ConnectResult, isShutdownMarker, StreamOptions, Transport } from './base.js';
 import { CompleteFrame, Frame, FrameType, JsonValue, PJSError, PJSErrorType, Priority } from '../types/index.js';
 
@@ -121,6 +122,8 @@ interface ActiveStream {
  * HTTP transport implementation.
  *
  * Requires `globalThis.fetch` (browsers, Node 22+).
+ *
+ * @experimental The transport surface may change before it is declared stable.
  */
 export class HttpTransport extends Transport {
   private active?: ActiveStream;
@@ -220,7 +223,7 @@ export class HttpTransport extends Transport {
       signal
     });
     this.ensureOk(response);
-    await this.processStreamingResponse(response, ledger);
+    await this.processStreamingResponse(response, ledger, new StreamByteBudget(this.config.maxStreamBytes));
   }
 
   /** Reports a malformed frame; `line` is the offending text. */
@@ -301,7 +304,11 @@ export class HttpTransport extends Transport {
     return fetch(url, options);
   }
 
-  private async processStreamingResponse(response: Response, ledger: FrameLedger): Promise<void> {
+  private async processStreamingResponse(
+    response: Response,
+    ledger: FrameLedger,
+    budget: StreamByteBudget
+  ): Promise<void> {
     const reader = response.body?.getReader();
     if (!reader) {
       throw new PJSError(
@@ -311,6 +318,7 @@ export class HttpTransport extends Transport {
     }
 
     const decoder = new TextDecoder();
+    // Never holds a newline: complete lines are consumed as they arrive, so each chunk is scanned once.
     let buffer = '';
 
     try {
@@ -321,21 +329,28 @@ export class HttpTransport extends Transport {
           break;
         }
 
-        // Decode chunk and add to buffer
-        buffer += decoder.decode(value, { stream: true });
+        if (!budget.consume(value.byteLength)) {
+          await reader.cancel();
+          throw new PJSError(PJSErrorType.ProtocolError, budget.overflowMessage);
+        }
 
-        // Process complete lines (NDJSON format)
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || ''; // Keep incomplete line in buffer
-
-        for (const line of lines) {
+        const chunk = decoder.decode(value, { stream: true });
+        let lineStart = 0;
+        let newline = chunk.indexOf('\n');
+        while (newline !== -1) {
+          const line = buffer + chunk.slice(lineStart, newline);
+          buffer = '';
+          lineStart = newline + 1;
           if (line.trim() && this.handleLine(line, ledger, 'Failed to parse frame from HTTP response')) {
             await reader.cancel();
             return;
           }
+          newline = chunk.indexOf('\n', lineStart);
         }
+        buffer += chunk.slice(lineStart);
       }
 
+      buffer += decoder.decode();
       if (buffer.trim() && this.handleLine(buffer, ledger, 'Failed to parse final frame from HTTP response')) {
         await reader.cancel();
         return;

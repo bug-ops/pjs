@@ -8,6 +8,7 @@
 import {
   DeepReadonly,
   JsonValue,
+  MAX_PATCH_PATH_DEPTH,
   PatchFrame,
   PatchOperationKind,
   SkeletonFrame
@@ -46,7 +47,9 @@ export class JsonReconstructor {
   }
 
   /**
-   * Apply a patch frame to the current state.
+   * Apply a patch frame to the current state. A patch whose path has more than
+   * `MAX_PATCH_PATH_DEPTH` segments is skipped, so one deep path cannot build
+   * an arbitrarily deep state.
    */
   applyPatch(frame: PatchFrame): {
     success: boolean;
@@ -73,7 +76,7 @@ export class JsonReconstructor {
 
     for (const patch of patches) {
       const parsed = typeof patch.path === 'string' ? tokenizeJsonPath(patch.path) : null;
-      if (parsed === null || !parsed.ok) {
+      if (parsed === null || !parsed.ok || parsed.segments.length > MAX_PATCH_PATH_DEPTH) {
         skipped++;
         continue;
       }

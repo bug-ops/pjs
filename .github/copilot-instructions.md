@@ -2,9 +2,9 @@
 
 High-performance Rust library for priority-based JSON streaming with SIMD acceleration (sonic-rs backend, runtime CPU dispatch).
 
-## Nightly Rust Requirement
+## Rust Toolchain
 
-`pjson-rs` requires nightly Rust (`impl_trait_in_assoc_type`; with the `metrics` feature also `once_cell_try`) and has no MSRV. `rust-toolchain.toml` pins a dated nightly; rustup selects it automatically. `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89 and are checked on it in CI.
+`pjson-rs` builds on stable Rust (MSRV 1.100); async ports use return-position `impl Trait` in traits, so no nightly feature is required. `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. `rust-toolchain.toml` pins a dated nightly for the project's own tooling (rustfmt and CI); rustup selects it automatically.
 
 ```bash
 rustc --version  # shows the pinned nightly
@@ -27,7 +27,7 @@ RUSTFLAGS="-C target-cpu=native --cfg pjs_bench" cargo bench -p pjs-bench  # Ful
 
 Three strict layers with unidirectional dependencies:
 
-1. **Domain** (`crates/pjs-domain/` plus `crates/pjs-core/src/domain/`) - Pure business logic; `pjs-domain` holds entities and value objects and stays WASM-compatible, `pjs-core/src/domain/` re-exports it and adds aggregates, GAT ports and services
+1. **Domain** (`crates/pjs-domain/` plus `crates/pjs-core/src/domain/`) - Pure business logic; `pjs-domain` holds entities and value objects and stays WASM-compatible, `pjs-core/src/domain/` re-exports it and adds aggregates, async ports and services
 2. **Application** (`crates/pjs-core/src/application/`) - CQRS orchestration, no business logic
 3. **Infrastructure** (`crates/pjs-core/src/infrastructure/`) - Port implementations (HTTP, WebSocket, in-memory adapters)
 

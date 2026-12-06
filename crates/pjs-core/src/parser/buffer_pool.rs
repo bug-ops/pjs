@@ -3,17 +3,17 @@
 //! This module provides a memory pool system to minimize allocations during
 //! JSON parsing, with support for different buffer sizes and reuse strategies.
 
+mod simd_aligned;
+
 use crate::{
     config::ValidatedSecurityConfig,
     domain::{DomainError, DomainResult},
-    parser::aligned_alloc::aligned_allocator,
     security::SecurityValidator,
 };
 use dashmap::DashMap;
+use simd_aligned::SimdAligned;
 use std::{
-    alloc::Layout,
     mem::{self, MaybeUninit},
-    ptr::{self, NonNull},
     slice,
     sync::{
         Arc,
@@ -129,38 +129,25 @@ struct BufferBucket {
 
 /// SIMD-aligned buffer with metadata
 ///
-/// This buffer guarantees proper alignment for SIMD operations using direct memory allocation.
-/// It supports SSE (16-byte), AVX2 (32-byte), and AVX-512 (64-byte) alignments.
+/// This buffer guarantees proper alignment for SIMD operations: its bytes live in a
+/// `Vec` whose allocator widens every block to the requested alignment. It supports
+/// SSE (16-byte), AVX2 (32-byte), and AVX-512 (64-byte) alignments.
 pub struct AlignedBuffer {
-    /// Raw pointer to aligned memory
-    ptr: NonNull<u8>,
-    /// Current length of valid data
-    len: usize,
-    /// Total capacity in bytes
-    capacity: usize,
-    /// Memory alignment requirement
-    alignment: usize,
-    /// Layout used for allocation (needed for deallocation)
-    layout: Layout,
+    /// Bytes: `len()` is the valid prefix, `capacity()` the whole aligned block
+    bytes: Vec<u8, SimdAligned>,
     /// Creation timestamp
     created_at: Instant,
     /// Last usage timestamp
     last_used: Instant,
 }
 
-// SAFETY: `ptr` is uniquely owned (never aliased) and the remaining fields are plain data.
-unsafe impl Send for AlignedBuffer {}
-
-// SAFETY: no interior mutability; `&self` methods only read through `ptr`.
-unsafe impl Sync for AlignedBuffer {}
-
 impl std::fmt::Debug for AlignedBuffer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AlignedBuffer")
-            .field("ptr", &format_args!("0x{:x}", self.ptr.as_ptr() as usize))
-            .field("len", &self.len)
-            .field("capacity", &self.capacity)
-            .field("alignment", &self.alignment)
+            .field("ptr", &format_args!("{:p}", self.bytes.as_ptr()))
+            .field("len", &self.bytes.len())
+            .field("capacity", &self.bytes.capacity())
+            .field("alignment", &self.alignment())
             .field("is_aligned", &self.is_aligned())
             .field("created_at", &self.created_at)
             .field("last_used", &self.last_used)
@@ -296,12 +283,12 @@ impl BufferPool {
                 .iter()
                 .take_while(|buffer| {
                     let more = missing > 0;
-                    missing = missing.saturating_sub(buffer.capacity);
+                    missing = missing.saturating_sub(buffer.capacity());
                     more
                 })
                 .count();
             for evicted in bucket.buffers.drain(..count) {
-                self.budget.release(evicted.capacity);
+                self.budget.release(evicted.capacity());
             }
             if shortfall() == 0 {
                 return;
@@ -337,7 +324,7 @@ impl BufferPool {
                 now.duration_since(buffer.last_used) > self.config.buffer_ttl
             }) {
                 freed_buffers += 1;
-                freed_memory += buffer.capacity;
+                freed_memory += buffer.capacity();
             }
             !bucket.buffers.is_empty()
                 || now.duration_since(bucket.last_access) < self.config.buffer_ttl
@@ -482,34 +469,17 @@ impl AlignedBuffer {
     /// * `capacity` - Minimum capacity in bytes
     /// * `alignment` - Required alignment (must be power of 2)
     ///
-    /// # Safety
-    /// This function uses unsafe code to allocate aligned memory.
-    /// The memory is properly tracked and will be deallocated on drop.
+    /// # Errors
+    /// [`DomainError::InvalidInput`] for an invalid alignment or a capacity that cannot be
+    /// laid out; [`DomainError::ResourceExhausted`] when the allocation fails.
     pub fn new(capacity: usize, alignment: usize) -> DomainResult<Self> {
         let (alignment, aligned_capacity) = class_layout(capacity, alignment)?;
-
-        // Create layout for allocation (kept for Drop implementation)
-        let layout = Layout::from_size_align(aligned_capacity, alignment).map_err(|e| {
-            DomainError::InvalidInput(format!(
-                "Invalid layout: capacity={}, alignment={}, error={}",
-                aligned_capacity, alignment, e
-            ))
-        })?;
-
-        // Use global SIMD allocator for better performance
-        let allocator = aligned_allocator();
-
-        // Allocate aligned memory using the appropriate allocator backend
-        // SAFETY: `aligned_capacity` > 0, `alignment` is a power of two, layout overflow ruled out above.
-        let ptr = unsafe { allocator.alloc_aligned(aligned_capacity, alignment)? };
+        let mut bytes = Vec::new_in(SimdAligned::new(alignment));
+        grow_exact(&mut bytes, aligned_capacity)?;
 
         let now = Instant::now();
         Ok(Self {
-            ptr,
-            len: 0,
-            capacity: aligned_capacity,
-            alignment,
-            layout,
+            bytes,
             created_at: now,
             last_used: now,
         })
@@ -532,20 +502,12 @@ impl AlignedBuffer {
 
     /// Get mutable slice to buffer data
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: `self.ptr` was allocated via `AlignedAllocator::alloc_aligned` and remains
-        // valid for at least `self.capacity` bytes. `self.len <= self.capacity` is a class
-        // invariant upheld by every method that modifies `len`. The `&mut self` receiver
-        // ensures exclusive access for the lifetime of the returned slice.
-        unsafe { slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+        &mut self.bytes
     }
 
     /// Get immutable slice to buffer data
     pub fn as_slice(&self) -> &[u8] {
-        // SAFETY: `self.ptr` was allocated via `AlignedAllocator::alloc_aligned` and remains
-        // valid for at least `self.capacity` bytes. `self.len <= self.capacity` is a class
-        // invariant upheld by every method that modifies `len`. The `&self` receiver ensures
-        // no mutable aliasing exists for the lifetime of the returned slice.
-        unsafe { slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+        &self.bytes
     }
 
     /// Get a mutable view of the full capacity as possibly-uninitialized bytes
@@ -567,11 +529,13 @@ impl AlignedBuffer {
     /// assert_eq!(buffer.as_slice(), b"abc");
     /// ```
     pub fn as_mut_capacity_slice(&mut self) -> &mut [MaybeUninit<u8>] {
-        // SAFETY: `self.ptr` was allocated for exactly `self.capacity` bytes and `&mut self`
-        // guarantees exclusivity. `MaybeUninit<u8>` has the same layout as `u8` and permits
-        // uninitialized contents.
+        // `Vec::spare_capacity_mut` would start at `len`; this view starts at byte 0.
+        let capacity = self.bytes.capacity();
+        // SAFETY: the allocation holds `capacity` bytes and `&mut self` guarantees
+        // exclusivity. `MaybeUninit<u8>` has the layout of `u8` and permits uninitialized
+        // contents.
         unsafe {
-            slice::from_raw_parts_mut(self.ptr.as_ptr().cast::<MaybeUninit<u8>>(), self.capacity)
+            slice::from_raw_parts_mut(self.bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(), capacity)
         }
     }
 
@@ -582,70 +546,45 @@ impl AlignedBuffer {
     /// initialized
     pub unsafe fn set_len(&mut self, new_len: usize) {
         debug_assert!(
-            new_len <= self.capacity,
+            new_len <= self.bytes.capacity(),
             "new_len {} exceeds capacity {}",
             new_len,
-            self.capacity
+            self.bytes.capacity()
         );
-        self.len = new_len;
+        // SAFETY: the caller upholds `new_len <= capacity()` and initialization of the prefix.
+        unsafe { self.bytes.set_len(new_len) };
         self.last_used = Instant::now();
     }
 
     /// Reserve additional capacity
+    ///
+    /// # Errors
+    /// [`DomainError::InvalidInput`] when the new capacity overflows or cannot be laid
+    /// out; [`DomainError::ResourceExhausted`] when the allocation fails. The buffer is
+    /// unchanged on error.
     pub fn reserve(&mut self, additional: usize) -> DomainResult<()> {
         let new_capacity = self
-            .len
+            .bytes
+            .len()
             .checked_add(additional)
             .ok_or_else(|| DomainError::InvalidInput("Capacity overflow".to_string()))?;
 
-        if new_capacity <= self.capacity {
+        if new_capacity <= self.bytes.capacity() {
             return Ok(());
         }
 
-        // Align new capacity. `new_capacity + self.alignment - 1` can overflow `usize` when
+        // Align new capacity. `new_capacity + alignment - 1` can overflow `usize` when
         // `new_capacity` is near `usize::MAX`; wrapping would silently mask `aligned_capacity`
-        // down to a small (possibly zero) value that would then slip past the `isize::MAX`
-        // check below despite the request being out of range.
-        let rounded = new_capacity
-            .checked_add(self.alignment - 1)
-            .ok_or_else(|| {
-                DomainError::InvalidInput(format!(
-                    "Capacity {} overflows when rounding to alignment {}",
-                    new_capacity, self.alignment
-                ))
-            })?;
-        let aligned_capacity = rounded & !(self.alignment - 1);
-
-        // `realloc` requires the rounded size to be greater than zero and to not overflow
-        // `isize::MAX`; reject here so this safe method can never pass an out-of-contract
-        // size to the unsafe allocator call.
-        if aligned_capacity == 0 || aligned_capacity > isize::MAX as usize {
-            return Err(DomainError::InvalidInput(format!(
-                "Aligned capacity {} is invalid (zero or exceeds isize::MAX)",
-                aligned_capacity
-            )));
-        }
-
-        // Build the new layout before reallocating: if this fails, we return early without
-        // having touched `self.ptr`, which `realloc_aligned` below would otherwise invalidate.
-        let new_layout = Layout::from_size_align(aligned_capacity, self.alignment)
-            .map_err(|e| DomainError::InvalidInput(format!("Invalid layout: {}", e)))?;
-
-        // Use global SIMD allocator for reallocation
-        let allocator = aligned_allocator();
-
-        // Reallocate using the allocator (which will handle data copying).
-        // SAFETY: `self.ptr` was allocated (or previously reallocated) via
-        // `AlignedAllocator::alloc_aligned` with `self.layout`. `aligned_capacity` is
-        // nonzero and does not overflow `isize::MAX` per the check above, satisfying `realloc`'s
-        // documented precondition. After this call `self.ptr` must not be used — it is
-        // replaced below.
-        let new_ptr =
-            unsafe { allocator.realloc_aligned(self.ptr, self.layout, aligned_capacity)? };
-
-        self.ptr = new_ptr;
-        self.capacity = aligned_capacity;
-        self.layout = new_layout;
+        // down to a small value that would then slip past the `isize::MAX` check in
+        // `grow_exact` despite the request being out of range.
+        let alignment = self.alignment();
+        let rounded = new_capacity.checked_add(alignment - 1).ok_or_else(|| {
+            DomainError::InvalidInput(format!(
+                "Capacity {} overflows when rounding to alignment {}",
+                new_capacity, alignment
+            ))
+        })?;
+        grow_exact(&mut self.bytes, rounded & !(alignment - 1))?;
         self.last_used = Instant::now();
 
         Ok(())
@@ -654,57 +593,54 @@ impl AlignedBuffer {
     /// Push bytes to the buffer
     pub fn extend_from_slice(&mut self, data: &[u8]) -> DomainResult<()> {
         let required_capacity = self
-            .len
+            .bytes
+            .len()
             .checked_add(data.len())
             .ok_or_else(|| DomainError::InvalidInput("Length overflow".to_string()))?;
 
-        if required_capacity > self.capacity {
+        if required_capacity > self.bytes.capacity() {
             self.reserve(data.len())?;
         }
 
-        // SAFETY: `reserve` above ensures `self.capacity >= self.len + data.len()`, so
-        // `self.ptr.as_ptr().add(self.len)` is within the allocation. `data` is a valid
-        // `&[u8]` slice so its pointer is also valid for `data.len()` bytes. The destination
-        // range `[self.len, self.len + data.len())` does not overlap with `data` because
-        // `data` is an external caller-provided slice that cannot alias `self.ptr`.
-        unsafe {
-            ptr::copy_nonoverlapping(data.as_ptr(), self.ptr.as_ptr().add(self.len), data.len());
-            self.len += data.len();
-        }
-
+        self.bytes.extend_from_slice(data);
         self.last_used = Instant::now();
         Ok(())
     }
 
     /// Clear buffer contents but keep allocated memory
     pub fn clear(&mut self) {
-        self.len = 0;
+        self.bytes.clear();
         self.last_used = Instant::now();
     }
 
     /// Get buffer capacity
     pub fn capacity(&self) -> usize {
-        self.capacity
+        self.bytes.capacity()
     }
 
     /// Get current length of valid data
     pub fn len(&self) -> usize {
-        self.len
+        self.bytes.len()
     }
 
     /// Check if buffer is empty
     pub fn is_empty(&self) -> bool {
-        self.len == 0
+        self.bytes.is_empty()
     }
 
     /// Get the raw pointer to the buffer
     pub fn as_ptr(&self) -> *const u8 {
-        self.ptr.as_ptr()
+        self.bytes.as_ptr()
     }
 
-    /// Get the mutable raw pointer to the buffer  
+    /// Get the mutable raw pointer to the buffer
     pub fn as_mut_ptr(&mut self) -> *mut u8 {
-        self.ptr.as_ptr()
+        self.bytes.as_mut_ptr()
+    }
+
+    /// Alignment the allocation was requested with
+    fn alignment(&self) -> usize {
+        self.bytes.allocator().align()
     }
 
     /// Check if buffer is properly aligned
@@ -712,13 +648,12 @@ impl AlignedBuffer {
     /// This validates that the buffer pointer has the requested alignment,
     /// which is critical for SIMD operations.
     pub fn is_aligned(&self) -> bool {
-        let ptr_addr = self.ptr.as_ptr() as usize;
-        ptr_addr.is_multiple_of(self.alignment)
+        self.bytes.as_ptr().addr().is_multiple_of(self.alignment())
     }
 
     /// Get the actual alignment of the buffer
     pub fn actual_alignment(&self) -> usize {
-        let ptr_addr = self.ptr.as_ptr() as usize;
+        let ptr_addr = self.bytes.as_ptr().addr();
         // Find the highest power of 2 that divides the address
         if ptr_addr == 0 {
             return usize::MAX; // null pointer is infinitely aligned
@@ -754,37 +689,34 @@ pub enum SimdType {
     Neon,
 }
 
-impl Drop for AlignedBuffer {
-    fn drop(&mut self) {
-        // Use the global SIMD allocator for deallocation
-        let allocator = aligned_allocator();
-
-        // SAFETY: `self.ptr` came from `alloc_aligned`/`realloc_aligned` with `self.layout`, and Drop runs once.
-        unsafe {
-            allocator.dealloc_aligned(self.ptr, self.layout);
-        }
+impl Clone for AlignedBuffer {
+    fn clone(&self) -> Self {
+        let mut new_buffer =
+            Self::new(self.capacity(), self.alignment()).expect("Failed to clone buffer");
+        new_buffer.bytes.extend_from_slice(&self.bytes);
+        new_buffer
     }
 }
 
-impl Clone for AlignedBuffer {
-    fn clone(&self) -> Self {
-        // Create new buffer with same alignment and capacity
-        let mut new_buffer =
-            Self::new(self.capacity, self.alignment).expect("Failed to clone buffer");
-
-        // Copy data.
-        // SAFETY: `self.ptr` is valid for `self.len` bytes (allocation invariant).
-        // `new_buffer.ptr` is valid for `self.capacity` bytes because `Self::new` was called
-        // with `self.capacity` above. `self.len <= self.capacity` ensures the byte count fits
-        // in both ranges. The two allocations are independent heap regions, so they cannot
-        // overlap.
-        unsafe {
-            ptr::copy_nonoverlapping(self.ptr.as_ptr(), new_buffer.ptr.as_ptr(), self.len);
-            new_buffer.len = self.len;
-        }
-
-        new_buffer
+/// Grow `bytes` to exactly `capacity` bytes (a multiple of its alignment)
+///
+/// Rejects a size that no `Layout` can describe before touching the allocator, so a
+/// failed call leaves `bytes` unchanged.
+fn grow_exact(bytes: &mut Vec<u8, SimdAligned>, capacity: usize) -> DomainResult<()> {
+    if capacity == 0 || capacity > isize::MAX as usize {
+        return Err(DomainError::InvalidInput(format!(
+            "Aligned capacity {} is invalid (zero or exceeds isize::MAX)",
+            capacity
+        )));
     }
+    bytes
+        .try_reserve_exact(capacity - bytes.len())
+        .map_err(|e| {
+            DomainError::ResourceExhausted(format!(
+                "Failed to allocate {} aligned bytes: {}",
+                capacity, e
+            ))
+        })
 }
 
 /// RAII wrapper for pooled buffer that returns buffer to pool on drop
@@ -843,10 +775,10 @@ impl Drop for PooledBuffer {
         };
         buffer.clear(); // Clear contents before returning to pool
 
-        // Compare the stored layout alignment, never `actual_alignment()` (address-derived,
+        // Compare the allocator alignment, never `actual_alignment()` (address-derived,
         // usually larger): only a buffer still in its size class is charged `class_bytes`.
-        let in_class = buffer.capacity == self.policy.class_bytes
-            && buffer.layout.align() == self.policy.alignment;
+        let in_class = buffer.capacity() == self.policy.class_bytes
+            && buffer.alignment() == self.policy.alignment;
 
         if in_class {
             let mut bucket_ref = self.pool.entry(self.size).or_insert_with(|| BufferBucket {
@@ -1316,7 +1248,7 @@ mod tests {
         // Verify clone has same properties
         assert_eq!(cloned.len(), original.len());
         assert_eq!(cloned.capacity(), original.capacity());
-        assert_eq!(cloned.alignment, original.alignment);
+        assert_eq!(cloned.alignment(), original.alignment());
         assert_eq!(cloned.as_slice(), original.as_slice());
 
         // Verify clone has different memory location
@@ -1540,19 +1472,19 @@ mod tests {
         let sse_buffer = AlignedBuffer::new_sse(1024).unwrap();
         assert!(sse_buffer.is_aligned());
         assert!(sse_buffer.is_simd_compatible(SimdType::Sse));
-        assert_eq!(sse_buffer.alignment, 16);
+        assert_eq!(sse_buffer.alignment(), 16);
 
         // Test AVX2 alignment (32 bytes)
         let avx2_buffer = AlignedBuffer::new_avx2(1024).unwrap();
         assert!(avx2_buffer.is_aligned());
         assert!(avx2_buffer.is_simd_compatible(SimdType::Avx2));
-        assert_eq!(avx2_buffer.alignment, 32);
+        assert_eq!(avx2_buffer.alignment(), 32);
 
         // Test AVX-512 alignment (64 bytes)
         let avx512_buffer = AlignedBuffer::new_avx512(1024).unwrap();
         assert!(avx512_buffer.is_aligned());
         assert!(avx512_buffer.is_simd_compatible(SimdType::Avx512));
-        assert_eq!(avx512_buffer.alignment, 64);
+        assert_eq!(avx512_buffer.alignment(), 64);
     }
 
     #[test]
@@ -1579,7 +1511,7 @@ mod tests {
         let buffer_16 = AlignedBuffer::new(1024, 16).unwrap();
 
         // Test that buffer reports correct requested alignment
-        assert_eq!(buffer_16.alignment, 16);
+        assert_eq!(buffer_16.alignment(), 16);
 
         // 16-byte aligned buffer should be compatible with SSE and NEON
         assert!(buffer_16.is_simd_compatible(SimdType::Sse));
@@ -1608,7 +1540,7 @@ mod tests {
 
         // The actual alignment should be a power of 2 and >= requested alignment
         assert!(actual_alignment.is_power_of_two());
-        assert!(actual_alignment >= buffer.alignment);
+        assert!(actual_alignment >= buffer.alignment());
     }
 
     #[test]
@@ -1635,7 +1567,7 @@ mod tests {
         // Test minimum alignment
         let buffer_min = AlignedBuffer::new(64, 1).unwrap();
         assert!(buffer_min.is_aligned());
-        assert!(buffer_min.alignment >= mem::align_of::<usize>());
+        assert!(buffer_min.alignment() >= mem::align_of::<usize>());
 
         // Test power-of-2 validation
         assert!(AlignedBuffer::new(1024, 3).is_err());

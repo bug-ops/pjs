@@ -467,12 +467,7 @@ impl Framing {
     }
 }
 
-/// Longest [`JsonPath`](crate::domain::JsonPath) a patch may carry.
-///
-/// Receivers refuse longer paths so a hostile peer cannot grow their state's
-/// nesting without bound (recursive drop would overflow the stack); the server
-/// refuses to plan documents that need longer ones.
-pub const MAX_PATCH_PATH_DEPTH: usize = 128;
+pub use crate::stream::patch::MAX_PATCH_PATH_DEPTH;
 
 impl From<Framing> for FrameKind {
     fn from(framing: Framing) -> Self {

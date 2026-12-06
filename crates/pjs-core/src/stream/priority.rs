@@ -8,7 +8,8 @@
 
 use crate::Result;
 use crate::domain::value_objects::{JsonPath, PathSegment, Priority};
-use crate::stream::patch::WirePatch;
+use crate::error::PlanError;
+use crate::stream::patch::{MAX_PATCH_PATH_DEPTH, WirePatch};
 use pjson_rs_domain::services::{PriorityHeuristicConfig, ValueShape, compute_priority};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::collections::VecDeque;
@@ -111,7 +112,14 @@ impl PriorityStreamer {
     }
 
     /// Analyze JSON and create streaming plan
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PlanError::PathTooDeep`] (as `PlanRejected`) when the
+    /// document nests containers deeper than [`MAX_PATCH_PATH_DEPTH`]; the
+    /// recursive passes below are bounded by that check.
     pub fn analyze(&self, json: &JsonValue) -> Result<StreamingPlan> {
+        Self::check_depth(json)?;
         let mut plan = StreamingPlan::new();
 
         // Generate skeleton
@@ -176,6 +184,30 @@ impl PriorityStreamer {
             .push_back(PriorityStreamFrame::Complete { checksum: None });
 
         Ok(plan)
+    }
+
+    /// Iterative probe so a hostile nesting depth cannot overflow the stack
+    /// in the recursive passes.
+    fn check_depth(json: &JsonValue) -> std::result::Result<(), PlanError> {
+        let mut stack = vec![(json, 0usize)];
+        while let Some((value, depth)) = stack.pop() {
+            let depth = match value {
+                JsonValue::Object(_) | JsonValue::Array(_) => depth + 1,
+                _ => continue,
+            };
+            if depth > MAX_PATCH_PATH_DEPTH {
+                return Err(PlanError::PathTooDeep {
+                    depth,
+                    max: MAX_PATCH_PATH_DEPTH,
+                });
+            }
+            match value {
+                JsonValue::Object(map) => stack.extend(map.values().map(|v| (v, depth))),
+                JsonValue::Array(items) => stack.extend(items.iter().map(|v| (v, depth))),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Whether the root cannot be rebuilt from path-addressed patches alone:
@@ -400,6 +432,55 @@ mod tests {
     use super::*;
     use crate::stream::reconstruction::JsonReconstructor;
     use serde_json::json;
+
+    fn nested(containers: usize) -> JsonValue {
+        let mut value = json!(1);
+        for _ in 0..containers {
+            value = json!({ "a": value });
+        }
+        value
+    }
+
+    #[test]
+    fn test_analyze_accepts_depth_at_cap_and_rejects_beyond() {
+        let streamer = PriorityStreamer::new();
+        assert!(streamer.analyze(&nested(MAX_PATCH_PATH_DEPTH)).is_ok());
+        let err = streamer
+            .analyze(&nested(MAX_PATCH_PATH_DEPTH + 1))
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                crate::Error::PlanRejected(PlanError::PathTooDeep {
+                    depth: 129,
+                    max: MAX_PATCH_PATH_DEPTH
+                })
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
+    fn test_analyze_rejects_deep_arrays_without_overflow() {
+        let mut value = json!(1);
+        for _ in 0..200_000 {
+            value = JsonValue::Array(vec![value]);
+        }
+        let result = PriorityStreamer::new().analyze(&value);
+        assert!(matches!(
+            result,
+            Err(crate::Error::PlanRejected(PlanError::PathTooDeep { .. }))
+        ));
+        // Recursive drop of the fixture would overflow the stack.
+        std::mem::forget(value);
+    }
+
+    #[test]
+    fn test_analyze_accepts_default_serde_json_depth() {
+        let text = format!("{}1{}", "[".repeat(127), "]".repeat(127));
+        let value: JsonValue = serde_json::from_str(&text).unwrap();
+        assert!(PriorityStreamer::new().analyze(&value).is_ok());
+    }
 
     #[test]
     fn test_needs_root_set_only_for_scalar_roots() {

@@ -1,9 +1,8 @@
 //! Acceptance tests for #613 (parser enforces JSON limits), #614 (stricter
-//! `SecurityConfig::validate`) and #591.1 (`alloc_aligned` rejects size 0).
+//! `SecurityConfig::validate`).
 
 use core::assert_matches;
 use pjson_rs::config::ConfigError;
-use pjson_rs::parser::aligned_allocator;
 use pjson_rs::{DomainError, LazyParser, SecurityConfig, Validate, ZeroCopyParser};
 
 type Mutator = fn(&mut SecurityConfig);
@@ -207,11 +206,4 @@ fn test_validate_default_and_presets_accepted() {
     ] {
         assert!(config.validate().is_ok(), "{name} preset must stay valid");
     }
-}
-
-#[test]
-fn test_alloc_aligned_zero_size_rejected_with_invalid_input() {
-    // SAFETY: a zero-size request must be rejected before reaching the global allocator.
-    let result = unsafe { aligned_allocator().alloc_aligned(0, 16) };
-    assert_matches!(result, Err(DomainError::InvalidInput(_)));
 }

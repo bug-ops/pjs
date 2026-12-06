@@ -9,6 +9,7 @@
 
 import { ConnectResult, StreamOptions, Transport } from './base.js';
 import { isRecord } from './json-record.js';
+import { StreamByteBudget, utf8ByteLength } from './limits.js';
 import { formatJsonPath, JsonPathSegment } from '../core/json-path.js';
 import {
   Frame,
@@ -24,25 +25,6 @@ import {
 /** Frame size the client asks the server to split the document by. */
 const MAX_FRAME_SIZE = 64 * 1024;
 
-/** UTF-8 byte length of a string without encoding it; a lone surrogate counts as U+FFFD (3 bytes), as in `TextEncoder`. */
-function utf8ByteLength(text: string): number {
-  let bytes = 0;
-  for (let i = 0; i < text.length; i++) {
-    const unit = text.charCodeAt(i);
-    if (unit < 0x80) {
-      bytes += 1;
-    } else if (unit < 0x800) {
-      bytes += 2;
-    } else if (unit >= 0xd800 && unit < 0xdc00 && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
-      bytes += 4;
-      i++;
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
-
 /** Close code for a deliberate client disconnect. */
 const CLOSE_NORMAL = 1000;
 
@@ -51,7 +33,7 @@ interface ActiveStream {
   readonly sessionId: string;
   nextFrameId: number;
   patchFrames: number;
-  patchBytes: number;
+  readonly budget: StreamByteBudget;
   skeletonSent: boolean;
   readonly resolve: () => void;
   readonly reject: (error: PJSError) => void;
@@ -109,6 +91,8 @@ function parsePatchMessage(data: Record<string, unknown>): ParsedPatchMessage | 
 
 /**
  * WebSocket transport implementation.
+ *
+ * @experimental The transport surface may change before it is declared stable.
  *
  * Requires `globalThis.WebSocket` (browsers, Node 22+, or a polyfill such as
  * `ws`) and `globalThis.crypto.randomUUID`.
@@ -250,7 +234,7 @@ export class WebSocketTransport extends Transport {
         sessionId,
         nextFrameId: 0,
         patchFrames: 0,
-        patchBytes: 0,
+        budget: new StreamByteBudget(this.config.maxStreamBytes),
         skeletonSent: false,
         resolve,
         reject
@@ -327,10 +311,8 @@ export class WebSocketTransport extends Transport {
   }
 
   private handleStreamPatch(stream: ActiveStream, data: Record<string, unknown>, raw: string): void {
-    stream.patchBytes += utf8ByteLength(raw);
-    const limit = this.config.maxStreamBytes;
-    if (stream.patchBytes > limit) {
-      this.failProtocol(stream, `Stream exceeded maxStreamBytes (${limit})`, { sessionId: stream.sessionId });
+    if (!stream.budget.consume(utf8ByteLength(raw))) {
+      this.failProtocol(stream, stream.budget.overflowMessage, { sessionId: stream.sessionId });
       return;
     }
     const parsed = parsePatchMessage(data);

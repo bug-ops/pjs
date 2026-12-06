@@ -8,8 +8,8 @@
 [![docs.rs](https://img.shields.io/docsrs/pjson-rs)](https://docs.rs/pjson-rs)
 [![CI](https://img.shields.io/github/actions/workflow/status/bug-ops/pjs/ci.yml?branch=main&label=build)](https://github.com/bug-ops/pjs/actions)
 [![codecov](https://codecov.io/gh/bug-ops/pjs/branch/main/graph/badge.svg)](https://codecov.io/gh/bug-ops/pjs)
-[![Rust](https://img.shields.io/badge/rust-nightly-orange)](#status)
-[![MSRV](https://img.shields.io/crates/msrv/pjson-rs-domain?label=MSRV%20%28pjson-rs-domain%29)](https://crates.io/crates/pjson-rs-domain)
+[![Rust](https://img.shields.io/badge/rust-1.100%2B-orange)](#status)
+[![MSRV](https://img.shields.io/crates/msrv/pjson-rs?label=MSRV%20%28pjson-rs%29)](https://crates.io/crates/pjson-rs)
 [![License](https://img.shields.io/crates/l/pjson-rs)](#license)
 
 </div>
@@ -137,7 +137,7 @@ stream.start(json);
 Two different questions, two different numbers:
 
 - **Protocol value — time to first usable render.** This is what PJS exists for; the chart above shows the mechanism. An end-to-end TTFR benchmark (throttled network, plain JSON vs PJS) is the headline number we are building next — until it lands, treat the chart as illustrative.
-- **Implementation cost — parsing and dispatch.** SIMD-accelerated parsing (`sonic-rs`, runtime dispatch to AVX-512/AVX2/SSE4.2/NEON) and GAT-based static dispatch, measured at **1.82× faster** than `async_trait` virtual calls. Reproduce: `cargo bench -p pjs-bench`.
+- **Implementation cost — parsing and dispatch.** SIMD-accelerated parsing (`sonic-rs`, runtime dispatch to AVX-512/AVX2/SSE4.2/NEON) and static dispatch through return-position `impl Trait` in traits, measured at **1.82× faster** than `async_trait` virtual calls. Reproduce: `cargo bench -p pjs-bench`.
 
 ## Security
 
@@ -180,7 +180,7 @@ Defaults cover the common server + browser path; everything else is opt-in.
 | `http-auth-jwt` | JWT middleware | — |
 | `websocket-server` / `websocket-client` | WebSocket transport | ✅ |
 | `mimalloc` | mimalloc as global allocator | — |
-| `metrics` | Prometheus `/metrics` endpoint (requires nightly `once_cell_try`) | — |
+| `metrics` | Prometheus `/metrics` endpoint (stable Rust) | — |
 | `float-roundtrip` | Exact `f64` round-trip in `serde_json` parsing (about 2x cost on float tokens; unifies across the whole build) | — |
 
 > [!NOTE]
@@ -196,10 +196,10 @@ Defaults cover the common server + browser path; everything else is opt-in.
 `0.8.x` — the core protocol works end to end (Rust server, WASM browser client, Node.js), CI on Linux/macOS/Windows.
 
 > [!IMPORTANT]
-> `pjson-rs` currently requires **nightly Rust** (`impl_trait_in_assoc_type`, plus `once_cell_try` with the `metrics` feature); `rust-toolchain.toml` pins a dated nightly. `pjson-rs-domain` and `pjs-wasm` build on stable Rust 1.89+ (MSRV, checked in CI). Supporting stable is a priority on the road to `1.0` — if this blocks you, say so in [Discussions](https://github.com/bug-ops/pjs/discussions): it directly affects how we prioritize.
+> `pjson-rs` builds on stable Rust 1.100 or newer (MSRV, checked in CI); `pjson-rs-domain` and `pjs-wasm` build on stable Rust 1.89+. `rust-toolchain.toml` pins a dated nightly only for the project's own tooling (rustfmt, miri, fuzzing), so contributors get it automatically and users of the crates do not need it.
 
 > [!NOTE]
-> Pre-`1.0`: the wire format may still change. The [specification](docs/architecture/SPECIFICATION.md) is a draft whose `@type`/`@patches` frame notation predates the shipped WebSocket `WsMessage` protocol shown above. Feedback on the frame format is the most valuable contribution right now.
+> Pre-`1.0`: the wire format may still change. The [specification](docs/architecture/SPECIFICATION.md) describes the shipped protocol (`WsMessage` over WebSocket, NDJSON and SSE over HTTP). Feedback on the frame format is the most valuable contribution right now.
 
 ## Architecture
 
@@ -208,7 +208,7 @@ Workspace crates, one line each: `pjs-domain` (pure protocol logic, WASM-compati
 ## Contributing
 
 ```bash
-# rust-toolchain.toml selects the pinned nightly automatically
+# rust-toolchain.toml selects the pinned nightly automatically (tooling only)
 cargo +nightly fmt --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo nextest run --workspace --all-features --lib --bins

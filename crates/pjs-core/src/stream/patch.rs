@@ -10,6 +10,13 @@ use crate::json_tree::{self, resolve_mut};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Longest [`JsonPath`](crate::domain::JsonPath) a patch may carry.
+///
+/// Receivers refuse longer paths so a hostile peer cannot grow their state's
+/// nesting without bound (recursive drop would overflow the stack); the server
+/// refuses to plan documents that need longer ones.
+pub const MAX_PATCH_PATH_DEPTH: usize = 128;
+
 /// Wire form of a [`JsonPath`] segment: a JSON string addresses an object
 /// member and a JSON integer an array element, so every key (including `.`,
 /// `[`, `]` and the empty string) is expressible and `"0"` stays distinct from

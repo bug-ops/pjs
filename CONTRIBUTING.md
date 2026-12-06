@@ -22,16 +22,16 @@ This project adheres to the Rust Project Code of Conduct. By participating, you 
 
 ### Prerequisites
 
-`pjson-rs` requires **nightly Rust** and has no MSRV. The nightly gates are `impl_trait_in_assoc_type` (GAT-based ports) and, with the `metrics` feature, `once_cell_try`; GATs themselves are stable. `rust-toolchain.toml` pins a dated nightly, so rustup installs and selects it automatically. `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89, checked in CI.
+`pjson-rs` builds on stable Rust 1.100 or newer (its `rust-version`); `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. Both are checked in CI. `rust-toolchain.toml` pins a dated nightly that the project uses for `cargo +nightly fmt`, miri and fuzzing; rustup installs and selects it automatically in this repository.
 
 ```bash
-# Verify the pinned nightly is active
-rustc --version  # Should show "nightly"
+# Verify the pinned toolchain is active
+rustc --version  # Shows the pinned nightly
 ```
 
 #### Bumping the nightly pin
 
-`rust-toolchain.toml` is the single source of truth for the dated nightly. CI and release jobs install it through the local composite action `.github/actions/setup-rust`, which reads the channel from that file (the `msrv` job is the only exception and pins `1.89`). To bump:
+`rust-toolchain.toml` is the single source of truth for the dated nightly. CI and release jobs install it through the local composite action `.github/actions/setup-rust`, which reads the channel from that file (the `msrv` job is the only exception and pins `1.89` and `1.100`). To bump:
 
 1. Change `channel` in `rust-toolchain.toml` to the new `nightly-YYYY-MM-DD`.
 2. Run the full check suite locally on the new nightly (fmt, clippy, nextest, doc tests, doc gate).
@@ -394,7 +394,7 @@ Closes #123
    - Code quality (formatting, clippy)
    - Tests (Linux, macOS, Windows; system allocator and `mimalloc`)
    - Feature matrix (`cargo hack --each-feature`)
-   - MSRV 1.89 check of `pjson-rs-domain` and `pjs-wasm`
+   - MSRV checks: 1.89 for `pjson-rs-domain` and `pjs-wasm`, 1.100 for `pjson-rs`
    - Miri on the `unsafe` code in `parser::buffer_pool` and `parser::aligned_alloc`
    - Fuzz seed replay (`fuzz` job)
    - Coverage upload (informational)
@@ -426,7 +426,7 @@ crates/
 │   └── services/        # Pure domain services (priority, skeleton)
 ├── pjs-core/            # Rust implementation
 │   ├── domain/          # Re-exports pjs-domain; aggregates (StreamSession),
-│   │                    # GAT ports, services, validated config types
+│   │                    # async ports, services, validated config types
 │   ├── application/     # CQRS commands, queries, handlers, DTOs
 │   ├── infrastructure/  # HTTP (axum), WebSocket, adapters, repositories
 │   ├── parser/          # SIMD JSON parsing, buffer pool
@@ -445,7 +445,7 @@ crates/
 2. **Domain Layer** must not import `serde_json::Value` (use `JsonData` instead)
 3. **Application Layer** orchestrates but contains no business logic
 4. **Infrastructure Layer** implements domain ports (traits)
-5. Async ports (`domain/ports/`) use **GATs** (`impl Trait` in associated types, nightly), not `async_trait`
+5. Async ports (`domain/ports/`) use return-position `impl Trait` in traits (stable), not `async_trait`
 
 ### Adding New Features
 
@@ -473,7 +473,7 @@ PJS uses feature flags to minimize compile times and binary size. Be mindful whe
 
 ### Optional Features
 - `http-auth-jwt` - JWT authentication for the HTTP server (implies `http-server`)
-- `metrics` - Prometheus `/metrics` endpoint (implies `http-server`; needs the `once_cell_try` nightly feature)
+- `metrics` - Prometheus `/metrics` endpoint (implies `http-server`)
 - `partial-parse` - Partial JSON parsing via `jiter`
 - `float-roundtrip` - Exact `f64` round trips in `serde_json` parsing
 

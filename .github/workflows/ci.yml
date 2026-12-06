@@ -66,6 +66,7 @@ jobs:
               - 'crates/pjs-domain/**'
               - 'crates/pjs-wasm/**'
               - 'crates/pjs-demo/**'
+              - 'crates/pjs-bench/**'
               - 'fuzz/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -853,10 +854,10 @@ jobs:
           RUSTFLAGS: "-D warnings --cfg pjs_bench"
         run: cargo check -p pjs-bench --bench client_apply_patches
 
-  # Only the crates that build on stable have a meaningful MSRV; pjson-rs needs
-  # nightly and carries no rust-version.
+  # Each crate is checked on its own declared rust-version: pjson-rs-domain and
+  # pjs-wasm on 1.89 (workspace.package), pjson-rs on 1.100.
   msrv:
-    name: MSRV (1.89)
+    name: MSRV (1.89, 1.100)
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [changes]
@@ -873,6 +874,10 @@ jobs:
           toolchain: "1.89"
           targets: wasm32-unknown-unknown
 
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: "1.100"
+
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "msrv"
@@ -883,6 +888,9 @@ jobs:
 
       - name: Check pjs-wasm MSRV (wasm32)
         run: cargo +1.89 check -p pjs-wasm --target wasm32-unknown-unknown --locked
+
+      - name: Check pjson-rs MSRV
+        run: cargo +1.100 check -p pjson-rs --all-features --all-targets --locked
 
   # Machine-checks the SAFETY invariants of the only `unsafe` in pjs-core
   # (raw alloc/realloc/dealloc, Send/Sync impls, set_len).
