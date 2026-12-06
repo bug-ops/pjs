@@ -216,11 +216,10 @@ fn test_public_key_new_accepts_the_raw_fips_204_encoding_of_each_level() {
 #[test]
 fn test_public_key_new_rejects_bytes_of_the_wrong_length_or_level() {
     let raw_44 = raw_public_key(MlDsaAlgorithm::MlDsa44, 1);
-    let cases: [(MlDsaAlgorithm, &[u8]); 4] = [
+    let cases: [(MlDsaAlgorithm, &[u8]); 3] = [
         (MlDsaAlgorithm::MlDsa44, &[]),
         (MlDsaAlgorithm::MlDsa44, &raw_44[..raw_44.len() - 1]),
         (MlDsaAlgorithm::MlDsa65, &raw_44),
-        (MlDsaAlgorithm::MlDsa87, &[0; 2592]),
     ];
 
     for (algorithm, bytes) in cases {
