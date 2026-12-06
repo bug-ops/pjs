@@ -6,8 +6,8 @@ use crate::{
         SessionState,
         entities::Stream,
         ports::{
-            FrameStoreGat, SessionPagination, SessionQueryCriteria, SortOrder as RepoSortOrder,
-            StreamRepositoryGat, StreamStoreGat,
+            FrameStoreGat, SessionPagination, SessionQueryCriteria, StreamRepositoryGat,
+            StreamStoreGat,
         },
     },
 };
@@ -148,10 +148,7 @@ where
         let criteria = criteria.build()?;
 
         let sort_by = query.sort_by;
-        let sort_order = match query.sort_order {
-            Some(SortOrder::Descending) => RepoSortOrder::Descending,
-            _ => RepoSortOrder::Ascending,
-        };
+        let sort_order = query.sort_order.unwrap_or(SortOrder::Ascending);
 
         let mut pagination = SessionPagination::new(offset, limit)?;
         if let Some(sort_by) = sort_by {
@@ -454,75 +451,13 @@ where
 mod tests {
     use super::*;
     use crate::domain::{
-        aggregates::{StreamSession, stream_session::SessionConfig},
-        ports::{
-            PriorityDistribution, StreamFilter, StreamStatistics, StreamTransition, TimeProvider,
-        },
-        value_objects::{SessionId, StreamId},
+        aggregates::{ClientInfo, StreamSession, stream_session::SessionConfig},
+        ports::TimeProvider,
+        value_objects::SessionId,
     };
-    use crate::test_support::MockRepository;
+    use crate::test_support::{MockRepository, NoopStreamStore};
     use core::assert_matches;
     use jiff::Timestamp;
-
-    struct MockStreamStore;
-
-    impl StreamStoreGat for MockStreamStore {
-        async fn store_stream(
-            &self,
-            _stream: crate::domain::entities::Stream,
-        ) -> crate::domain::DomainResult<()> {
-            Ok(())
-        }
-
-        async fn get_stream(
-            &self,
-            _stream_id: StreamId,
-        ) -> crate::domain::DomainResult<Option<crate::domain::entities::Stream>> {
-            Ok(None)
-        }
-
-        async fn delete_stream(&self, _stream_id: StreamId) -> crate::domain::DomainResult<()> {
-            Ok(())
-        }
-
-        async fn list_streams_for_session(
-            &self,
-            _session_id: SessionId,
-        ) -> crate::domain::DomainResult<Vec<crate::domain::entities::Stream>> {
-            Ok(vec![])
-        }
-
-        async fn find_streams_by_session(
-            &self,
-            _session_id: SessionId,
-            _filter: StreamFilter,
-        ) -> crate::domain::DomainResult<Vec<crate::domain::entities::Stream>> {
-            Ok(vec![])
-        }
-
-        async fn update_stream_status(
-            &self,
-            _stream_id: StreamId,
-            _transition: StreamTransition,
-        ) -> crate::domain::DomainResult<()> {
-            Ok(())
-        }
-
-        async fn get_stream_statistics(
-            &self,
-            _stream_id: StreamId,
-        ) -> crate::domain::DomainResult<StreamStatistics> {
-            Ok(StreamStatistics {
-                total_frames: 0,
-                total_bytes: 0,
-                priority_distribution: PriorityDistribution::default(),
-                avg_frame_size: 0.0,
-                creation_time: Timestamp::now(),
-                completion_time: None,
-                processing_duration: None,
-            })
-        }
-    }
 
     #[tokio::test]
     async fn test_get_session_query() {
@@ -695,7 +630,7 @@ mod tests {
     #[tokio::test]
     async fn test_stream_handler_creation() {
         let session_repository = Arc::new(MockRepository::new());
-        let stream_store = Arc::new(MockStreamStore);
+        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new());
         let handler =
             StreamQueryHandler::new(session_repository.clone(), stream_store, frame_store);
@@ -745,7 +680,7 @@ mod tests {
         use crate::domain::value_objects::{SessionId, StreamId};
 
         let session_repository = Arc::new(MockRepository::new());
-        let stream_store = Arc::new(MockStreamStore);
+        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new());
         let handler = StreamQueryHandler::new(session_repository, stream_store, frame_store);
 
@@ -772,7 +707,7 @@ mod tests {
         let session_id = session.id();
         session_repository.add_session(session);
 
-        let stream_store = Arc::new(MockStreamStore);
+        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new());
         let handler = StreamQueryHandler::new(session_repository, stream_store, frame_store);
 
@@ -802,7 +737,7 @@ mod tests {
             .unwrap();
         session_repository.add_session(session);
 
-        let stream_store = Arc::new(MockStreamStore);
+        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new());
         let handler = StreamQueryHandler::new(session_repository, stream_store, frame_store);
 
@@ -837,7 +772,7 @@ mod tests {
             .unwrap();
         session_repository.add_session(session);
 
-        let stream_store = Arc::new(MockStreamStore);
+        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(InMemoryFrameStore::new());
 
         // Simulate the command handler having appended frames.
@@ -894,7 +829,7 @@ mod tests {
             .unwrap();
         session_repository.add_session(session);
 
-        let stream_store = Arc::new(MockStreamStore);
+        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(InMemoryFrameStore::new());
 
         // Three frames with mixed priorities and sequences.
@@ -970,7 +905,7 @@ mod tests {
         frame_store.append_frames(stream_id, frames).await.unwrap();
 
         let handler =
-            StreamQueryHandler::new(session_repository, Arc::new(MockStreamStore), frame_store);
+            StreamQueryHandler::new(session_repository, Arc::new(NoopStreamStore), frame_store);
 
         // limit=999_999 must be capped to MAX_FRAMES_PAGE_SIZE without erroring.
         let query = GetStreamFramesQuery {
@@ -1095,7 +1030,7 @@ mod tests {
         use crate::domain::value_objects::{SessionId, StreamId};
 
         let session_repository = Arc::new(MockRepository::new());
-        let stream_store = Arc::new(MockStreamStore);
+        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new());
         let handler = StreamQueryHandler::new(session_repository, stream_store, frame_store);
 
@@ -1129,7 +1064,10 @@ mod tests {
         let mut session = StreamSession::new(SessionConfig::default());
         let _ = session.activate();
         if let Some(info) = client_info {
-            session.set_client_info(info.to_owned(), None, None);
+            session.set_client(ClientInfo {
+                label: Some(info.into()),
+                ..ClientInfo::default()
+            });
         }
         session
     }

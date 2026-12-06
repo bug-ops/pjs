@@ -123,7 +123,22 @@ impl StreamRepositoryGat for MockRepository {
         Ok(session.take_events().into_iter().collect())
     }
 
-    async fn create_stream_patch_frames_atomic(
+    async fn cancel_stream_atomic(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+    ) -> pjson_rs::domain::DomainResult<Vec<DomainEvent>> {
+        let mut sessions = self.sessions.lock();
+        let session = sessions.get_mut(&session_id).ok_or_else(|| {
+            pjson_rs::domain::DomainError::SessionNotFound(format!(
+                "Session {session_id} not found"
+            ))
+        })?;
+        session.cancel_stream(stream_id)?;
+        Ok(session.take_events().into_iter().collect())
+    }
+
+    async fn generate_stream_frames_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,

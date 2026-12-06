@@ -1,5 +1,6 @@
 //! Session CRUD and query handlers: create, fetch, health, list, search, stats.
 
+use crate::domain::aggregates::{ClientInfo, ClientText};
 use axum::{
     Json,
     extract::{Path as AxumPath, Query, State},
@@ -61,13 +62,15 @@ where
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|h| h.to_str().ok())
-        .map(String::from);
+        .map(ClientText::from);
 
     let command = CreateSessionCommand {
         config,
-        client_info: request.client_info,
-        user_agent,
-        ip_address: None,
+        client: ClientInfo {
+            label: request.client_info.map(ClientText::from),
+            user_agent,
+            ip: None,
+        },
     };
 
     let session_id: SessionId = CommandHandlerGat::handle(&*state.command_handler, command)

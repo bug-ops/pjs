@@ -2,7 +2,8 @@
 
 use crate::application::dto::{PriorityDto, SessionIdDto, StreamIdDto};
 use crate::domain::{
-    aggregates::stream_session::SessionConfig, entities::stream::StreamConfig,
+    aggregates::{ClientInfo, stream_session::SessionConfig},
+    entities::stream::StreamConfig,
     value_objects::JsonData,
 };
 use serde::{Deserialize, Serialize};
@@ -12,12 +13,8 @@ use serde::{Deserialize, Serialize};
 pub struct CreateSessionCommand {
     /// Session configuration (limits, priority thresholds, transport options).
     pub config: SessionConfig,
-    /// Optional human-readable client identifier.
-    pub client_info: Option<String>,
-    /// Optional `User-Agent` header captured from the originating request.
-    pub user_agent: Option<String>,
-    /// Optional source IP address captured from the originating request.
-    pub ip_address: Option<String>,
+    /// What is known about the requesting client.
+    pub client: ClientInfo,
 }
 
 /// Create new stream within a session
@@ -62,6 +59,15 @@ pub struct CompleteStreamCommand {
     pub stream_id: StreamIdDto,
     /// Optional payload checksum used to verify integrity.
     pub checksum: Option<String>,
+}
+
+/// Cancel an active stream, releasing its slot
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CancelStreamCommand {
+    /// Identifier of the parent session.
+    pub session_id: SessionIdDto,
+    /// Identifier of the stream being cancelled.
+    pub stream_id: StreamIdDto,
 }
 
 /// Close session gracefully

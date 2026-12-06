@@ -2,6 +2,7 @@
 
 use crate::domain::{
     DomainError, DomainResult,
+    aggregates::ClientInfo,
     config::limits::{MAX_CONCURRENT_STREAMS_PER_SESSION, MAX_SESSION_TIMEOUT_SECONDS},
     entities::{
         Frame, Stream, StreamMap,
@@ -218,9 +219,8 @@ struct StreamSessionWire {
     completed_at: Option<Timestamp>,
     streams: StreamMap,
     pending_events: VecDeque<DomainEvent>,
-    client_info: Option<String>,
-    user_agent: Option<String>,
-    ip_address: Option<String>,
+    #[serde(flatten)]
+    client: ClientInfo,
 }
 
 impl TryFrom<StreamSessionWire> for StreamSession {
@@ -246,9 +246,7 @@ impl TryFrom<StreamSessionWire> for StreamSession {
             completed_at: wire.completed_at,
             streams: wire.streams,
             pending_events: wire.pending_events,
-            client_info: wire.client_info,
-            user_agent: wire.user_agent,
-            ip_address: wire.ip_address,
+            client: wire.client,
             time_provider: default_time_provider(),
         })
     }
@@ -275,9 +273,8 @@ pub struct StreamSession {
     pending_events: VecDeque<DomainEvent>,
 
     // Session metadata
-    client_info: Option<String>,
-    user_agent: Option<String>,
-    ip_address: Option<String>,
+    #[serde(flatten)]
+    client: ClientInfo,
 
     /// Source of "now" for expiry, timeout, and event timestamps.
     ///
@@ -302,9 +299,7 @@ impl std::fmt::Debug for StreamSession {
             .field("completed_at", &self.completed_at)
             .field("streams", &self.streams)
             .field("pending_events", &self.pending_events)
-            .field("client_info", &self.client_info)
-            .field("user_agent", &self.user_agent)
-            .field("ip_address", &self.ip_address)
+            .field("client", &self.client)
             .finish_non_exhaustive()
     }
 }
@@ -354,9 +349,7 @@ impl StreamSession {
             completed_at: None,
             streams: StreamMap::new(),
             pending_events: VecDeque::new(),
-            client_info: None,
-            user_agent: None,
-            ip_address: None,
+            client: ClientInfo::default(),
             time_provider,
         }
     }
@@ -401,9 +394,10 @@ impl StreamSession {
         self.completed_at
     }
 
-    /// Get client info metadata
-    pub fn client_info(&self) -> Option<&str> {
-        self.client_info.as_deref()
+    /// Metadata about the owning client; empty until [`Self::set_client`].
+    #[must_use]
+    pub fn client(&self) -> &ClientInfo {
+        &self.client
     }
 
     /// Get session duration if completed
@@ -737,6 +731,44 @@ impl StreamSession {
         Ok(())
     }
 
+    /// Cancel an active stream, releasing its slot.
+    ///
+    /// Allowed on an expired session so that a client can still clean up.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::StreamNotFound`] for an unknown stream and
+    /// [`DomainError::InvalidStateTransition`] for a finished one.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs::domain::aggregates::StreamSession;
+    /// use pjson_rs::domain::aggregates::stream_session::SessionConfig;
+    /// use pjson_rs::domain::value_objects::JsonData;
+    ///
+    /// let mut session = StreamSession::new(SessionConfig::default());
+    /// session.activate().unwrap();
+    /// let stream_id = session.create_stream(JsonData::Null).unwrap();
+    /// session.cancel_stream(stream_id).unwrap();
+    /// assert_eq!(session.stats().active_streams, 0);
+    /// assert!(session.cancel_stream(stream_id).is_err());
+    /// ```
+    pub fn cancel_stream(&mut self, stream_id: StreamId) -> DomainResult<()> {
+        let mut stream = self
+            .streams
+            .get_mut(stream_id)
+            .ok_or_else(|| DomainError::StreamNotFound(stream_id.to_string()))?;
+
+        stream.cancel()?;
+
+        self.stats.active_streams = self.stats.active_streams.saturating_sub(1);
+        self.update_timestamp();
+        self.add_stream_cancelled_event(stream_id);
+
+        Ok(())
+    }
+
     /// Create frames for all active streams based on priority.
     ///
     /// `priority_threshold` is an inclusive minimum (`>=`): a patch is
@@ -839,7 +871,7 @@ impl StreamSession {
     /// its cost is proportional to the total number of patches extracted
     /// across every `Streaming` stream in the session, not to
     /// `max_frames`/`batch_size` or the number of frames actually produced.
-    /// Inherited from `create_stream_patch_frames_atomic`'s pre-existing
+    /// Inherited from `generate_stream_frames_atomic`'s pre-existing
     /// single-stream commit step (#472); not addressed here.
     ///
     /// A `stream_id` in `extracted` that no longer exists, or transitioned
@@ -1062,16 +1094,9 @@ impl StreamSession {
         Ok(())
     }
 
-    /// Set client information
-    pub fn set_client_info(
-        &mut self,
-        client_info: String,
-        user_agent: Option<String>,
-        ip_address: Option<String>,
-    ) {
-        self.client_info = Some(client_info);
-        self.user_agent = user_agent;
-        self.ip_address = ip_address;
+    /// Replace the client metadata.
+    pub fn set_client(&mut self, client: ClientInfo) {
+        self.client = client;
         self.update_timestamp();
     }
 
@@ -1439,7 +1464,7 @@ mod tests {
 
     #[test]
     fn test_commit_patch_frames_for_stream_rejects_stream_completed_since_extraction() {
-        // Guards the safety argument for narrowing create_stream_patch_frames_atomic's
+        // Guards the safety argument for narrowing generate_stream_frames_atomic's
         // critical section: if the target stream stops being Streaming between
         // an earlier extract_prioritized_patches_for_stream call (run outside
         // any lock) and the commit, the commit must fail cleanly instead of
@@ -1531,11 +1556,11 @@ mod tests {
         let mut session = StreamSession::new(SessionConfig::default());
         session.activate().unwrap();
         session.create_stream(JsonData::Null).unwrap();
-        session.set_client_info(
-            "client".to_string(),
-            Some("agent".to_string()),
-            Some("127.0.0.1".to_string()),
-        );
+        session.set_client(ClientInfo {
+            label: Some("client".into()),
+            user_agent: Some("agent".into()),
+            ip: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+        });
         session.close().unwrap();
 
         let value = serde_json::to_value(&session).unwrap();

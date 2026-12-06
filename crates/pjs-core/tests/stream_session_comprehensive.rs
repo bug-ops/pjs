@@ -14,6 +14,7 @@
 )]
 
 use core::assert_matches;
+use pjson_rs::domain::aggregates::ClientInfo;
 use pjson_rs::domain::{
     DomainError,
     aggregates::{
@@ -798,28 +799,28 @@ fn test_health_check_expired_session() {
 // ============================================================================
 
 #[test]
-fn test_set_client_info() {
+fn test_set_client() {
     let mut session = StreamSession::new(default_config());
+    let client = ClientInfo {
+        label: Some("Test Client".into()),
+        user_agent: Some("Mozilla/5.0".into()),
+        ip: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+    };
 
-    session.set_client_info(
-        "Test Client".to_string(),
-        Some("Mozilla/5.0".to_string()),
-        Some("127.0.0.1".to_string()),
-    );
+    session.set_client(client.clone());
 
-    // Client info is private, but we can verify it doesn't panic
-    assert!(!session.id().to_string().is_empty());
+    assert_eq!(session.client(), &client);
 }
 
 #[test]
-fn test_set_client_info_updates_timestamp() {
+fn test_set_client_updates_timestamp() {
     let clock = Arc::new(ManualTimeProvider::new());
     let mut session = StreamSession::with_time_provider(default_config(), clock.clone());
     let initial_update = session.updated_at();
 
     clock.advance(jiff::SignedDuration::from_millis(10));
 
-    session.set_client_info("Test Client".to_string(), None, None);
+    session.set_client(ClientInfo::default());
 
     assert!(session.updated_at() > initial_update);
 }

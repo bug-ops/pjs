@@ -12,10 +12,7 @@ use crate::{
     application::{
         commands::{CreateStreamCommand, GenerateFramesCommand, StartStreamCommand},
         dto::PriorityDto,
-        handlers::{
-            CommandHandlerGat, QueryHandlerGat, command_handlers::SessionCommandHandler,
-            query_handlers::StreamQueryHandler,
-        },
+        handlers::{CommandHandlerGat, QueryHandlerGat, query_handlers::StreamQueryHandler},
         queries::{FramesResponse, GetStreamFramesQuery, GetStreamQuery, StreamResponse},
     },
     domain::{
@@ -84,12 +81,9 @@ where
         stream_id: stream_id.into(),
     };
 
-    <SessionCommandHandler<R, P> as CommandHandlerGat<StartStreamCommand>>::handle(
-        &*state.command_handler,
-        command,
-    )
-    .await
-    .map_err(PjsError::Application)?;
+    CommandHandlerGat::handle(&*state.command_handler, command)
+        .await
+        .map_err(PjsError::Application)?;
 
     Ok(Json(serde_json::json!({
         "stream_id": stream_id.to_string(),
@@ -101,7 +95,7 @@ where
 ///
 /// Dispatches [`GenerateFramesCommand`] so the produced frames are fed into
 /// the per-session dictionary-training corpus (see
-/// [`SessionCommandHandler::with_dictionary_store`]). Without this route the
+/// [`PjsAppState::with_dictionary_store`]). Without this route the
 /// `GET /pjs/sessions/{id}/dictionary` endpoint stays at `404 Not Found` for
 /// HTTP-only clients regardless of how many sessions and streams they create.
 pub(crate) async fn generate_frames<R, P, S>(
@@ -132,11 +126,9 @@ where
         max_frames,
     };
 
-    let frames: Vec<Frame> = <SessionCommandHandler<R, P> as CommandHandlerGat<
-        GenerateFramesCommand,
-    >>::handle(&*state.command_handler, command)
-    .await
-    .map_err(PjsError::Application)?;
+    let frames: Vec<Frame> = CommandHandlerGat::handle(&*state.command_handler, command)
+        .await
+        .map_err(PjsError::Application)?;
 
     let frame_count = frames.len();
     Ok(Json(GenerateFramesResponse {

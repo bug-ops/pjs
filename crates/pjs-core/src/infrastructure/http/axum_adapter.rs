@@ -305,7 +305,7 @@ where
     ) -> Self {
         let started_at = Instant::now();
         Self {
-            command_handler: Arc::new(SessionCommandHandler::with_stores(
+            command_handler: Arc::new(SessionCommandHandler::new(
                 repository.clone(),
                 event_publisher,
                 dictionary_store.clone(),

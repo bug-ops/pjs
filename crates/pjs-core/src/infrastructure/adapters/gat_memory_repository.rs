@@ -20,13 +20,13 @@
 //!
 //! The `*_atomic` methods on [`StreamRepositoryGat`] (`create_stream_atomic`,
 //! `start_stream_atomic`, `complete_stream_atomic`,
-//! `create_stream_patch_frames_atomic`, `batch_generate_frames_atomic`,
+//! `generate_stream_frames_atomic`, `batch_generate_frames_atomic`,
 //! `close_session_atomic`) are the one exception to "lock-free": each holds
 //! `update_with`'s per-key `DashMap`
 //! shard write lock — which blocks every other session hashing to the same
 //! shard, not just the target session — for the duration of its mutation
 //! (see #457). That closure never `.await`s, so the hold is always CPU-bound,
-//! not I/O-bound. `create_stream_patch_frames_atomic` and
+//! not I/O-bound. `generate_stream_frames_atomic` and
 //! `batch_generate_frames_atomic` narrow this further: both extract patches
 //! (a traversal proportional to the source payload, not to `max_frames`)
 //! from a snapshot taken *before* acquiring the lock — the latter doing so
@@ -51,7 +51,7 @@ use dashmap::DashMap;
 
 use crate::domain::{
     DomainError, DomainResult,
-    aggregates::StreamSession,
+    aggregates::{ClientText, StreamSession},
     entities::{Frame, Stream, stream::StreamConfig},
     events::DomainEvent,
     ports::{
@@ -232,7 +232,7 @@ impl GatInMemoryStreamRepository {
 
         // Check client_info pattern filter
         if let Some(pattern) = criteria.client_info_pattern() {
-            match session.client_info() {
+            match session.client().label.as_ref().map(ClientText::as_str) {
                 Some(client_info) => {
                     if !client_info.to_lowercase().contains(&pattern.to_lowercase()) {
                         return false;
@@ -378,6 +378,23 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         result
     }
 
+    /// Atomically cancel a stream under the same per-session lock as
+    /// [`Self::complete_stream_atomic`].
+    async fn cancel_stream_atomic(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+    ) -> DomainResult<Vec<DomainEvent>> {
+        let result = self.atomic_session_update(session_id, |session| {
+            session.cancel_stream(stream_id)?;
+            Ok(session.take_events().into_iter().collect())
+        });
+        if result.is_ok() {
+            self.invalidate_stats_cache(&session_id);
+        }
+        result
+    }
+
     /// Atomically generate patch frames for a stream, holding the `DashMap`
     /// shard lock for `session_id` for the full read-modify-write so a
     /// concurrent mutation of the same session cannot lose an update (#457).
@@ -396,7 +413,7 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
     /// every extracted patch while chunking it into frames, so the lock is
     /// held proportional to the number of patches extracted, not to
     /// `max_frames` — see `Stream::commit_patch_frames`'s docs.
-    async fn create_stream_patch_frames_atomic(
+    async fn generate_stream_frames_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
@@ -425,7 +442,7 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
     /// session cannot lose an update (#457, #477). Extracts prioritized
     /// patches for every stream outside any lock, then holds the `DashMap`
     /// shard lock only for the commit step — same rationale and pattern as
-    /// [`Self::create_stream_patch_frames_atomic`], applied per stream
+    /// [`Self::generate_stream_frames_atomic`], applied per stream
     /// instead of to a single one. That commit step is proportional to the
     /// total patches extracted across every `Streaming` stream, not to
     /// `max_frames`/`batch_size` — see
@@ -1975,23 +1992,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_create_stream_patch_frames_atomic_returns_session_not_found() {
+    async fn test_generate_stream_frames_atomic_returns_session_not_found() {
         let repo = GatInMemoryStreamRepository::new();
 
         let result = repo
-            .create_stream_patch_frames_atomic(
-                SessionId::new(),
-                StreamId::new(),
-                Priority::HIGH,
-                10,
-            )
+            .generate_stream_frames_atomic(SessionId::new(), StreamId::new(), Priority::HIGH, 10)
             .await;
 
         assert_matches!(result.unwrap_err(), DomainError::SessionNotFound(_));
     }
 
     #[tokio::test]
-    async fn test_create_stream_patch_frames_atomic_generates_frames_and_updates_stats() {
+    async fn test_generate_stream_frames_atomic_generates_frames_and_updates_stats() {
         let repo = GatInMemoryStreamRepository::new();
 
         let mut session = StreamSession::new(SessionConfig::default());
@@ -2008,7 +2020,7 @@ mod tests {
         repo.save_session(session).await.unwrap();
 
         let (frames, events) = repo
-            .create_stream_patch_frames_atomic(session_id, stream_id, Priority::BACKGROUND, 16)
+            .generate_stream_frames_atomic(session_id, stream_id, Priority::BACKGROUND, 16)
             .await
             .unwrap();
 

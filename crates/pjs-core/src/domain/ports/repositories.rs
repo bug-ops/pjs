@@ -351,11 +351,17 @@ impl<S> Pagination<S> {
 pub type SessionPagination = Pagination<SessionSortField>;
 
 /// Direction in which results are ordered.
-#[derive(Debug, Clone, PartialEq)]
+///
+/// Serializes as `ascending`/`descending`; deserialization also accepts the
+/// `asc`/`desc` aliases used by the HTTP `sort_order` query parameter.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SortOrder {
     /// Ascending order (smallest first).
+    #[serde(alias = "asc")]
     Ascending,
     /// Descending order (largest first).
+    #[serde(alias = "desc")]
     Descending,
 }
 

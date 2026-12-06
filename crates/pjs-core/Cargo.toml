@@ -115,6 +115,7 @@ http-server = [
     "dep:hyper",
     "dep:hyper-util",
     "dep:tokio-util",
+    "dep:zeroize",
 ]
 http-auth-jwt = ["http-server", "dep:jsonwebtoken"]
 http-auth-ml-dsa = ["http-server", "dep:aws-lc-rs", "dep:base64", "dep:zeroize"]

@@ -45,7 +45,7 @@ gat_port! {
         /// find-mutate-save cycle. Do not call this concurrently with any of
         /// the `*_atomic` methods (`create_stream_atomic`,
         /// `start_stream_atomic`, `complete_stream_atomic`,
-        /// `create_stream_patch_frames_atomic`, `batch_generate_frames_atomic`,
+        /// `generate_stream_frames_atomic`, `batch_generate_frames_atomic`,
         /// `close_session_atomic`) for the same `session_id`: those methods
         /// hold a per-session lock for their own mutation, but `save_session`
         /// does not participate in that lock, so a `save_session` call
@@ -111,6 +111,19 @@ gat_port! {
             stream_id: StreamId
         ) -> Vec<DomainEvent>;
 
+        /// Atomically cancel `stream_id` within `session_id`, returning every
+        /// event currently pending on the session.
+        ///
+        /// Same atomicity contract as [`Self::create_stream_atomic`], applying
+        /// `StreamSession::cancel_stream` instead. Returns
+        /// `DomainError::SessionNotFound` if `session_id` does not exist, or
+        /// whatever error `StreamSession::cancel_stream` returns.
+        async fn cancel_stream_atomic(
+            &self,
+            session_id: SessionId,
+            stream_id: StreamId
+        ) -> Vec<DomainEvent>;
+
         /// Atomically generate patch frames for `stream_id` within
         /// `session_id`, returning the frames and every event currently
         /// pending on the session.
@@ -119,7 +132,7 @@ gat_port! {
         /// `StreamSession::create_stream_patch_frames` instead. Returns
         /// `DomainError::SessionNotFound` if `session_id` does not exist, or
         /// whatever error `StreamSession::create_stream_patch_frames` returns.
-        async fn create_stream_patch_frames_atomic(
+        async fn generate_stream_frames_atomic(
             &self,
             session_id: SessionId,
             stream_id: StreamId,
@@ -138,7 +151,7 @@ gat_port! {
         ///
         /// Same atomicity contract as [`Self::create_stream_atomic`] for the
         /// read-modify-write as a whole, but implementations should mirror
-        /// [`Self::create_stream_patch_frames_atomic`]'s extract-then-commit
+        /// [`Self::generate_stream_frames_atomic`]'s extract-then-commit
         /// split (via `StreamSession::extract_prioritized_patches_for_active_streams`
         /// and `StreamSession::commit_priority_frames`) rather than holding
         /// the lock for the full per-stream traversal: this method iterates

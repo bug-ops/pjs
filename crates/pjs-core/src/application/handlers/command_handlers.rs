@@ -6,27 +6,19 @@ use crate::{
         aggregates::StreamSession,
         config::limits::MAX_FRAMES_PER_REQUEST,
         entities::Frame,
-        ports::{
-            DictionaryStore, EventPublisherGat, FrameStoreGat, NoopDictionaryStore,
-            StreamRepositoryGat,
-        },
+        ports::{DictionaryStore, EventPublisherGat, FrameStoreGat, StreamRepositoryGat},
         value_objects::{SessionId, StreamId},
     },
-    infrastructure::adapters::InMemoryFrameStore,
 };
 use std::sync::Arc;
 
 /// Handler for session management commands.
 ///
-/// Holds an optional [`DictionaryStore`] (defaulting to [`NoopDictionaryStore`])
-/// so that frame-generating commands can feed accepted frame payloads into the
-/// per-session training corpus. Without this wiring the
-/// `GET /pjs/sessions/{id}/dictionary` endpoint would be unreachable end-to-end.
-///
-/// Also holds a [`FrameStoreGat`] (defaulting to [`InMemoryFrameStore`]) so
-/// frames produced by `GenerateFramesCommand` / `BatchGenerateFramesCommand`
-/// remain queryable through `GET /pjs/sessions/{id}/streams/{id}/frames`.
-pub struct SessionCommandHandler<R, P, F = InMemoryFrameStore>
+/// Frame-generating commands feed accepted payloads into the
+/// [`DictionaryStore`] training corpus and append the frames to the
+/// [`FrameStoreGat`] that backs `GET /pjs/sessions/{id}/streams/{id}/frames`.
+/// The composition root chooses both adapters.
+pub struct SessionCommandHandler<R, P, F>
 where
     R: StreamRepositoryGat + 'static,
     P: EventPublisherGat + 'static,
@@ -57,48 +49,17 @@ where
     }
 }
 
-impl<R, P> SessionCommandHandler<R, P, InMemoryFrameStore>
-where
-    R: StreamRepositoryGat + 'static,
-    P: EventPublisherGat + 'static,
-{
-    /// Create a handler with the no-op [`DictionaryStore`] and a fresh
-    /// [`InMemoryFrameStore`].
-    ///
-    /// The dictionary endpoint will return `404 Not Found` until the handler is
-    /// constructed with [`SessionCommandHandler::with_stores`] and a concrete
-    /// [`DictionaryStore`] such as
-    /// [`crate::infrastructure::repositories::InMemoryDictionaryStore`].
-    pub fn new(repository: Arc<R>, event_publisher: Arc<P>) -> Self {
-        Self::with_dictionary_store(repository, event_publisher, Arc::new(NoopDictionaryStore))
-    }
-
-    /// Create a handler with a custom [`DictionaryStore`] and a fresh
-    /// [`InMemoryFrameStore`].
-    pub fn with_dictionary_store(
-        repository: Arc<R>,
-        event_publisher: Arc<P>,
-        dictionary_store: Arc<dyn DictionaryStore>,
-    ) -> Self {
-        Self::with_stores(
-            repository,
-            event_publisher,
-            dictionary_store,
-            Arc::new(InMemoryFrameStore::new()),
-        )
-    }
-}
-
 impl<R, P, F> SessionCommandHandler<R, P, F>
 where
     R: StreamRepositoryGat + 'static,
     P: EventPublisherGat + 'static,
     F: FrameStoreGat + 'static,
 {
-    /// Create a handler that feeds accepted frames into both the dictionary
-    /// training corpus and the [`FrameStoreGat`] used by the frames query
-    /// endpoint.
-    pub fn with_stores(
+    /// Create a handler from its ports.
+    ///
+    /// Pass [`NoopDictionaryStore`](crate::domain::ports::NoopDictionaryStore)
+    /// to disable dictionary training.
+    pub fn new(
         repository: Arc<R>,
         event_publisher: Arc<P>,
         dictionary_store: Arc<dyn DictionaryStore>,
@@ -194,12 +155,7 @@ where
         // Create new session
         let mut session = StreamSession::new(command.config);
 
-        // Set client information
-        if let (Some(client_info), user_agent, ip_address) =
-            (command.client_info, command.user_agent, command.ip_address)
-        {
-            session.set_client_info(client_info, user_agent, ip_address);
-        }
+        session.set_client(command.client);
 
         // Activate session
         session.activate().map_err(ApplicationError::Domain)?;
@@ -314,6 +270,39 @@ where
     }
 }
 
+impl<R, P, F> CommandHandlerGat<CancelStreamCommand> for SessionCommandHandler<R, P, F>
+where
+    R: StreamRepositoryGat + Send + Sync,
+    P: EventPublisherGat + Send + Sync,
+    F: FrameStoreGat + Send + Sync,
+{
+    type Response = ();
+
+    async fn handle(&self, command: CancelStreamCommand) -> ApplicationResult<Self::Response> {
+        // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
+        let events = self
+            .repository
+            .cancel_stream_atomic(command.session_id.into(), command.stream_id.into())
+            .await
+            .map_err(|e| match e {
+                crate::domain::DomainError::SessionNotFound(_) => {
+                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
+                }
+                crate::domain::DomainError::StreamNotFound(_) => {
+                    ApplicationError::NotFound(format!("Stream {} not found", command.stream_id))
+                }
+                other => ApplicationError::Domain(other),
+            })?;
+
+        self.event_publisher
+            .publish_batch(events)
+            .await
+            .map_err(ApplicationError::Domain)?;
+
+        Ok(())
+    }
+}
+
 impl<R, P, F> CommandHandlerGat<GenerateFramesCommand> for SessionCommandHandler<R, P, F>
 where
     R: StreamRepositoryGat + Send + Sync,
@@ -336,7 +325,7 @@ where
         // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
         let (frames, events) = self
             .repository
-            .create_stream_patch_frames_atomic(
+            .generate_stream_frames_atomic(
                 command.session_id.into(),
                 command.stream_id.into(),
                 priority,
@@ -354,7 +343,7 @@ where
             })?;
 
         // Publish immediately after the atomic call, before any
-        // fallible I/O below: `create_stream_patch_frames_atomic`
+        // fallible I/O below: `generate_stream_frames_atomic`
         // already drained these events from the session's buffer inside
         // its lock, so if a later step (e.g. `append_frames`) fails and
         // returns early, there is no buffer left to recover them from —
@@ -526,26 +515,14 @@ impl CommandValidator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::value_objects::JsonData;
+    use crate::domain::{aggregates::ClientInfo, ports::NoopDictionaryStore};
     use crate::domain::{
         aggregates::stream_session::SessionConfig, events::DomainEvent, ports::EventPublisherGat,
     };
-    use crate::test_support::MockRepository;
+    use crate::infrastructure::adapters::InMemoryFrameStore;
+    use crate::test_support::{MockRepository, NoopEventPublisher};
     use core::assert_matches;
-
-    struct MockEventPublisher;
-
-    impl EventPublisherGat for MockEventPublisher {
-        async fn publish(&self, _event: DomainEvent) -> crate::domain::DomainResult<()> {
-            Ok(())
-        }
-
-        async fn publish_batch(
-            &self,
-            _events: Vec<DomainEvent>,
-        ) -> crate::domain::DomainResult<()> {
-            Ok(())
-        }
-    }
 
     /// Event publisher that records each `publish_batch` call as its own
     /// batch, so a test can inspect exactly which events each command's
@@ -646,16 +623,69 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn test_cancel_stream_releases_slot_and_rejects_repeat() {
+        let repository = Arc::new(MockRepository::new());
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        let stream_id = session.create_stream(JsonData::Null).unwrap();
+        let session_id = session.id();
+        session.take_events();
+        repository.add_session(session);
+        let publisher = Arc::new(TrackingEventPublisher::new());
+        let handler = SessionCommandHandler::new(
+            repository.clone(),
+            publisher.clone(),
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
+        let command = CancelStreamCommand {
+            session_id: session_id.into(),
+            stream_id: stream_id.into(),
+        };
+
+        handler.handle(command.clone()).await.unwrap();
+
+        let stored = repository.find_session(session_id).await.unwrap().unwrap();
+        assert_eq!(stored.stats().active_streams, 0);
+        assert_matches!(
+            publisher.published_events().as_slice(),
+            [DomainEvent::StreamCancelled { .. }]
+        );
+        assert_matches!(
+            handler.handle(command).await,
+            Err(ApplicationError::Domain(
+                crate::domain::DomainError::InvalidStateTransition(_)
+            ))
+        );
+        assert_matches!(
+            handler
+                .handle(CancelStreamCommand {
+                    session_id: session_id.into(),
+                    stream_id: StreamId::new().into(),
+                })
+                .await,
+            Err(ApplicationError::NotFound(_))
+        );
+    }
+
+    #[tokio::test]
     async fn test_create_session_command() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository.clone(), event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository.clone(),
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let command = CreateSessionCommand {
             config: SessionConfig::default(),
-            client_info: Some("test-client".to_string()),
-            user_agent: None,
-            ip_address: None,
+            client: ClientInfo {
+                label: Some("test-client".into()),
+                user_agent: None,
+                ip: None,
+            },
         };
 
         let result = handler.handle(command).await;
@@ -671,8 +701,13 @@ mod tests {
     #[tokio::test]
     async fn test_session_command_handler_creation() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository.clone(), event_publisher.clone());
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository.clone(),
+            event_publisher.clone(),
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         assert!(std::ptr::eq(
             handler.repository.as_ref(),
@@ -687,14 +722,21 @@ mod tests {
     #[tokio::test]
     async fn test_create_session_with_full_client_info() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository.clone(), event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository.clone(),
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let command = CreateSessionCommand {
             config: SessionConfig::default(),
-            client_info: Some("test-client".to_string()),
-            user_agent: Some("Mozilla/5.0".to_string()),
-            ip_address: Some("192.168.1.1".to_string()),
+            client: ClientInfo {
+                label: Some("test-client".into()),
+                user_agent: Some("Mozilla/5.0".into()),
+                ip: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+            },
         };
 
         let result = handler.handle(command).await;
@@ -708,14 +750,17 @@ mod tests {
     #[tokio::test]
     async fn test_create_session_without_client_info() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository, event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let command = CreateSessionCommand {
             config: SessionConfig::default(),
-            client_info: None,
-            user_agent: None,
-            ip_address: None,
+            client: ClientInfo::default(),
         };
 
         let result = handler.handle(command).await;
@@ -725,15 +770,18 @@ mod tests {
     #[tokio::test]
     async fn test_create_stream_command() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository.clone(), event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository.clone(),
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         // First create a session
         let create_session_cmd = CreateSessionCommand {
             config: SessionConfig::default(),
-            client_info: None,
-            user_agent: None,
-            ip_address: None,
+            client: ClientInfo::default(),
         };
 
         let session_id = handler.handle(create_session_cmd).await.unwrap();
@@ -755,16 +803,19 @@ mod tests {
     #[tokio::test]
     async fn test_create_stream_with_config() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository.clone(), event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository.clone(),
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         // Create session first
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -784,8 +835,13 @@ mod tests {
     #[tokio::test]
     async fn test_create_stream_session_not_found() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository, event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let non_existent_session_id = SessionId::new();
         let create_stream_cmd = CreateStreamCommand {
@@ -802,16 +858,19 @@ mod tests {
     #[tokio::test]
     async fn test_start_stream_command() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository.clone(), event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository.clone(),
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         // Create session and stream first
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -838,8 +897,13 @@ mod tests {
     #[tokio::test]
     async fn test_start_stream_session_not_found() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository, event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let start_stream_cmd = StartStreamCommand {
             session_id: SessionId::new().into(),
@@ -854,16 +918,19 @@ mod tests {
     #[tokio::test]
     async fn test_complete_stream_command() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository.clone(), event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository.clone(),
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         // Create session, stream, and start it
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -899,16 +966,19 @@ mod tests {
     #[tokio::test]
     async fn test_complete_stream_without_checksum() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository.clone(), event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository.clone(),
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         // Create and start stream
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -944,16 +1014,19 @@ mod tests {
     #[tokio::test]
     async fn test_close_session_command() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository.clone(), event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository.clone(),
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         // Create session first
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -970,8 +1043,13 @@ mod tests {
     #[tokio::test]
     async fn test_close_session_not_found() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository, event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let close_session_cmd = CloseSessionCommand {
             session_id: SessionId::new().into(),
@@ -1039,6 +1117,14 @@ mod tests {
                 self.calls.fetch_add(1, Ordering::SeqCst);
                 self.inner.train_if_ready(session_id, sample)
             }
+
+            fn wants_samples(&self, session_id: SessionId) -> bool {
+                self.inner.wants_samples(session_id)
+            }
+
+            fn evict_session<'a>(&'a self, session_id: SessionId) -> DictionaryFuture<'a, ()> {
+                self.inner.evict_session(session_id)
+            }
         }
 
         fn make_patch_frame(stream_id: StreamId, sequence: u64, n: usize) -> Frame {
@@ -1058,10 +1144,11 @@ mod tests {
         #[tokio::test]
         async fn test_train_from_frames_records_each_payload() {
             let store = Arc::new(CountingDictionaryStore::new());
-            let handler = SessionCommandHandler::with_dictionary_store(
+            let handler = SessionCommandHandler::new(
                 Arc::new(MockRepository::new()),
-                Arc::new(MockEventPublisher),
+                Arc::new(NoopEventPublisher),
                 store.clone(),
+                Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new()),
             );
 
             let session_id = SessionId::new();
@@ -1085,10 +1172,11 @@ mod tests {
                 Arc::new(CompressionBombDetector::default()),
                 64 * 1024,
             ));
-            let handler = SessionCommandHandler::with_dictionary_store(
+            let handler = SessionCommandHandler::new(
                 Arc::new(MockRepository::new()),
-                Arc::new(MockEventPublisher),
+                Arc::new(NoopEventPublisher),
                 store.clone(),
+                Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new()),
             );
 
             let session_id = SessionId::new();
@@ -1113,10 +1201,10 @@ mod tests {
         use crate::infrastructure::adapters::InMemoryFrameStore;
 
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
         let frame_store = Arc::new(InMemoryFrameStore::new());
 
-        let handler = SessionCommandHandler::with_stores(
+        let handler = SessionCommandHandler::new(
             repository.clone(),
             event_publisher,
             Arc::new(crate::domain::ports::NoopDictionaryStore),
@@ -1127,9 +1215,7 @@ mod tests {
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -1183,7 +1269,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_generate_frames_publishes_events_before_frame_store_failure() {
-        // Regression test: create_stream_patch_frames_atomic drains the
+        // Regression test: generate_stream_frames_atomic drains the
         // session's event buffer inside its lock, so once it returns there
         // is no buffer left to recover those events from. The handler must
         // publish them before any later fallible step (append_frames) can
@@ -1192,7 +1278,7 @@ mod tests {
         let event_publisher = Arc::new(TrackingEventPublisher::new());
         let frame_store = Arc::new(FailingFrameStore);
 
-        let handler = SessionCommandHandler::with_stores(
+        let handler = SessionCommandHandler::new(
             repository.clone(),
             event_publisher.clone(),
             Arc::new(crate::domain::ports::NoopDictionaryStore),
@@ -1202,9 +1288,7 @@ mod tests {
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -1256,8 +1340,13 @@ mod tests {
     #[tokio::test]
     async fn test_create_stream_rejects_null_source_data_before_session_lookup() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository, event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         // A nonexistent session id proves validation runs before load_session
         // — otherwise this would fail with `ApplicationError::NotFound`.
@@ -1275,8 +1364,13 @@ mod tests {
     #[tokio::test]
     async fn test_generate_frames_rejects_zero_max_frames() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository, event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let result = handler
             .handle(GenerateFramesCommand {
@@ -1293,8 +1387,13 @@ mod tests {
     #[tokio::test]
     async fn test_generate_frames_rejects_max_frames_over_limit() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository, event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let result = handler
             .handle(GenerateFramesCommand {
@@ -1314,10 +1413,10 @@ mod tests {
         use crate::infrastructure::adapters::InMemoryFrameStore;
 
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
         let frame_store = Arc::new(InMemoryFrameStore::new());
 
-        let handler = SessionCommandHandler::with_stores(
+        let handler = SessionCommandHandler::new(
             repository.clone(),
             event_publisher,
             Arc::new(crate::domain::ports::NoopDictionaryStore),
@@ -1327,9 +1426,7 @@ mod tests {
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -1382,8 +1479,13 @@ mod tests {
     #[tokio::test]
     async fn test_batch_generate_frames_session_not_found() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository, event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let result = handler
             .handle(BatchGenerateFramesCommand {
@@ -1399,15 +1501,18 @@ mod tests {
     #[tokio::test]
     async fn test_batch_generate_frames_no_streaming_streams_returns_empty() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository, event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -1459,15 +1564,18 @@ mod tests {
     #[tokio::test]
     async fn test_batch_generate_frames_priority_threshold_filters_low_priority_patches() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository, event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -1510,15 +1618,18 @@ mod tests {
     #[tokio::test]
     async fn test_batch_generate_frames_max_frames_zero_returns_empty() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository, event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -1564,15 +1675,18 @@ mod tests {
     #[tokio::test]
     async fn test_batch_generate_frames_closed_session_returns_domain_error() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = SessionCommandHandler::new(repository, event_publisher);
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -1609,15 +1723,18 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn test_batch_generate_frames_concurrent_with_complete_stream_loses_no_update() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(MockEventPublisher);
-        let handler = Arc::new(SessionCommandHandler::new(repository, event_publisher));
+        let event_publisher = Arc::new(NoopEventPublisher);
+        let handler = Arc::new(SessionCommandHandler::new(
+            repository,
+            event_publisher,
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        ));
 
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
@@ -1720,14 +1837,17 @@ mod tests {
     async fn test_save_and_publish_does_not_leak_pending_events_across_commands() {
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(RecordingEventPublisher::new());
-        let handler = SessionCommandHandler::new(repository.clone(), event_publisher.clone());
+        let handler = SessionCommandHandler::new(
+            repository.clone(),
+            event_publisher.clone(),
+            Arc::new(NoopDictionaryStore),
+            Arc::new(InMemoryFrameStore::new()),
+        );
 
         let session_id = handler
             .handle(CreateSessionCommand {
                 config: SessionConfig::default(),
-                client_info: None,
-                user_agent: None,
-                ip_address: None,
+                client: ClientInfo::default(),
             })
             .await
             .unwrap();
