@@ -5,11 +5,9 @@
  * It handles connection management, frame processing, and progressive JSON reconstruction.
  */
 
-import { EventEmitter } from 'events';
 import {
   DeepReadonly,
   DEFAULT_MAX_STREAM_BYTES,
-  EventListener,
   Frame,
   FrameType,
   JsonValue,
@@ -24,6 +22,7 @@ import {
   StreamStats,
   TransportType
 } from '../types/index.js';
+import { Emitter } from './emitter.js';
 import { FrameProcessor } from './frame-processor.js';
 import { JsonReconstructor } from './json-reconstructor.js';
 import { HttpTransport } from '../transport/http.js';
@@ -32,10 +31,15 @@ import { SSETransport } from '../transport/sse.js';
 import { SHUTDOWN_EVENT, Transport } from '../transport/base.js';
 import { parseMaxStreamBytes } from '../transport/limits.js';
 
+/** Statistics of this many finished streams are kept; older ones are dropped. */
+const MAX_FINISHED_STREAM_STATS = 100;
+
+type ClientEvents = { [K in keyof PJSEventData]: [data: PJSEventData[K]] };
+
 /**
  * Main PJS client class providing high-level API for streaming JSON
  */
-export class PJSClient extends EventEmitter {
+export class PJSClient extends Emitter<ClientEvents> {
   private config: Required<PJSClientConfig>;
   private _transport: Transport;
   private get transport(): Transport { return this._transport; }
@@ -43,6 +47,8 @@ export class PJSClient extends EventEmitter {
   private sessionId?: string;
   private isConnected = false;
   private streams = new Map<string, StreamStats>();
+  /** Ids of finished streams in `streams`, oldest first. */
+  private finishedStreams: string[] = [];
 
   constructor(config: PJSClientConfig) {
     super();
@@ -118,6 +124,7 @@ export class PJSClient extends EventEmitter {
       this.isConnected = false;
       this.sessionId = undefined;
       this.streams.clear();
+      this.finishedStreams = [];
 
       this.emit(PJSEvent.Disconnected, {});
       
@@ -189,11 +196,12 @@ export class PJSClient extends EventEmitter {
       throw pjsError;
     } finally {
       streamStats.endTime = Date.now();
+      this.retireStreamStats(streamId);
     }
   }
 
   /**
-   * Get statistics for all streams
+   * Statistics of the running streams and of the last 100 finished ones.
    */
   getStreamStats(): StreamStats[] {
     return Array.from(this.streams.values());
@@ -213,24 +221,16 @@ export class PJSClient extends EventEmitter {
     return this.isConnected;
   }
 
-  // Event listener helpers with type safety
-  
-  on<K extends keyof PJSEventData>(
-    event: K, 
-    listener: EventListener<PJSEventData[K]>
-  ): this {
-    // eslint-disable-next-line @typescript-eslint/no-misused-promises -- EventListener allows async listeners; their rejections are the caller's to handle
-    return super.on(event, listener);
-  }
-
-  emit<K extends keyof PJSEventData>(
-    event: K, 
-    data: PJSEventData[K]
-  ): boolean {
-    return super.emit(event, data);
-  }
-
   // Private methods
+
+  private retireStreamStats(streamId: string): void {
+    // A disconnect() during the stream has already dropped its entry.
+    if (!this.streams.has(streamId)) return;
+    this.finishedStreams.push(streamId);
+    if (this.finishedStreams.length > MAX_FINISHED_STREAM_STATS) {
+      this.streams.delete(this.finishedStreams.shift() as string); // non-empty: length was just checked
+    }
+  }
 
   private validateAndNormalizeConfig(config: PJSClientConfig): Required<PJSClientConfig> {
     if (!config.baseUrl) {
@@ -247,9 +247,7 @@ export class PJSClient extends EventEmitter {
       headers: config.headers ?? {},
       timeout: config.timeout ?? 30000,
       debug: config.debug ?? false,
-      bufferSize: config.bufferSize ?? 1024 * 1024, // 1MB
       priorityThreshold: config.priorityThreshold ?? Priority.Background,
-      maxConcurrentStreams: config.maxConcurrentStreams ?? 10,
       maxStreamBytes: parseMaxStreamBytes(config.maxStreamBytes ?? DEFAULT_MAX_STREAM_BYTES),
       stateDelivery: config.stateDelivery ?? 'live'
     };
@@ -306,7 +304,7 @@ export class PJSClient extends EventEmitter {
     });
 
     // Validate frames and emit errors for invalid frames
-    super.on(PJSEvent.FrameReceived, ({ frame }: { frame: Frame }) => {
+    this.on(PJSEvent.FrameReceived, ({ frame }) => {
       const validation = this.frameProcessor.validateFrame(frame);
       if (!validation.isValid) {
         this.emit(PJSEvent.Error, {
@@ -321,9 +319,9 @@ export class PJSClient extends EventEmitter {
   }
 
   /** Emits an event; a throwing listener is reported as an `Error` event instead of propagating. */
-  private emitIsolated<K extends keyof PJSEventData>(event: K, data: PJSEventData[K]): void {
+  private emitIsolated<K extends keyof ClientEvents>(event: K, ...args: ClientEvents[K]): void {
     try {
-      this.emit(event, data);
+      this.emit(event, ...args);
     } catch (error) {
       this.emit(PJSEvent.Error, {
         error: new PJSError(

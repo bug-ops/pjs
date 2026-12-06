@@ -1,10 +1,14 @@
 /**
+ * @jest-environment node
+ *
  * A throwing user listener must not derail the shutdown flow (#644): no
  * ParseError, reader still cancelled, later listeners and the client's
  * ServerShutdown, Disconnected and pending-stream rejection still happen.
  */
 
 import { describe, test, expect, afterEach, jest } from '@jest/globals';
+import { flush, installFakeEventStreams } from '../helpers/fake-event-stream.js';
+import { FakePjsServer } from '../helpers/fake-pjs-server.js';
 import { PJSClient } from '../../src/core/client.js';
 import { HttpTransport } from '../../src/transport/http.js';
 import {
@@ -24,9 +28,7 @@ function makeConfig(): Required<PJSClientConfig> {
     headers: {},
     timeout: 1000,
     debug: false,
-    bufferSize: 1024,
     priorityThreshold: Priority.Background,
-    maxConcurrentStreams: 1,
     maxStreamBytes: 16 * 1024 * 1024,
     stateDelivery: 'live'
   };
@@ -55,30 +57,11 @@ function ndjsonResponse(line: string, cancelled: { value: boolean }): Response {
   } as unknown as Response;
 }
 
-class RecordingEventSource extends EventTarget {
-  static instances: RecordingEventSource[] = [];
-  readyState = 1;
-  onopen: ((event: Event) => void) | null = null;
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onerror: ((event: Event) => void) | null = null;
-
-  constructor(readonly url: string) {
-    super();
-    RecordingEventSource.instances.push(this);
-  }
-
-  close(): void {
-    this.readyState = 2;
-  }
-}
-
 describe('shutdown with a throwing listener', () => {
   const originalFetch = globalThis.fetch;
-  const originalEventSource = globalThis.EventSource;
 
   afterEach(() => {
     globalThis.fetch = originalFetch;
-    (globalThis as { EventSource: unknown }).EventSource = originalEventSource;
   });
 
   test('NDJSON marker: no ParseError, reader cancelled, other listeners run', async () => {
@@ -104,8 +87,9 @@ describe('shutdown with a throwing listener', () => {
   });
 
   test('client: Disconnected and pending stream() rejection survive a throwing ServerShutdown listener', async () => {
-    RecordingEventSource.instances = [];
-    (globalThis as { EventSource: unknown }).EventSource = RecordingEventSource;
+    const server = new FakePjsServer([]);
+    server.install();
+    const fake = installFakeEventStreams();
     const client = new PJSClient({
       baseUrl: 'http://localhost:3000',
       transport: TransportType.ServerSentEvents,
@@ -116,10 +100,8 @@ describe('shutdown with a throwing listener', () => {
     client.on(PJSEvent.Disconnected, ({ reason }) => { reasons.push(reason); });
 
     const streaming = client.stream('/s1', { data: {} }).catch((e: unknown) => e);
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    RecordingEventSource.instances[0]!.dispatchEvent(
-      new MessageEvent('shutdown', { data: '{"event":"shutdown"}' })
-    );
+    await flush();
+    fake.streams[0]!.named('shutdown', '{"event":"shutdown"}');
     const error = await streaming;
 
     expect(reasons).toEqual(['server shutdown']);

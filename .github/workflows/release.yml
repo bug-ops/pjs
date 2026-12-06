@@ -285,17 +285,13 @@ jobs:
             echo "exists=false" >> $GITHUB_OUTPUT
           fi
 
-      # Install and build from the committed lockfile before package.json is
-      # rewritten for publishing, so the shipped bundle uses reviewed versions.
+      # Install from the committed lockfile before package.json is rewritten for
+      # publishing, so the shipped bundle uses reviewed versions. The build runs
+      # after the rewrite because it embeds the package version.
       - name: Install dependencies
         if: steps.node-check.outputs.exists != 'true'
         working-directory: crates/pjs-js-client
         run: npm ci --ignore-scripts
-
-      - name: Build
-        if: steps.node-check.outputs.exists != 'true'
-        working-directory: crates/pjs-js-client
-        run: npm run build
 
       - name: Sync package metadata to release version
         if: steps.node-check.outputs.exists != 'true'
@@ -313,6 +309,11 @@ jobs:
             }
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
           '
+
+      - name: Build
+        if: steps.node-check.outputs.exists != 'true'
+        working-directory: crates/pjs-js-client
+        run: npm run build
 
       - name: Publish to npm
         if: steps.node-check.outputs.exists != 'true'

@@ -3,8 +3,8 @@
  *
  * One stream at a time: `POST /pjs/sessions/{id}/streams` with the document,
  * `POST .../start`, `POST .../generate-frames` (which fills the frame store),
- * then `GET .../frames/stream` read as NDJSON. The server serves patch frames
- * only, so the transport synthesizes the Skeleton and Complete frames the
+ * then `GET .../frames/stream` read line by line as NDJSON. The server serves
+ * patch frames only, so the transport synthesizes the Skeleton and Complete frames the
  * client expects. There is no automatic reconnection.
  */
 
@@ -38,12 +38,22 @@ export class FrameLedger {
 
   constructor(
     private readonly streamId: string,
+    private readonly expectedFrames: number | undefined,
     private readonly emit: (frame: Frame) => void
   ) {}
 
-  /** Number of frames pushed so far, i.e. what the server delivered. */
-  get received(): number {
-    return this.serverFrames;
+  /**
+   * Throws a `ConnectionError` when fewer frames than the server generated
+   * arrived, counting `pending` frames about to be pushed.
+   */
+  requireWhole(pending = 0): void {
+    const received = this.serverFrames + pending;
+    if (this.expectedFrames !== undefined && received < this.expectedFrames) {
+      throw new PJSError(
+        PJSErrorType.ConnectionError,
+        `Stream truncated: received ${received} of ${this.expectedFrames} frames`
+      );
+    }
   }
 
   /** True once a Complete frame, sent or synthesized, was emitted. */
@@ -72,8 +82,9 @@ export class FrameLedger {
     this.emitCounted(frame as Frame); // a Skeleton or Patch frame; PJSClient validates the rest
   }
 
-  /** Emits the Skeleton and Complete frames the server did not send. */
+  /** Emits the Skeleton and Complete frames the server did not send; throws like {@link requireWhole}. */
   finish(): void {
+    this.requireWhole();
     this.emitSkeletonOnce();
     if (this.complete) return;
     this.complete = true;
@@ -112,6 +123,14 @@ export interface StreamTarget {
   readonly expectedFrames: number | undefined;
 }
 
+/** Consumes the lines of one frame response. */
+export interface LineHandler {
+  /** Handles one line without its newline; returns true when nothing more must be read. */
+  line(text: string): boolean;
+  /** Handles the unterminated rest of a body that ended cleanly; returns true as {@link line} does. */
+  end(rest: string): boolean;
+}
+
 /** The stream the transport is currently driving. */
 interface ActiveStream {
   readonly controller: AbortController;
@@ -127,6 +146,8 @@ interface ActiveStream {
  */
 export class HttpTransport extends Transport {
   private active?: ActiveStream;
+  /** `Accept` header of the frame read. */
+  protected readonly accept: string = 'application/x-ndjson';
 
   async connect(): Promise<ConnectResult> {
     try {
@@ -205,8 +226,55 @@ export class HttpTransport extends Transport {
     this.endActive(new PJSError(PJSErrorType.StreamError, 'Stream stopped'));
   }
 
+  /** Handles the response as NDJSON: one frame or shutdown marker per line. */
+  protected createLineHandler(ledger: FrameLedger): LineHandler {
+    const record = (text: string): boolean => {
+      if (!text.trim()) return false;
+      const parsed = this.parseFrame(text);
+      if (isShutdownMarker(parsed)) {
+        this.emitShutdown();
+        return true;
+      }
+      this.acceptFrame(ledger, parsed);
+      return false;
+    };
+    return { line: record, end: record };
+  }
+
+  /** Parses one frame text; an unparsable one is reported and fails the stream. */
+  protected parseFrame(text: string): unknown {
+    try {
+      return JSON.parse(text) as unknown;
+    } catch (error) {
+      this.emitParseError(text, error as Error);
+      throw new PJSError(PJSErrorType.ConnectionError, 'Unparsable frame in response', undefined, error as Error);
+    }
+  }
+
+  /** Hands a parsed frame to `ledger`; a Complete frame that arrives early fails the stream. */
+  protected acceptFrame(ledger: FrameLedger, frame: unknown): void {
+    if (frameTypeOf(frame) === FrameType.Complete) {
+      ledger.requireWhole(1);
+    }
+    try {
+      ledger.push(frame);
+    } catch (error) {
+      this.emitParseError(JSON.stringify(frame), error as Error);
+    }
+  }
+
+  private emitParseError(line: string, cause: Error): void {
+    this.emitError(new PJSError(PJSErrorType.ParseError, 'Failed to parse frame', { line }, cause));
+  }
+
+  private async runStream(data: JsonValue, options: StreamOptions, signal: AbortSignal): Promise<void> {
+    const target = await this.prepareStream(data, options, signal);
+    const ledger = new FrameLedger(target.streamId, target.expectedFrames, (frame) => this.emitFrame(frame));
+    await this.readFrames(target, ledger, options, signal);
+  }
+
   /** Reads the frames of `target` and emits them through `ledger`; settles when the page is read. */
-  protected async readFrames(
+  private async readFrames(
     target: StreamTarget,
     ledger: FrameLedger,
     options: StreamOptions,
@@ -214,26 +282,11 @@ export class HttpTransport extends Transport {
   ): Promise<void> {
     const response = await this.makeRequest(target.url.toString(), {
       method: 'GET',
-      headers: {
-        'Accept': 'application/x-ndjson',
-        'Cache-Control': 'no-cache',
-        ...this.config.headers,
-        ...options.headers
-      },
+      headers: { 'Accept': this.accept, ...this.config.headers, ...options.headers },
       signal
     });
     this.ensureOk(response);
-    await this.processStreamingResponse(response, ledger, new StreamByteBudget(this.config.maxStreamBytes));
-  }
-
-  /** Reports a malformed frame; `line` is the offending text. */
-  protected emitParseError(message: string, line: string, cause: Error): void {
-    this.emitError(new PJSError(PJSErrorType.ParseError, message, { line }, cause));
-  }
-
-  private async runStream(data: JsonValue, options: StreamOptions, signal: AbortSignal): Promise<void> {
-    const target = await this.prepareStream(data, options, signal);
-    await this.readFrames(target, new FrameLedger(target.streamId, (frame) => this.emitFrame(frame)), options, signal);
+    await this.processStreamingResponse(response, ledger, signal);
   }
 
   /** Creates and starts the stream, then asks the server to generate its frames. */
@@ -307,7 +360,7 @@ export class HttpTransport extends Transport {
   private async processStreamingResponse(
     response: Response,
     ledger: FrameLedger,
-    budget: StreamByteBudget
+    signal: AbortSignal
   ): Promise<void> {
     const reader = response.body?.getReader();
     if (!reader) {
@@ -317,20 +370,23 @@ export class HttpTransport extends Transport {
       );
     }
 
+    const handler = this.createLineHandler(ledger);
+    const budget = new StreamByteBudget(this.config.maxStreamBytes);
     const decoder = new TextDecoder();
     // Never holds a newline: complete lines are consumed as they arrive, so each chunk is scanned once.
     let buffer = '';
+    let drained = false;
 
     try {
       while (true) {
         const { done, value } = await reader.read();
 
         if (done) {
+          drained = true;
           break;
         }
 
         if (!budget.consume(value.byteLength)) {
-          await reader.cancel();
           throw new PJSError(PJSErrorType.ProtocolError, budget.overflowMessage);
         }
 
@@ -341,45 +397,24 @@ export class HttpTransport extends Transport {
           const line = buffer + chunk.slice(lineStart, newline);
           buffer = '';
           lineStart = newline + 1;
-          if (line.trim() && this.handleLine(line, ledger, 'Failed to parse frame from HTTP response')) {
-            await reader.cancel();
-            return;
-          }
+          // A frame listener may have stopped or superseded the stream.
+          if (handler.line(line) || signal.aborted) return;
           newline = chunk.indexOf('\n', lineStart);
         }
         buffer += chunk.slice(lineStart);
       }
 
-      buffer += decoder.decode();
-      if (buffer.trim() && this.handleLine(buffer, ledger, 'Failed to parse final frame from HTTP response')) {
-        await reader.cancel();
-        return;
-      }
+      if (handler.end(buffer + decoder.decode()) || signal.aborted) return;
       ledger.finish();
 
     } finally {
+      if (!drained) {
+        // Releases the connection; a body that already errored rejects with the reason that is propagating.
+        await reader.cancel().catch((error: unknown) => {
+          if (this.config.debug) console.log('[PJS HTTP] Response body cancel failed:', error);
+        });
+      }
       reader.releaseLock();
     }
-  }
-
-  /** Pushes the line as a frame or reports a parse error; returns true when it was the shutdown marker. */
-  private handleLine(line: string, ledger: FrameLedger, parseErrorMessage: string): boolean {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch (error) {
-      this.emitParseError(parseErrorMessage, line, error as Error);
-      return false;
-    }
-    if (isShutdownMarker(parsed)) {
-      this.emitShutdown();
-      return true;
-    }
-    try {
-      ledger.push(parsed);
-    } catch (error) {
-      this.emitParseError(parseErrorMessage, line, error as Error);
-    }
-    return false;
   }
 }

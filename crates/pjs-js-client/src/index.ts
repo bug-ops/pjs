@@ -28,7 +28,6 @@
  * console.log('Complete data:', data);
  * ```
  * 
- * @version 0.3.0-alpha.1
  * @license MIT OR Apache-2.0
  */
 
@@ -58,19 +57,17 @@ export { WasmParser, createWasmParser } from './parser/index.js';
 export type { WasmParserOptions, StreamingCallbacks } from './parser/index.js';
 
 /**
- * Library version
+ * Library version, taken from `package.json` at build time.
  */
-export const VERSION = '0.3.0-alpha.1';
+export const VERSION: string = __PJS_VERSION__;
 
 /**
  * Default client configuration
  */
 export const DEFAULT_CONFIG = {
   timeout: 30000,
-  bufferSize: 1024 * 1024, // 1MB
   debug: false,
-  priorityThreshold: 10, // Priority.Background
-  maxConcurrentStreams: 10
+  priorityThreshold: 10 // Priority.Background
 } as const;
 
 /**

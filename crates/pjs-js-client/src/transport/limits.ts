@@ -28,7 +28,7 @@ export function utf8ByteLength(text: string): number {
  * Cumulative byte counter for one stream, capped by `maxStreamBytes`.
  *
  * Each transport feeds it the bytes it receives: `StreamPatch` messages
- * (WebSocket), the NDJSON response body (HTTP) or `data` payloads (SSE).
+ * (WebSocket) or the frame response body (HTTP and SSE).
  */
 export class StreamByteBudget {
   private used = 0;

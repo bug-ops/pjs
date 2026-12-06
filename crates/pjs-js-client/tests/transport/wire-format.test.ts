@@ -6,6 +6,7 @@
  * The end-to-end flow is covered by the shipped-routes suites.
  */
 
+import { flush, installFakeEventStreams, type FakeEventStreams } from '../helpers/fake-event-stream.js';
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { HttpTransport } from '../../src/transport/http.js';
 import { SSETransport } from '../../src/transport/sse.js';
@@ -119,48 +120,29 @@ describe('HttpTransport wire format', () => {
   });
 });
 
-class FakeEventSource extends EventTarget {
-  static instances: FakeEventSource[] = [];
-  onopen: ((event: Event) => void) | null = null;
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onerror: ((event: Event) => void) | null = null;
-
-  constructor(readonly url: string) {
-    super();
-    FakeEventSource.instances.push(this);
-  }
-
-  close(): void {}
-
-  emitNamed(type: string, data: string): void {
-    this.dispatchEvent(new MessageEvent(type, { data }));
-  }
-}
-
 describe('SSETransport wire format', () => {
-  const originalEventSource = globalThis.EventSource;
+  let fake: FakeEventStreams;
 
   beforeEach(() => {
-    FakeEventSource.instances = [];
-    (globalThis as { EventSource: unknown }).EventSource = FakeEventSource;
+    fake = installFakeEventStreams();
   });
 
   afterEach(() => {
-    (globalThis as { EventSource: unknown }).EventSource = originalEventSource;
+    fake.restore();
   });
 
   async function startedTransport(): Promise<{ transport: SSETransport; started: Promise<unknown> }> {
     const transport = new SSETransport(makeConfig(TransportType.ServerSentEvents));
     await transport.connect();
     const started = transport.startStream('/ignored', STREAM_OPTIONS).catch(() => undefined);
-    await new Promise((resolve) => setImmediate(resolve));
+    await flush();
     return { transport, started };
   }
 
-  test('startStream opens an EventSource on frames/stream with the priority filter and query parameters', async () => {
+  test('startStream reads frames/stream with the priority filter and query parameters', async () => {
     const { transport, started } = await startedTransport();
 
-    const url = new URL(FakeEventSource.instances[0]!.url);
+    const url = new URL(fake.streams[0]!.url);
     expect(`${url.origin}${url.pathname}`).toBe(`${STREAMS}/${STREAM_ID}/frames/stream`);
     expect(Object.fromEntries(url.searchParams)).toEqual({ priority: '10', limit: '5' });
     await transport.disconnect();
@@ -173,11 +155,12 @@ describe('SSETransport wire format', () => {
     const errors: Error[] = [];
     transport.on('frame', (frame: unknown) => frames.push(frame));
     transport.on('error', (error: Error) => errors.push(error));
-    const source = FakeEventSource.instances[0]!;
+    const source = fake.streams[0]!;
 
-    source.onmessage?.(new MessageEvent('message', { data: JSON.stringify(FRAME) }));
-    source.emitNamed('frame', JSON.stringify({ ...FRAME, priority: 90 }));
-    source.emitNamed('error', JSON.stringify({ message: 'boom' }));
+    source.deliver(FRAME);
+    source.named('frame', JSON.stringify({ ...FRAME, priority: 90 }));
+    source.named('error', JSON.stringify({ message: 'boom' }));
+    await flush();
 
     expect(frames).toEqual([FRAME, { ...FRAME, priority: 90 }]);
     expect(errors).toHaveLength(1);

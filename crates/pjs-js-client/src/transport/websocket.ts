@@ -341,7 +341,8 @@ export class WebSocketTransport extends Transport {
       return;
     }
     stream.nextFrameId++;
-    if (parsed.patches.length === 0) return;
+    const threshold: number = this.config.priorityThreshold;
+    if (parsed.patches.length === 0 || parsed.priority < threshold) return;
 
     this.emitSkeletonOnce(stream);
     // A listener may have stopped, superseded or disconnected this stream while the skeleton was emitted.

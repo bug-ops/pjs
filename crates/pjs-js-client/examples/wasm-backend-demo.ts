@@ -119,9 +119,7 @@ async function example2_DirectBackend() {
     transport: TransportType.WASM,
     debug: false,
     timeout: 30000,
-    bufferSize: 1024 * 1024,
     priorityThreshold: Priority.Background,
-    maxConcurrentStreams: 10
   });
 
   console.log('WASM version:', backend.getWasmVersion());

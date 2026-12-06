@@ -4,7 +4,7 @@
  * Defines the common interface for HTTP, WebSocket, and SSE transports.
  */
 
-import { EventEmitter } from 'events';
+import { Emitter } from '../core/emitter.js';
 import { Frame, JsonValue, PJSClientConfig, PJSError, PJSErrorType } from '../types/index.js';
 import { parseMaxStreamBytes } from './limits.js';
 
@@ -34,10 +34,18 @@ export interface StreamOptions {
   headers?: Record<string, string>;
 }
 
+/** Events a transport emits, with the arguments of their listeners. */
+export type TransportEvents = {
+  frame: [frame: Frame];
+  error: [error: PJSError];
+  disconnect: [];
+  [SHUTDOWN_EVENT]: [];
+};
+
 /**
  * Abstract base transport class
  */
-export abstract class Transport extends EventEmitter {
+export abstract class Transport extends Emitter<TransportEvents> {
   protected config: Required<PJSClientConfig>;
   protected isConnected = false;
   
@@ -83,7 +91,7 @@ export abstract class Transport extends EventEmitter {
   /**
    * Emit error event (used by implementations)
    */
-  protected emitError(error: Error): void {
+  protected emitError(error: PJSError): void {
     this.emit('error', error);
   }
 
@@ -98,10 +106,9 @@ export abstract class Transport extends EventEmitter {
    * Emit server shutdown event (used by implementations)
    */
   protected emitShutdown(): void {
-    // rawListeners keeps once() wrappers, so they unregister themselves as with emit().
-    for (const listener of this.rawListeners(SHUTDOWN_EVENT)) {
+    for (const call of this.pendingCalls(SHUTDOWN_EVENT, [])) {
       try {
-        listener.call(this);
+        call();
       } catch (error) {
         // A throwing listener must not abort the shutdown flow for the others.
         this.reportListenerFailure(new PJSError(

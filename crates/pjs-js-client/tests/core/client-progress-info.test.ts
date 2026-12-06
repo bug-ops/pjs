@@ -117,9 +117,7 @@ describe('Complete frame total_frames of the WASM backend', () => {
       sessionId: '',
       headers: {},
       timeout: 1000,
-      bufferSize: 1024,
       priorityThreshold: Priority.Background,
-      maxConcurrentStreams: 1,
       maxStreamBytes: 1024 * 1024,
       debug: false
     } as Required<PJSClientConfig>;

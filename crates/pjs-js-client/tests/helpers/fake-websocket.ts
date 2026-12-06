@@ -71,9 +71,7 @@ export function makeConfig(baseUrl = 'http://localhost:3000'): Required<PJSClien
     headers: {},
     timeout: 2000,
     debug: false,
-    bufferSize: 1024,
     priorityThreshold: Priority.Background,
-    maxConcurrentStreams: 1,
     maxStreamBytes: 16 * 1024 * 1024,
     stateDelivery: 'live'
   };
