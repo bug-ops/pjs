@@ -3,7 +3,5 @@ channel = "nightly-2026-11-12"
 components = ["rustfmt", "clippy"]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
-# This project requires nightly Rust for:
-# - impl Trait in associated types (GAT zero-cost abstractions)
-# - Enhanced SIMD optimizations
-# - Advanced const evaluation features
+# The nightly pin is only needed for tooling: rustfmt (+nightly fmt), miri and fuzzing.
+# pjson-rs itself builds on stable (MSRV in crates/pjs-core/Cargo.toml).

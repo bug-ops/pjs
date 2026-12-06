@@ -147,6 +147,12 @@ jobs:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
         run: |
           set -euo pipefail
+          crates="$(cargo metadata --no-deps --format-version 1 --locked \
+            | jq -r '.workspace_members as $m | .packages[] | select(.id as $i | $m | index($i)) | select(.publish != []) | [.name, .version] | @tsv')"
+          if [[ -z "$crates" ]]; then
+            echo "::error::no publishable workspace crates found"
+            exit 1
+          fi
           excludes=()
           pending=0
           while IFS=$'\t' read -r name version; do
@@ -158,17 +164,21 @@ jobs:
               *) path="${lower:0:2}/${lower:2:2}/$lower" ;;
             esac
             status="$(curl -sS --retry 5 --retry-all-errors -o "$RUNNER_TEMP/index-entry" -w '%{http_code}' "https://index.crates.io/$path")"
-            if [[ "$status" == 200 ]] && jq -e -s --arg v "$version" 'any(.[]; .vers == $v)' "$RUNNER_TEMP/index-entry" > /dev/null; then
-              echo "$name@$version is already on crates.io, excluding"
-              excludes+=(--exclude "$name")
-            elif [[ "$status" == 200 || "$status" == 404 ]]; then
-              pending=$((pending + 1))
+            if [[ "$status" == 200 ]]; then
+              published="$(jq -s --arg v "$version" 'any(.[]; .vers == $v)' "$RUNNER_TEMP/index-entry")"
+            elif [[ "$status" == 404 ]]; then
+              published=false
             else
               echo "::error::index lookup for $name returned HTTP $status"
               exit 1
             fi
-          done < <(cargo metadata --no-deps --format-version 1 --locked \
-            | jq -r '.workspace_members as $m | .packages[] | select(.id as $i | $m | index($i)) | select(.publish != []) | [.name, .version] | @tsv')
+            if [[ "$published" == true ]]; then
+              echo "$name@$version is already on crates.io, excluding"
+              excludes+=(--exclude "$name")
+            else
+              pending=$((pending + 1))
+            fi
+          done <<< "$crates"
           if [[ "$pending" -eq 0 ]]; then
             echo "Every workspace crate is already published, nothing to do"
             exit 0

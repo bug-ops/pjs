@@ -499,14 +499,23 @@ mod inner {
     // ── jsonwebtoken adapter (feature-gated) ──────────────────────────────────────
 
     #[cfg(feature = "http-auth-jwt")]
-    pub use jsonwebtoken_adapter::JsonWebTokenVerifier;
+    pub use jsonwebtoken_adapter::{JsonWebTokenVerifier, NoCryptoProvider};
 
     #[cfg(feature = "http-auth-jwt")]
     mod jsonwebtoken_adapter {
         use super::{TokenRejected, TokenVerifier};
-        use jsonwebtoken::{DecodingKey, Validation};
+        use jsonwebtoken::{DecodingKey, Validation, crypto::CryptoProvider};
         use serde::de::DeserializeOwned;
         use std::{fmt, marker::PhantomData};
+
+        /// `jsonwebtoken` has no process-default crypto provider, so verification
+        /// would panic. Returned by [`JsonWebTokenVerifier::new`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+        #[error(
+            "jsonwebtoken has no default crypto provider; call \
+             jsonwebtoken::crypto::CryptoProvider::install_default() first"
+        )]
+        pub struct NoCryptoProvider;
 
         /// [`TokenVerifier`] adapter over the `jsonwebtoken` crate.
         ///
@@ -538,10 +547,11 @@ mod inner {
         ///
         /// let secret = b"a-secret-of-at-least-32-bytes!!!";
         /// let verifier = JsonWebTokenVerifier::<Claims>::new(
-        ///     DecodingKey::from_secret(secret).unwrap(),
+        ///     DecodingKey::from_secret(secret)?,
         ///     Validation::new(Algorithm::HS256),
-        /// );
+        /// )?;
         /// let _layer = JwtAuthLayer::new(verifier);
+        /// # Ok::<(), Box<dyn std::error::Error>>(())
         /// ```
         pub struct JsonWebTokenVerifier<C> {
             decoding_key: DecodingKey,
@@ -551,12 +561,26 @@ mod inner {
 
         impl<C> JsonWebTokenVerifier<C> {
             /// Construct from a decoding key and validation parameters.
-            pub fn new(decoding_key: DecodingKey, validation: Validation) -> Self {
-                Self {
+            ///
+            /// # Errors
+            ///
+            /// Returns [`NoCryptoProvider`] when `jsonwebtoken` has no process-default
+            /// crypto provider. That happens when a downstream crate enables a second
+            /// `jsonwebtoken` backend (for example `rust_crypto` next to `aws_lc_rs`);
+            /// without a default, every token verification would panic. Call
+            /// `jsonwebtoken::crypto::CryptoProvider::install_default()` first.
+            pub fn new(
+                decoding_key: DecodingKey,
+                validation: Validation,
+            ) -> Result<Self, NoCryptoProvider> {
+                if CryptoProvider::try_get_default().is_none() {
+                    return Err(NoCryptoProvider);
+                }
+                Ok(Self {
                     decoding_key,
                     validation,
                     _claims: PhantomData,
-                }
+                })
             }
         }
 
@@ -724,6 +748,8 @@ mod inner {
             assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
         }
 
+        // The `NoCryptoProvider` path needs both `jsonwebtoken` backends enabled (or none),
+        // which this workspace's manifest cannot express, so only the success path is tested.
         #[cfg(feature = "http-auth-jwt")]
         mod hs256 {
             use super::*;
@@ -743,6 +769,7 @@ mod inner {
                     DecodingKey::from_secret(secret).unwrap(),
                     Validation::new(Algorithm::HS256),
                 )
+                .unwrap()
             }
 
             fn token(secret: &[u8], exp: u64) -> String {
@@ -752,6 +779,15 @@ mod inner {
                     &EncodingKey::from_secret(secret).unwrap(),
                 )
                 .unwrap()
+            }
+
+            #[test]
+            fn new_succeeds_with_single_backend_feature() {
+                let result = JsonWebTokenVerifier::<Claims>::new(
+                    DecodingKey::from_secret(SECRET).unwrap(),
+                    Validation::new(Algorithm::HS256),
+                );
+                assert!(result.is_ok());
             }
 
             #[tokio::test]
@@ -941,4 +977,4 @@ pub use inner::{
 };
 
 #[cfg(all(feature = "http-server", feature = "http-auth-jwt"))]
-pub use inner::JsonWebTokenVerifier;
+pub use inner::{JsonWebTokenVerifier, NoCryptoProvider};

@@ -836,7 +836,11 @@ jobs:
           shared-key: "feature-matrix"
           cache-on-failure: true
 
+      # --no-dev-deps makes cargo warn about unused workspace/dev dependencies;
+      # rustc lints stay denied through the global RUSTFLAGS.
       - name: Check each feature
+        env:
+          CARGO_BUILD_WARNINGS: warn
         run: cargo hack check -p pjson-rs -p pjson-rs-domain --each-feature --no-dev-deps --keep-going
 
       # --no-dev-deps skips test targets, so a test that does not compile under

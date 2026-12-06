@@ -83,27 +83,6 @@ pub mod stream_id {
     }
 }
 
-/// `Option<StreamId>` as an optional UUID.
-pub mod option_stream_id {
-    use crate::value_objects::StreamId;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    /// Serializes the id as an optional UUID.
-    pub fn serialize<S: Serializer>(
-        id: &Option<StreamId>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        id.map(|i| i.as_uuid()).serialize(serializer)
-    }
-
-    /// Deserializes an optional UUID into an `Option<StreamId>`.
-    pub fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Option<StreamId>, D::Error> {
-        Ok(Option::<uuid::Uuid>::deserialize(deserializer)?.map(StreamId::from_uuid))
-    }
-}
-
 /// `Option<SessionId>` as an optional UUID.
 ///
 /// Pair with `#[serde(default)]` so a missing field decodes to `None`.
@@ -143,8 +122,6 @@ mod tests {
         session: SessionId,
         #[serde(with = "super::stream_id")]
         stream: StreamId,
-        #[serde(with = "super::option_stream_id")]
-        opt: Option<StreamId>,
         #[serde(with = "super::option_session_id", default)]
         opt_session: Option<SessionId>,
     }
@@ -155,7 +132,6 @@ mod tests {
             map: HashMap::from([("a".to_string(), Priority::new(3).unwrap())]),
             session: SessionId::new(),
             stream: StreamId::new(),
-            opt: Some(StreamId::new()),
             opt_session: Some(SessionId::new()),
         }
     }
@@ -168,7 +144,6 @@ mod tests {
         assert_eq!(json["map"]["a"], 3);
         assert_eq!(json["session"], w.session.as_uuid().to_string());
         assert_eq!(json["stream"], w.stream.as_uuid().to_string());
-        assert_eq!(json["opt"], w.opt.unwrap().as_uuid().to_string());
         assert_eq!(
             json["opt_session"],
             w.opt_session.unwrap().as_uuid().to_string()
@@ -179,16 +154,6 @@ mod tests {
     fn round_trip_preserves_values() {
         let w = sample();
         let back: Wire = serde_json::from_str(&serde_json::to_string(&w).unwrap()).unwrap();
-        assert_eq!(back, w);
-    }
-
-    #[test]
-    fn none_stream_id_round_trips_as_null() {
-        let mut w = sample();
-        w.opt = None;
-        let json = serde_json::to_value(&w).unwrap();
-        assert!(json["opt"].is_null());
-        let back: Wire = serde_json::from_value(json).unwrap();
         assert_eq!(back, w);
     }
 

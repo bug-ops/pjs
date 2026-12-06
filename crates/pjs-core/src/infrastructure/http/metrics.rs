@@ -239,22 +239,26 @@ pub fn install_global_recorder() -> Result<PrometheusHandle, PjsError> {
             log_recorder_build_failure_once(&e);
             PjsError::HttpError("failed to install metrics recorder".to_string())
         })?;
-    if let Err(error) = spawn_upkeep_thread(handle.clone(), UPKEEP_INTERVAL) {
+    if let Err(error) = spawn_upkeep_thread(handle.clone(), UPKEEP_INTERVAL, &UPKEEP_RUNS) {
         tracing::error!(%error, "failed to start metrics upkeep thread; histograms drain only on scrape");
     }
     Ok(RECORDER.get_or_init(|| handle).clone())
 }
 
 /// Starts a named thread that runs `handle`'s upkeep, then bumps
-/// [`UPKEEP_RUNS`], then sleeps `interval`, with no dependency on any Tokio
-/// runtime. The first pass therefore runs immediately.
-pub(crate) fn spawn_upkeep_thread(handle: PrometheusHandle, interval: Duration) -> io::Result<()> {
+/// `runs`, then sleeps `interval`, with no dependency on any Tokio runtime. The
+/// first pass therefore runs immediately.
+pub(crate) fn spawn_upkeep_thread(
+    handle: PrometheusHandle,
+    interval: Duration,
+    runs: &'static AtomicU64,
+) -> io::Result<()> {
     std::thread::Builder::new()
         .name("pjs-metrics-upkeep".to_owned())
         .spawn(move || {
             loop {
                 handle.run_upkeep();
-                UPKEEP_RUNS.fetch_add(1, Ordering::Relaxed);
+                runs.fetch_add(1, Ordering::Relaxed);
                 std::thread::sleep(interval);
             }
         })
@@ -394,28 +398,30 @@ mod tests {
         assert!(h2.render().contains(line));
     }
 
-    fn wait_for_runs_above(before: u64) -> bool {
+    fn wait_for_runs_above(runs: &AtomicU64, before: u64) -> bool {
         let deadline = Instant::now() + Duration::from_secs(2);
-        while upkeep_runs() <= before && Instant::now() < deadline {
+        while runs.load(Ordering::Relaxed) <= before && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(5));
         }
-        upkeep_runs() > before
+        runs.load(Ordering::Relaxed) > before
     }
 
     #[test]
     fn upkeep_thread_runs_without_runtime_or_render() {
-        let before = upkeep_runs();
+        static LOCAL_RUNS: AtomicU64 = AtomicU64::new(0);
         let handle = PrometheusBuilder::new().build_recorder().handle();
-        spawn_upkeep_thread(handle, Duration::from_millis(10)).expect("spawn");
-        assert!(wait_for_runs_above(before));
+        spawn_upkeep_thread(handle, Duration::from_millis(10), &LOCAL_RUNS).expect("spawn");
+        assert!(wait_for_runs_above(&LOCAL_RUNS, 1));
     }
 
+    /// Only the thread started by the first install bumps the global counter,
+    /// so growth proves the install path spawned it, whichever test installed first.
     #[test]
     fn router_install_outside_runtime_starts_upkeep() {
         assert!(tokio::runtime::Handle::try_current().is_err());
         let before = upkeep_runs();
         install_for_router();
-        assert!(wait_for_runs_above(before));
+        assert!(wait_for_runs_above(&UPKEEP_RUNS, before));
     }
 
     #[test]

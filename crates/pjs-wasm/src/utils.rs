@@ -37,24 +37,6 @@ extern "C" {
     pub fn log(s: &str);
 }
 
-/// Macro for logging to browser console.
-///
-/// Similar to `println!` but outputs to the browser console instead of stdout.
-///
-/// # Example
-///
-/// ```rust,ignore
-/// use crate::utils::console_log;
-/// console_log!("Processing {} items", count);
-/// ```
-#[expect(unused_macros, reason = "debug helper kept for ad-hoc console logging")]
-macro_rules! console_log {
-    ($($t:tt)*) => (crate::utils::log(&format_args!($($t)*).to_string()))
-}
-
-#[expect(unused_imports, reason = "re-export of the debug helper macro")]
-pub(crate) use console_log;
-
 #[cfg(test)]
 mod tests {
     use super::*;

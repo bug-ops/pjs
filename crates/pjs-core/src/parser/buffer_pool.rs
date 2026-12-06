@@ -14,7 +14,6 @@ use dashmap::DashMap;
 use simd_aligned::SimdAligned;
 use std::{
     mem::{self, MaybeUninit},
-    slice,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -510,33 +509,27 @@ impl AlignedBuffer {
         &self.bytes
     }
 
-    /// Get a mutable view of the full capacity as possibly-uninitialized bytes
+    /// Get a mutable view of the spare capacity, `[len, capacity)`, as possibly-uninitialized bytes
     ///
     /// The returned bytes may be uninitialized or hold stale data, so they cannot be read
-    /// without an explicit `unsafe` assertion of initialization. After writing, publish the
-    /// written prefix with [`set_len`](Self::set_len).
+    /// without an explicit `unsafe` assertion of initialization. After writing `n` bytes,
+    /// publish them with [`set_len`](Self::set_len)`(len + n)`; `set_len` takes the new
+    /// absolute length. The initialized prefix is not part of the view.
     ///
     /// # Examples
     /// ```
     /// use pjson_rs::parser::buffer_pool::AlignedBuffer;
     ///
     /// let mut buffer = AlignedBuffer::new(64, 32).unwrap();
-    /// for (dst, src) in buffer.as_mut_capacity_slice().iter_mut().zip(b"abc") {
+    /// for (dst, src) in buffer.spare_capacity_mut().iter_mut().zip(b"abc") {
     ///     dst.write(*src);
     /// }
-    /// // SAFETY: the first 3 bytes were initialized above.
+    /// // SAFETY: the first 3 bytes were initialized above and 3 <= capacity.
     /// unsafe { buffer.set_len(3) };
     /// assert_eq!(buffer.as_slice(), b"abc");
     /// ```
-    pub fn as_mut_capacity_slice(&mut self) -> &mut [MaybeUninit<u8>] {
-        // `Vec::spare_capacity_mut` would start at `len`; this view starts at byte 0.
-        let capacity = self.bytes.capacity();
-        // SAFETY: the allocation holds `capacity` bytes and `&mut self` guarantees
-        // exclusivity. `MaybeUninit<u8>` has the layout of `u8` and permits uninitialized
-        // contents.
-        unsafe {
-            slice::from_raw_parts_mut(self.bytes.as_mut_ptr().cast::<MaybeUninit<u8>>(), capacity)
-        }
+    pub fn spare_capacity_mut(&mut self) -> &mut [MaybeUninit<u8>] {
+        self.bytes.spare_capacity_mut()
     }
 
     /// Set the length of valid data
@@ -931,6 +924,9 @@ mod tests {
 
     use super::*;
 
+    const fn assert_send_sync<T: Send + Sync>() {}
+    const _: () = assert_send_sync::<AlignedBuffer>();
+
     #[test]
     fn test_buffer_pool_creation() {
         let pool = BufferPool::new();
@@ -1045,7 +1041,7 @@ mod tests {
         assert_eq!(buffer.capacity(), 1024); // Capacity should remain
 
         // Test unsafe set_len
-        fill_uninit(buffer.as_mut_capacity_slice(), b"SIMD!");
+        fill_uninit(buffer.spare_capacity_mut(), b"SIMD!");
         // SAFETY: the first 5 bytes were initialized above and 5 <= capacity.
         unsafe {
             buffer.set_len(5);
@@ -1069,7 +1065,7 @@ mod tests {
         assert!(buffer.as_mut_slice().is_empty());
 
         let capacity = buffer.capacity();
-        let view = buffer.as_mut_capacity_slice();
+        let view = buffer.spare_capacity_mut();
         assert_eq!(view.len(), capacity);
         fill_uninit(view, b"abcd");
         // SAFETY: the first 4 bytes were initialized above.
@@ -1083,7 +1079,7 @@ mod tests {
         let _initial_alignment = buffer.actual_alignment();
 
         // Set some length first
-        fill_uninit(buffer.as_mut_capacity_slice(), &[0u8; 32]);
+        fill_uninit(buffer.spare_capacity_mut(), &[0u8; 32]);
         // SAFETY: the first 32 bytes were initialized above and 32 <= capacity.
         unsafe {
             buffer.set_len(32);
@@ -1583,7 +1579,7 @@ mod tests {
         let mut buffer = AlignedBuffer::new_avx512(4096).unwrap();
         let capacity = buffer.capacity();
 
-        for (i, slot) in buffer.as_mut_capacity_slice().iter_mut().enumerate() {
+        for (i, slot) in buffer.spare_capacity_mut().iter_mut().enumerate() {
             slot.write((i % 256) as u8);
         }
         // SAFETY: every byte of the capacity was initialized by the loop above.
