@@ -8,7 +8,6 @@ pub mod frame_store;
 pub mod gat_memory_repository;
 pub mod generic_store;
 pub mod limits;
-pub mod metrics_collector;
 
 // Re-export commonly used adapters
 pub use event_publisher::{InMemoryEventPublisher, StoredEvent};
@@ -18,7 +17,4 @@ pub use generic_store::{InMemoryStore, SessionStore, StreamStore};
 pub use limits::{
     MAX_HEALTH_METRICS, MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET, MAX_RESULTS_LIMIT,
     MAX_SCAN_LIMIT,
-};
-pub use metrics_collector::{
-    InMemoryMetricsCollector, PerformanceMetrics, SessionMetrics, StreamMetrics, TimestampedMetrics,
 };

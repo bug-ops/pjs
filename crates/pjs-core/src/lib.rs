@@ -44,14 +44,8 @@ pub use domain::{
     StreamId,
     StreamSession,
     // GAT-based domain ports (zero-cost async abstractions)
-    ports::{
-        EventPublisherGat, FrameSinkGat, FrameSinkGatExt, FrameSourceGat, StreamRepositoryGat,
-        StreamStoreGat,
-    },
-    services::{
-        GatOrchestratorFactory, GatStreamingOrchestrator, HealthStatus, OrchestratorConfig,
-        ValidationService,
-    },
+    ports::{EventPublisherGat, StreamRepositoryGat, StreamStoreGat},
+    services::ValidationService,
     value_objects::{
         JsonData, Schema, SchemaId, SchemaType, SchemaValidationError, SchemaValidationResult,
     },

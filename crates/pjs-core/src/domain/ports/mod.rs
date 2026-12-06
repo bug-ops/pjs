@@ -9,30 +9,21 @@
 pub mod dictionary_store;
 pub mod gat;
 pub mod repositories;
-pub mod writer;
 
 // Dictionary store port
 pub use dictionary_store::{DictionaryFuture, DictionaryStore, NoopDictionaryStore};
 
 // GAT traits (canonical interfaces)
 pub use gat::{
-    CacheGat, ConnectionMonitorGat, EventPublisherGat, EventStoreGat, FrameRepositoryGat,
-    FrameSinkGat, FrameSinkGatExt, FrameSourceGat, FrameStoreGat, FrameStorePage, FrameWriterGat,
-    MetricsCollectorGat, SessionMetricsGat, SessionTransactionGat, StreamRepositoryGat,
-    StreamStoreGat, WriterFactoryGat,
+    EventPublisherGat, FrameStoreGat, FrameStorePage, StreamRepositoryGat, StreamStoreGat,
 };
 
 // Supporting types only (no async_trait traits)
 pub use repositories::{
-    CacheExtensions, CacheStatistics, FramePagination, FramePresence, FrameQueryResult,
-    FrameSortField, NonEmptyStatuses, Pagination, PriorityDistribution, SessionHealthSnapshot,
+    FramePresence, NonEmptyStatuses, Pagination, PriorityDistribution, SessionHealthSnapshot,
     SessionPagination, SessionQueryCriteria, SessionQueryCriteriaBuilder, SessionQueryResult,
-    SessionSortField, SortOrder, StreamFilter, StreamFilterBuilder, StreamMetadata,
-    StreamStatistics, StreamStatus,
-};
-
-pub use writer::{
-    BackpressureStrategy, ConnectionMetrics, ConnectionState, WriterConfig, WriterMetrics,
+    SessionSortField, SortOrder, StreamFilter, StreamFilterBuilder, StreamStatistics,
+    StreamStatus,
 };
 
 // Legacy async_trait implementations removed - use GAT versions instead

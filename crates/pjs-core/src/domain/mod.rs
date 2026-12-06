@@ -17,7 +17,7 @@ pub mod services;
 pub use aggregates::StreamSession;
 pub use entities::{Frame, Stream};
 pub use events::{DomainEvent, SessionState};
-pub use ports::{FrameSinkGat, FrameSourceGat, StreamRepositoryGat};
+pub use ports::StreamRepositoryGat;
 pub use value_objects::{
     Id, IdMarker, JsonData, JsonPath, PathSegment, Priority, Schema, SchemaId, SessionId,
     SessionMarker, StreamId, StreamMarker,

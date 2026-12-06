@@ -7,15 +7,11 @@
 //! async_trait-based repository traits have been removed. Use GAT equivalents from `super::gat`:
 //! - `StreamRepositoryGat` - Session storage
 //! - `StreamStoreGat` - Stream storage
-//! - `FrameRepositoryGat` - Frame storage
-//! - `EventStoreGat` - Event sourcing
-//! - `CacheGat` - Caching operations
 
 use crate::domain::{
     DomainResult, SessionState,
     aggregates::StreamSession,
-    entities::Frame,
-    value_objects::{Priority, SessionId},
+    value_objects::SessionId,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
@@ -26,44 +22,6 @@ use std::collections::HashMap;
 // ============================================================================
 
 // async_trait traits removed - use GAT traits from super::gat instead
-
-/// Helper extension trait for type-safe cache operations
-/// This can be used as extension methods on implementers
-#[allow(async_fn_in_trait)]
-pub trait CacheExtensions: super::gat::CacheGat {
-    /// Get cached value with deserialization
-    async fn get_typed<T>(&self, key: &str) -> DomainResult<Option<T>>
-    where
-        T: serde::de::DeserializeOwned,
-    {
-        if let Some(bytes) = self.get_bytes(key).await? {
-            let value = serde_json::from_slice(&bytes).map_err(|e| {
-                crate::domain::DomainError::Logic(format!("Deserialization failed: {e}"))
-            })?;
-            Ok(Some(value))
-        } else {
-            Ok(None)
-        }
-    }
-
-    /// Set cached value with serialization
-    async fn set_typed<T>(
-        &self,
-        key: &str,
-        value: &T,
-        ttl: Option<std::time::Duration>,
-    ) -> DomainResult<()>
-    where
-        T: serde::Serialize,
-    {
-        let bytes = serde_json::to_vec(value)
-            .map_err(|e| crate::domain::DomainError::Logic(format!("Serialization failed: {e}")))?;
-        self.set_bytes(key, bytes, ttl).await
-    }
-}
-
-// Blanket implementation for all CacheGat implementers
-impl<T: super::gat::CacheGat> CacheExtensions for T {}
 
 // Supporting types for query operations
 
@@ -275,22 +233,6 @@ pub enum SessionSortField {
     TotalBytes,
 }
 
-/// Fields by which frame query results can be sorted.
-///
-/// Mirrors [`SessionSortField`] but for the frame bounded context — grounded
-/// in [`Frame::sequence`] and [`Frame::priority`]. Unlike `SessionSortField`,
-/// this type has no `Serialize`/`Deserialize` derive yet, since no adapter
-/// currently surfaces frame sorting to an external caller (e.g. over HTTP);
-/// add one, matching `SessionSortField`'s `#[serde(rename_all = "snake_case")]`
-/// convention, when such an adapter is built.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FrameSortField {
-    /// Sort by frame sequence number.
-    Sequence,
-    /// Sort by frame priority.
-    Priority,
-}
-
 /// Pagination parameters, generic over the bounded context's sort-field vocabulary.
 ///
 /// `S` fixes which fields `sort_by` may reference, so a `Pagination<S>` built for one
@@ -301,7 +243,6 @@ pub enum FrameSortField {
 /// context-specific aliases rather than this type directly:
 ///
 /// - [`SessionPagination`] — paginating session queries, sorted by [`SessionSortField`].
-/// - [`FramePagination`] — paginating frame queries, sorted by [`FrameSortField`].
 ///
 /// `offset` and `limit` are checked once by [`Self::new`]; `sort_by` and `sort_order`
 /// carry no invariants and are set with [`Self::with_sort`].
@@ -409,9 +350,6 @@ impl<S> Pagination<S> {
 
 /// [`Pagination`] instantiated for session queries, sorted by [`SessionSortField`].
 pub type SessionPagination = Pagination<SessionSortField>;
-
-/// [`Pagination`] instantiated for frame queries, sorted by [`FrameSortField`].
-pub type FramePagination = Pagination<FrameSortField>;
 
 /// Direction in which results are ordered.
 #[derive(Debug, Clone, PartialEq)]
@@ -633,19 +571,6 @@ pub enum StreamStatus {
     Cancelled,
 }
 
-/// Stream metadata for indexing
-#[derive(Debug, Clone, Default)]
-pub struct StreamMetadata {
-    /// Free-form name/value tags attached to the stream.
-    pub tags: HashMap<String, String>,
-    /// MIME type of the payload, when known.
-    pub content_type: Option<String>,
-    /// Estimated total payload size in bytes, when known.
-    pub estimated_size: Option<u64>,
-    /// Hints for likely priorities of frames within the stream.
-    pub priority_hints: Vec<Priority>,
-}
-
 /// Stream statistics
 #[derive(Debug, Clone)]
 pub struct StreamStatistics {
@@ -665,179 +590,15 @@ pub struct StreamStatistics {
     pub processing_duration: Option<std::time::Duration>,
 }
 
-/// Result of frame queries
-#[derive(Debug, Clone)]
-pub struct FrameQueryResult {
-    /// Frames returned in this page.
-    pub frames: Vec<Frame>,
-    /// Total number of frames matching the query, ignoring pagination.
-    pub total_count: usize,
-    /// Whether more frames exist beyond this page.
-    pub has_more: bool,
-    /// Highest priority observed across the returned frames, if any.
-    pub highest_priority: Option<Priority>,
-    /// Lowest priority observed across the returned frames, if any.
-    pub lowest_priority: Option<Priority>,
-}
-
 // Use the canonical PriorityDistribution from events
 pub use crate::domain::events::PriorityDistribution;
 
-/// Cache performance statistics
-#[derive(Debug, Clone)]
-pub struct CacheStatistics {
-    /// Fraction of lookups served from cache, in `[0.0, 1.0]`.
-    pub hit_rate: f64,
-    /// Fraction of lookups that missed the cache, in `[0.0, 1.0]`.
-    pub miss_rate: f64,
-    /// Total number of keys currently held in the cache.
-    pub total_keys: u64,
-    /// Approximate memory occupied by the cache, in bytes.
-    pub memory_usage_bytes: u64,
-    /// Number of entries evicted since the cache was created.
-    pub eviction_count: u64,
-}
-
-impl Default for CacheStatistics {
-    fn default() -> Self {
-        Self {
-            hit_rate: 0.0,
-            miss_rate: 0.0,
-            total_keys: 0,
-            memory_usage_bytes: 0,
-            eviction_count: 0,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::gat::CacheGat;
     use super::*;
     use crate::domain::DomainError;
     use core::assert_matches;
-    use std::future::Future;
-    use std::sync::Arc;
     use std::time::Duration;
-    use tokio::sync::Mutex;
-
-    // ========================================================================
-    // MockCacheGat - GAT-based mock for testing CacheExtensions
-    // ========================================================================
-
-    struct MockCacheGat {
-        store: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-        fail_on_get: bool,
-        fail_on_set: bool,
-    }
-
-    impl MockCacheGat {
-        fn new() -> Self {
-            Self {
-                store: Arc::new(Mutex::new(HashMap::new())),
-                fail_on_get: false,
-                fail_on_set: false,
-            }
-        }
-
-        fn with_get_failure() -> Self {
-            Self {
-                store: Arc::new(Mutex::new(HashMap::new())),
-                fail_on_get: true,
-                fail_on_set: false,
-            }
-        }
-
-        fn with_set_failure() -> Self {
-            Self {
-                store: Arc::new(Mutex::new(HashMap::new())),
-                fail_on_get: false,
-                fail_on_set: true,
-            }
-        }
-    }
-
-    impl super::super::gat::CacheGat for MockCacheGat {
-        type GetBytesFuture<'a>
-            = impl Future<Output = DomainResult<Option<Vec<u8>>>> + Send + 'a
-        where
-            Self: 'a;
-
-        type SetBytesFuture<'a>
-            = impl Future<Output = DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type RemoveFuture<'a>
-            = impl Future<Output = DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type ClearPrefixFuture<'a>
-            = impl Future<Output = DomainResult<()>> + Send + 'a
-        where
-            Self: 'a;
-
-        type GetStatsFuture<'a>
-            = impl Future<Output = DomainResult<CacheStatistics>> + Send + 'a
-        where
-            Self: 'a;
-
-        fn get_bytes<'a>(&'a self, key: &'a str) -> Self::GetBytesFuture<'a> {
-            async move {
-                if self.fail_on_get {
-                    return Err(DomainError::Logic("Mock get failure".to_string()));
-                }
-                let store = self.store.lock().await;
-                Ok(store.get(key).cloned())
-            }
-        }
-
-        fn set_bytes<'a>(
-            &'a self,
-            key: &'a str,
-            value: Vec<u8>,
-            _ttl: Option<Duration>,
-        ) -> Self::SetBytesFuture<'a> {
-            async move {
-                if self.fail_on_set {
-                    return Err(DomainError::Logic("Mock set failure".to_string()));
-                }
-                let mut store = self.store.lock().await;
-                store.insert(key.to_string(), value);
-                Ok(())
-            }
-        }
-
-        fn remove<'a>(&'a self, key: &'a str) -> Self::RemoveFuture<'a> {
-            async move {
-                let mut store = self.store.lock().await;
-                store.remove(key);
-                Ok(())
-            }
-        }
-
-        fn clear_prefix<'a>(&'a self, prefix: &'a str) -> Self::ClearPrefixFuture<'a> {
-            async move {
-                let mut store = self.store.lock().await;
-                store.retain(|k, _| !k.starts_with(prefix));
-                Ok(())
-            }
-        }
-
-        fn get_stats(&self) -> Self::GetStatsFuture<'_> {
-            async move {
-                let store = self.store.lock().await;
-                Ok(CacheStatistics {
-                    hit_rate: 0.0,
-                    miss_rate: 0.0,
-                    total_keys: store.len() as u64,
-                    memory_usage_bytes: 0,
-                    eviction_count: 0,
-                })
-            }
-        }
-    }
 
     // Tests for Pagination
     #[test]
@@ -961,17 +722,6 @@ mod tests {
         let result: Result<SessionSortField, _> =
             serde_json::from_value(serde_json::Value::String("createdat".to_string()));
         assert!(result.is_err());
-    }
-
-    /// #491 decoupling regression: `FramePagination` must be constructible
-    /// using only `FrameSortField` — this only compiles if the frame
-    /// bounded context no longer depends on `SessionSortField`.
-    #[test]
-    fn test_frame_pagination_decoupled_from_session_sort_field() {
-        let pagination = FramePagination::new(0, 10)
-            .unwrap()
-            .with_sort(FrameSortField::Sequence, SortOrder::Ascending);
-        assert_eq!(pagination.sort_by(), Some(&FrameSortField::Sequence));
     }
 
     // Tests for SortOrder
@@ -1193,106 +943,6 @@ mod tests {
         assert_eq!(status, cloned);
     }
 
-    // Tests for StreamMetadata
-    #[test]
-    fn test_stream_metadata_default() {
-        let metadata = StreamMetadata::default();
-        assert!(metadata.tags.is_empty());
-        assert!(metadata.content_type.is_none());
-        assert!(metadata.estimated_size.is_none());
-        assert!(metadata.priority_hints.is_empty());
-    }
-
-    #[test]
-    fn test_stream_metadata_with_tags() {
-        let mut tags = HashMap::new();
-        tags.insert("env".to_string(), "production".to_string());
-        tags.insert("version".to_string(), "1.0".to_string());
-
-        let metadata = StreamMetadata {
-            tags,
-            content_type: Some("application/json".to_string()),
-            estimated_size: Some(1024),
-            priority_hints: vec![Priority::HIGH, Priority::MEDIUM],
-        };
-
-        assert_eq!(metadata.tags.len(), 2);
-        assert_eq!(metadata.tags.get("env"), Some(&"production".to_string()));
-        assert_eq!(metadata.content_type, Some("application/json".to_string()));
-        assert_eq!(metadata.estimated_size, Some(1024));
-        assert_eq!(metadata.priority_hints.len(), 2);
-    }
-
-    #[test]
-    fn test_stream_metadata_clone() {
-        let mut tags = HashMap::new();
-        tags.insert("key".to_string(), "value".to_string());
-        let metadata = StreamMetadata {
-            tags,
-            content_type: Some("text/plain".to_string()),
-            estimated_size: Some(512),
-            priority_hints: vec![Priority::LOW],
-        };
-        let cloned = metadata.clone();
-        assert_eq!(cloned.tags, metadata.tags);
-        assert_eq!(cloned.content_type, metadata.content_type);
-        assert_eq!(cloned.estimated_size, metadata.estimated_size);
-        assert_eq!(cloned.priority_hints, metadata.priority_hints);
-    }
-
-    // Tests for CacheStatistics
-    #[test]
-    fn test_cache_statistics_default() {
-        let stats = CacheStatistics::default();
-        assert_eq!(stats.hit_rate, 0.0);
-        assert_eq!(stats.miss_rate, 0.0);
-        assert_eq!(stats.total_keys, 0);
-        assert_eq!(stats.memory_usage_bytes, 0);
-        assert_eq!(stats.eviction_count, 0);
-    }
-
-    #[test]
-    fn test_cache_statistics_custom() {
-        let stats = CacheStatistics {
-            hit_rate: 0.85,
-            miss_rate: 0.15,
-            total_keys: 1000,
-            memory_usage_bytes: 1024 * 1024,
-            eviction_count: 50,
-        };
-        assert_eq!(stats.hit_rate, 0.85);
-        assert_eq!(stats.miss_rate, 0.15);
-        assert_eq!(stats.total_keys, 1000);
-        assert_eq!(stats.memory_usage_bytes, 1024 * 1024);
-        assert_eq!(stats.eviction_count, 50);
-    }
-
-    #[test]
-    fn test_cache_statistics_debug() {
-        let stats = CacheStatistics::default();
-        let debug = format!("{:?}", stats);
-        assert!(debug.contains("CacheStatistics"));
-        assert!(debug.contains("hit_rate"));
-        assert!(debug.contains("miss_rate"));
-    }
-
-    #[test]
-    fn test_cache_statistics_clone() {
-        let stats = CacheStatistics {
-            hit_rate: 0.75,
-            miss_rate: 0.25,
-            total_keys: 500,
-            memory_usage_bytes: 2048,
-            eviction_count: 10,
-        };
-        let cloned = stats.clone();
-        assert_eq!(cloned.hit_rate, stats.hit_rate);
-        assert_eq!(cloned.miss_rate, stats.miss_rate);
-        assert_eq!(cloned.total_keys, stats.total_keys);
-        assert_eq!(cloned.memory_usage_bytes, stats.memory_usage_bytes);
-        assert_eq!(cloned.eviction_count, stats.eviction_count);
-    }
-
     // Tests for SessionQueryResult
     #[test]
     fn test_session_query_result() {
@@ -1399,52 +1049,6 @@ mod tests {
         assert_eq!(cloned.active_streams, snapshot.active_streams);
     }
 
-    // Tests for FrameQueryResult
-    #[test]
-    fn test_frame_query_result() {
-        let result = FrameQueryResult {
-            frames: vec![],
-            total_count: 50,
-            has_more: true,
-            highest_priority: Some(Priority::CRITICAL),
-            lowest_priority: Some(Priority::BACKGROUND),
-        };
-        assert!(result.frames.is_empty());
-        assert_eq!(result.total_count, 50);
-        assert!(result.has_more);
-        assert_eq!(result.highest_priority, Some(Priority::CRITICAL));
-        assert_eq!(result.lowest_priority, Some(Priority::BACKGROUND));
-    }
-
-    #[test]
-    fn test_frame_query_result_no_priority() {
-        let result = FrameQueryResult {
-            frames: vec![],
-            total_count: 0,
-            has_more: false,
-            highest_priority: None,
-            lowest_priority: None,
-        };
-        assert!(result.highest_priority.is_none());
-        assert!(result.lowest_priority.is_none());
-    }
-
-    #[test]
-    fn test_frame_query_result_clone() {
-        let result = FrameQueryResult {
-            frames: vec![],
-            total_count: 10,
-            has_more: false,
-            highest_priority: Some(Priority::HIGH),
-            lowest_priority: Some(Priority::LOW),
-        };
-        let cloned = result.clone();
-        assert_eq!(cloned.total_count, result.total_count);
-        assert_eq!(cloned.has_more, result.has_more);
-        assert_eq!(cloned.highest_priority, result.highest_priority);
-        assert_eq!(cloned.lowest_priority, result.lowest_priority);
-    }
-
     // Tests for StreamStatistics
     #[test]
     fn test_stream_statistics() {
@@ -1494,158 +1098,5 @@ mod tests {
         assert_eq!(cloned.total_frames, stats.total_frames);
         assert_eq!(cloned.total_bytes, stats.total_bytes);
         assert_eq!(cloned.avg_frame_size, stats.avg_frame_size);
-    }
-
-    // ========================================================================
-    // Tests for CacheExtensions trait with MockCacheGat
-    // ========================================================================
-
-    #[tokio::test]
-    async fn test_cache_extensions_set_and_get_typed() {
-        let cache = MockCacheGat::new();
-
-        #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
-        struct TestData {
-            name: String,
-            value: i32,
-        }
-
-        let data = TestData {
-            name: "test".to_string(),
-            value: 42,
-        };
-
-        cache.set_typed("key1", &data, None).await.unwrap();
-        let retrieved: Option<TestData> = cache.get_typed("key1").await.unwrap();
-
-        assert!(retrieved.is_some());
-        assert_eq!(retrieved.unwrap(), data);
-    }
-
-    #[tokio::test]
-    async fn test_cache_extensions_get_typed_not_found() {
-        let cache = MockCacheGat::new();
-        let result: Option<String> = cache.get_typed::<String>("nonexistent").await.unwrap();
-        assert!(result.is_none());
-    }
-
-    #[tokio::test]
-    async fn test_cache_extensions_set_typed_with_ttl() {
-        let cache = MockCacheGat::new();
-        let ttl = Some(Duration::from_secs(60));
-        cache.set_typed("key", &"value", ttl).await.unwrap();
-        let result: Option<String> = cache.get_typed("key").await.unwrap();
-        assert_eq!(result, Some("value".to_string()));
-    }
-
-    #[tokio::test]
-    async fn test_cache_extensions_get_typed_invalid_json() {
-        let cache = MockCacheGat::new();
-        cache
-            .set_bytes("key", b"invalid json{{{".to_vec(), None)
-            .await
-            .unwrap();
-        let result: DomainResult<Option<HashMap<String, String>>> = cache.get_typed("key").await;
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        let err_msg = format!("{:?}", err);
-        assert!(err_msg.contains("Deserialization failed"));
-    }
-
-    #[tokio::test]
-    async fn test_cache_extensions_get_bytes_failure() {
-        let cache = MockCacheGat::with_get_failure();
-        let result: DomainResult<Option<String>> = cache.get_typed("key").await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_cache_extensions_set_bytes_failure() {
-        let cache = MockCacheGat::with_set_failure();
-        let result = cache.set_typed("key", &"value", None).await;
-        assert!(result.is_err());
-    }
-
-    #[tokio::test]
-    async fn test_cache_extensions_complex_type() {
-        let cache = MockCacheGat::new();
-
-        #[derive(serde::Serialize, serde::Deserialize, PartialEq, Debug)]
-        struct ComplexData {
-            items: Vec<String>,
-            metadata: HashMap<String, i64>,
-        }
-
-        let mut metadata = HashMap::new();
-        metadata.insert("count".to_string(), 100);
-        metadata.insert("size".to_string(), 1024);
-
-        let data = ComplexData {
-            items: vec!["a".to_string(), "b".to_string(), "c".to_string()],
-            metadata,
-        };
-
-        cache.set_typed("complex", &data, None).await.unwrap();
-        let retrieved: Option<ComplexData> = cache.get_typed("complex").await.unwrap();
-
-        assert!(retrieved.is_some());
-        let retrieved = retrieved.unwrap();
-        assert_eq!(retrieved.items.len(), 3);
-        assert_eq!(retrieved.metadata.get("count"), Some(&100));
-    }
-
-    // ========================================================================
-    // Tests for MockCacheGat operations
-    // ========================================================================
-
-    #[tokio::test]
-    async fn test_mock_cache_gat_remove() {
-        let cache = MockCacheGat::new();
-        cache
-            .set_bytes("key", b"value".to_vec(), None)
-            .await
-            .unwrap();
-        assert!(cache.get_bytes("key").await.unwrap().is_some());
-        cache.remove("key").await.unwrap();
-        assert!(cache.get_bytes("key").await.unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn test_mock_cache_gat_clear_prefix() {
-        let cache = MockCacheGat::new();
-        cache
-            .set_bytes("prefix:key1", b"value1".to_vec(), None)
-            .await
-            .unwrap();
-        cache
-            .set_bytes("prefix:key2", b"value2".to_vec(), None)
-            .await
-            .unwrap();
-        cache
-            .set_bytes("other:key3", b"value3".to_vec(), None)
-            .await
-            .unwrap();
-
-        cache.clear_prefix("prefix:").await.unwrap();
-
-        assert!(cache.get_bytes("prefix:key1").await.unwrap().is_none());
-        assert!(cache.get_bytes("prefix:key2").await.unwrap().is_none());
-        assert!(cache.get_bytes("other:key3").await.unwrap().is_some());
-    }
-
-    #[tokio::test]
-    async fn test_mock_cache_gat_get_stats() {
-        let cache = MockCacheGat::new();
-        cache
-            .set_bytes("key1", b"value1".to_vec(), None)
-            .await
-            .unwrap();
-        cache
-            .set_bytes("key2", b"value2".to_vec(), None)
-            .await
-            .unwrap();
-
-        let stats = cache.get_stats().await.unwrap();
-        assert_eq!(stats.total_keys, 2);
     }
 }
