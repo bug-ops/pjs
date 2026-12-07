@@ -279,8 +279,8 @@ impl SecureCompressor {
 
     /// Compress `data` using the configured codec.
     ///
-    /// Refuses input larger than `max_decompressed_size`, since its output could never be
-    /// decompressed under the same limits.
+    /// Refuses input larger than `max_decompressed_size` and encoded output larger than
+    /// `max_compressed_size`, since the same limits would refuse to decompress it.
     pub fn compress(&self, data: &[u8]) -> Result<SecureCompressedData> {
         self.detector.check_input_size(data.len())?;
 
@@ -289,6 +289,7 @@ impl SecureCompressor {
             original_size: data.len(),
             codec: self.codec.clone(),
         };
+        self.detector.check_compressed_size(compressed.data.len())?;
         info!(
             "Compression completed: {:.2}x ratio",
             compressed.compression_ratio()
@@ -529,6 +530,29 @@ mod tests {
                 size: 1000,
                 max_size: 100
             }))
+        );
+    }
+
+    #[test]
+    fn test_compress_refuses_output_above_max_compressed_size() {
+        let compressor = SecureCompressor::new(
+            CompressionBombDetector::new(CompressionBombConfig {
+                max_compressed_size: 64,
+                max_decompressed_size: 1024,
+                ..Default::default()
+            }),
+            ByteCodec::None,
+        );
+
+        assert!(compressor.compress(&[0_u8; 64]).is_ok());
+        assert_matches!(
+            compressor.compress(&[0_u8; 65]),
+            Err(Error::CompressionBomb(
+                CompressionBombError::CompressedSizeExceeded {
+                    size: 65,
+                    max_size: 64
+                }
+            ))
         );
     }
 

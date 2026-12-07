@@ -815,6 +815,23 @@ mod stream_frames_stream {
     use super::*;
     use futures::StreamExt;
 
+    #[tokio::test]
+    async fn test_generate_frames_rejects_zero_max_frames() {
+        let (app, session_id, stream_id) = seed_streamed_frames(1).await;
+        let request = Request::builder()
+            .uri(format!(
+                "/pjs/sessions/{session_id}/streams/{stream_id}/generate-frames"
+            ))
+            .method("POST")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"max_frames":0}"#))
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
     /// Builds a router with a session/stream whose `patch_count + 2` frames were
     /// generated via `POST .../generate-frames`: a Skeleton, one patch per
     /// top-level key (`max_frames == patch_count`), and a Complete frame.

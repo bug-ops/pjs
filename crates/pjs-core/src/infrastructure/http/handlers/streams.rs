@@ -8,7 +8,10 @@ use axum::{
 };
 use futures::stream;
 
+use std::num::NonZeroUsize;
+
 use crate::{
+    application::ApplicationError,
     application::{
         commands::{
             CancelStreamCommand, CreateStreamCommand, GenerateFramesCommand, StartStreamCommand,
@@ -120,7 +123,11 @@ where
         .unwrap_or(Priority::BACKGROUND.value());
     let priority_threshold =
         PriorityDto::new(priority_value).map_err(|e| PjsError::InvalidPriority(e.to_string()))?;
-    let max_frames = request.max_frames.unwrap_or(16);
+    let max_frames = NonZeroUsize::new(request.max_frames.unwrap_or(16)).ok_or_else(|| {
+        PjsError::Application(ApplicationError::Validation(
+            "max_frames must be greater than 0".to_string(),
+        ))
+    })?;
 
     let command = GenerateFramesCommand {
         session_id: session_id.into(),

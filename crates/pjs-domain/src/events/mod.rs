@@ -165,8 +165,8 @@ pub enum DomainEvent {
         timestamp: Timestamp,
     },
 
-    /// A finished stream was dropped to keep the session within its
-    /// retention bound
+    /// A stream was dropped from its session, by the retention bound on
+    /// finished streams or by forced expiry; its stored frames are obsolete
     StreamEvicted {
         /// ID of the session that held the stream
         #[serde(with = "crate::serde_support::session_id")]

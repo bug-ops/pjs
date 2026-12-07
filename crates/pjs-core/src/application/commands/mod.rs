@@ -47,7 +47,7 @@ pub struct GenerateFramesCommand {
     /// Minimum priority frames must satisfy to be emitted.
     pub priority_threshold: PriorityDto,
     /// Maximum number of frames to emit in this batch.
-    pub max_frames: usize,
+    pub max_frames: std::num::NonZeroUsize,
 }
 
 /// Complete a stream successfully

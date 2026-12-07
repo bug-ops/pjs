@@ -659,12 +659,20 @@ fn test_force_close_expired_emits_stream_cancelled_only_for_active_streams() {
     session.force_close_expired().unwrap();
 
     let events: Vec<_> = session.pending_events().iter().collect();
-    assert_eq!(events.len(), 2);
+    assert_eq!(events.len(), 4);
     assert_matches!(
         events[0],
         DomainEvent::StreamCancelled { stream_id, .. } if *stream_id == active
     );
-    assert_matches!(events[1], DomainEvent::SessionTimedOut { .. });
+    let evicted: std::collections::HashSet<StreamId> = events[1..3]
+        .iter()
+        .filter_map(|event| match event {
+            DomainEvent::StreamEvicted { stream_id, .. } => Some(*stream_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(evicted, [active, completed].into());
+    assert_matches!(events[3], DomainEvent::SessionTimedOut { .. });
 }
 
 #[test]

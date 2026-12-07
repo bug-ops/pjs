@@ -1,7 +1,5 @@
 //! Command handlers implementing business use cases
 
-use std::num::NonZeroUsize;
-
 use crate::{
     application::{ApplicationError, ApplicationResult, commands::*, handlers::CommandHandlerGat},
     domain::{
@@ -112,7 +110,23 @@ where
     /// committed.
     async fn delete_frames(&self, stream_id: StreamId) {
         if let Err(error) = self.frame_store.delete_frames_for_stream(stream_id).await {
-            tracing::warn!(%stream_id, %error, "failed to delete frames of an evicted stream");
+            tracing::warn!(%stream_id, %error, "failed to delete the frames of a stream");
+        }
+    }
+
+    /// Best-effort removal of the frames of every stream a closed session
+    /// still retains.
+    async fn delete_session_frames(&self, session_id: SessionId) {
+        match self.repository.find_session(session_id).await {
+            Ok(Some(session)) => {
+                for (stream_id, _) in session.streams().iter() {
+                    self.delete_frames(stream_id).await;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%session_id, %error, "failed to list frames of a closed session");
+            }
         }
     }
 
@@ -353,16 +367,13 @@ where
             .map_err(ApplicationError::Domain)?;
 
         // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
-        let max_frames = NonZeroUsize::new(command.max_frames).ok_or_else(|| {
-            ApplicationError::Validation("max_frames must be greater than 0".to_string())
-        })?;
         let (frames, events) = self
             .repository
             .generate_stream_frames_atomic(
                 command.session_id.into(),
                 command.stream_id.into(),
                 priority,
-                max_frames,
+                command.max_frames,
             )
             .await
             .map_err(|e| match e {
@@ -375,13 +386,22 @@ where
                 other => ApplicationError::Domain(other),
             })?;
 
-        // Publish immediately after the atomic call, before any
-        // fallible I/O below: `generate_stream_frames_atomic`
-        // already drained these events from the session's buffer inside
-        // its lock, so if a later step (e.g. `append_frames`) fails and
-        // returns early, there is no buffer left to recover them from —
-        // publishing first ensures they are never silently lost.
-        self.dispatch_events(events).await?;
+        // The commit completed the stream and released its source data, so
+        // these frames are the only copy of the document: store them first,
+        // and let no publish failure keep them from the caller. The events
+        // are already drained from the session, so they are published even
+        // when storing fails.
+        let persisted = self
+            .persist_frames(
+                command.session_id.into(),
+                command.stream_id.into(),
+                frames.clone(),
+            )
+            .await;
+        if let Err(error) = self.dispatch_events(events).await {
+            tracing::warn!(stream_id = %command.stream_id, %error, "failed to publish events");
+        }
+        persisted?;
 
         // WebSocket frame production runs through a disjoint session model
         // (`infrastructure/websocket`) and does not increment this counter, so
@@ -394,14 +414,6 @@ where
         #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
         self.train_from_frames(command.session_id.into(), &frames)
             .await;
-
-        // Persist generated frames so GET /streams/{id}/frames can return them.
-        self.persist_frames(
-            command.session_id.into(),
-            command.stream_id.into(),
-            frames.clone(),
-        )
-        .await?;
 
         Ok(frames)
     }
@@ -420,8 +432,8 @@ where
         command: BatchGenerateFramesCommand,
     ) -> ApplicationResult<Self::Response> {
         // Atomic per-session read-modify-write (#457, #477): see
-        // GenerateFramesCommand for why events publish before any
-        // fallible step below. Trade-off here specifically: if
+        // CreateStreamCommand. Events publish before any fallible step
+        // below, because they cannot be recovered once drained. Trade-off here specifically: if
         // `persist_frames_grouped_by_stream` fails partway through a
         // multi-stream batch, `FramesBatched` and session stats are
         // already committed while `GET .../frames` may return fewer
@@ -487,14 +499,13 @@ where
                 other => ApplicationError::Domain(other),
             })?;
 
-        self.dispatch_events(events).await?;
-
         let session_id = command.session_id.into();
+        self.delete_session_frames(session_id).await;
         if let Err(error) = self.dictionary_store.evict_session(session_id).await {
             tracing::warn!(%session_id, %error, "failed to evict the session dictionary");
         }
 
-        Ok(())
+        self.dispatch_events(events).await
     }
 }
 
@@ -528,11 +539,7 @@ impl CommandValidator {
     pub fn validate_generate_frames(command: &GenerateFramesCommand) -> Result<(), Vec<String>> {
         let mut errors = Vec::new();
 
-        if command.max_frames == 0 {
-            errors.push("max_frames must be greater than 0".to_string());
-        }
-
-        if command.max_frames > MAX_FRAMES_PER_REQUEST {
+        if command.max_frames.get() > MAX_FRAMES_PER_REQUEST {
             errors.push(format!("max_frames cannot exceed {MAX_FRAMES_PER_REQUEST}"));
         }
 
@@ -729,6 +736,107 @@ mod tests {
             .unwrap();
 
         assert_eq!(*frame_store.0.lock(), [ids[0]]);
+    }
+
+    /// A session holding one streaming stream, ready for generation.
+    fn session_with_streaming_stream(repository: &MockRepository) -> (SessionId, StreamId) {
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        let session_id = session.id();
+        let stream_id = session.create_stream(JsonData::Bool(true)).unwrap();
+        session.start_stream(stream_id).unwrap();
+        session.take_events();
+        repository.add_session(session);
+        (session_id, stream_id)
+    }
+
+    fn generate_command(session_id: SessionId, stream_id: StreamId) -> GenerateFramesCommand {
+        GenerateFramesCommand {
+            session_id: session_id.into(),
+            stream_id: stream_id.into(),
+            priority_threshold: crate::application::dto::PriorityDto::new(1).unwrap(),
+            max_frames: std::num::NonZeroUsize::MIN,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_generate_frames_survives_a_publish_failure() {
+        use crate::infrastructure::adapters::InMemoryFrameStore;
+
+        struct FailingPublisher;
+        impl EventPublisherGat for FailingPublisher {
+            async fn publish(&self, _: DomainEvent) -> crate::domain::DomainResult<()> {
+                Err(crate::domain::DomainError::Logic("down".to_string()))
+            }
+
+            async fn publish_batch(&self, _: Vec<DomainEvent>) -> crate::domain::DomainResult<()> {
+                Err(crate::domain::DomainError::Logic("down".to_string()))
+            }
+        }
+        let repository = Arc::new(MockRepository::new());
+        let (session_id, stream_id) = session_with_streaming_stream(&repository);
+        let frame_store = Arc::new(InMemoryFrameStore::new());
+        let handler = SessionCommandHandler::new(
+            repository,
+            Arc::new(FailingPublisher),
+            Arc::new(NoopDictionaryStore),
+            frame_store.clone(),
+        );
+
+        let frames = handler
+            .handle(generate_command(session_id, stream_id))
+            .await
+            .unwrap();
+
+        let page = frame_store
+            .get_frames(stream_id, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(page.total_matching, frames.len());
+    }
+
+    #[tokio::test]
+    async fn test_close_session_deletes_frames_of_retained_streams() {
+        use crate::infrastructure::adapters::InMemoryFrameStore;
+
+        let repository = Arc::new(MockRepository::new());
+        let (session_id, stream_id) = session_with_streaming_stream(&repository);
+        let frame_store = Arc::new(InMemoryFrameStore::new());
+        let handler = handler_over(repository, frame_store.clone());
+        handler
+            .handle(generate_command(session_id, stream_id))
+            .await
+            .unwrap();
+
+        handler
+            .handle(CloseSessionCommand {
+                session_id: session_id.into(),
+            })
+            .await
+            .unwrap();
+
+        let page = frame_store
+            .get_frames(stream_id, None, None, None)
+            .await
+            .unwrap();
+        assert_eq!(page.total_matching, 0);
+    }
+
+    #[tokio::test]
+    async fn test_close_session_ignores_a_frame_deletion_failure() {
+        let repository = Arc::new(MockRepository::new());
+        let (session_id, stream_id) = session_with_streaming_stream(&repository);
+        let frame_store = Arc::new(UndeletableFrameStore::default());
+        let handler = handler_over(repository, frame_store.clone());
+
+        handler
+            .handle(CloseSessionCommand {
+                session_id: session_id.into(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(*frame_store.0.lock(), [stream_id]);
     }
 
     #[tokio::test]
@@ -1426,7 +1534,7 @@ mod tests {
                 session_id: session_id.into(),
                 stream_id: stream_id.into(),
                 priority_threshold: crate::application::dto::PriorityDto::new(1).unwrap(),
-                max_frames: 8,
+                max_frames: std::num::NonZeroUsize::new(8).unwrap(),
             })
             .await
             .unwrap();
@@ -1501,7 +1609,7 @@ mod tests {
                 session_id: session_id.into(),
                 stream_id: stream_id.into(),
                 priority_threshold: crate::application::dto::PriorityDto::new(1).unwrap(),
-                max_frames: 8,
+                max_frames: std::num::NonZeroUsize::new(8).unwrap(),
             })
             .await;
 
@@ -1543,29 +1651,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_generate_frames_rejects_zero_max_frames() {
-        let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(NoopEventPublisher);
-        let handler = SessionCommandHandler::new(
-            repository,
-            event_publisher,
-            Arc::new(NoopDictionaryStore),
-            Arc::new(InMemoryFrameStore::new()),
-        );
-
-        let result = handler
-            .handle(GenerateFramesCommand {
-                session_id: SessionId::new().into(),
-                stream_id: StreamId::new().into(),
-                priority_threshold: crate::application::dto::PriorityDto::new(1).unwrap(),
-                max_frames: 0,
-            })
-            .await;
-
-        assert_matches!(result, Err(ApplicationError::Validation(_)));
-    }
-
-    #[tokio::test]
     async fn test_generate_frames_rejects_max_frames_over_limit() {
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
@@ -1581,7 +1666,7 @@ mod tests {
                 session_id: SessionId::new().into(),
                 stream_id: StreamId::new().into(),
                 priority_threshold: crate::application::dto::PriorityDto::new(1).unwrap(),
-                max_frames: MAX_FRAMES_PER_REQUEST + 1,
+                max_frames: std::num::NonZeroUsize::new(MAX_FRAMES_PER_REQUEST + 1).unwrap(),
             })
             .await;
 

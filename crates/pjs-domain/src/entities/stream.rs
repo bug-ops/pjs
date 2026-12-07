@@ -112,11 +112,8 @@ pub struct FramePlan {
 }
 
 /// The skeleton restricted to the paths that `patches` will fill.
-fn planned_skeleton(source: &JsonData, patches: &[(FramePatch, Priority)]) -> JsonData {
+fn pruned_skeleton(source: &JsonData, patches: &[(FramePatch, Priority)]) -> JsonData {
     let full = skeleton(source, MAX_DESERIALIZE_DEPTH);
-    if patches.iter().any(|(patch, _)| patch.path().depth() == 0) {
-        return full;
-    }
     let mut kept = match full {
         JsonData::Object(_) => JsonData::Object(HashMap::new()),
         _ => JsonData::Null,
@@ -542,14 +539,19 @@ impl Stream {
     /// assert!(stream.is_finished());
     /// ```
     pub fn plan_frames(&self, priority_threshold: Priority) -> DomainResult<FramePlan> {
-        let patches = self.extract_prioritized_patches(priority_threshold)?;
+        self.ensure_streaming()?;
         let source_data = self.source_data.as_ref().ok_or_else(|| {
-            DomainError::InvalidStreamState("No source data available for skeleton".to_string())
+            DomainError::InvalidStreamState("No source data available for frames".to_string())
         })?;
+        let (patches, withheld) = self.extract_patches(source_data, priority_threshold);
 
         Ok(FramePlan {
             stream_id: self.id,
-            skeleton: planned_skeleton(source_data, &patches),
+            skeleton: if withheld {
+                pruned_skeleton(source_data, &patches)
+            } else {
+                skeleton(source_data, MAX_DESERIALIZE_DEPTH)
+            },
             patches,
         })
     }
@@ -620,7 +622,7 @@ impl Stream {
             DomainError::InvalidStreamState("No source data available for patches".to_string())
         })?;
 
-        Ok(self.extract_patches(source_data, priority_threshold))
+        Ok(self.extract_patches(source_data, priority_threshold).0)
     }
 
     /// Turn already-extracted prioritized patches (from
@@ -815,10 +817,14 @@ impl Stream {
     /// traversed without emitting a patch). Each patch is paired with a computed priority so that
     /// [`Self::chunk_patches_for_commit`] can group chunks by maximum
     /// priority. Patches whose priority falls below `threshold` are dropped.
-    fn extract_patches(&self, data: &JsonData, threshold: Priority) -> Vec<(FramePatch, Priority)> {
+    fn extract_patches(
+        &self,
+        data: &JsonData,
+        threshold: Priority,
+    ) -> (Vec<(FramePatch, Priority)>, bool) {
         let heuristic = self.heuristic();
         let mut patches = Vec::new();
-        Self::collect_patches(
+        let withheld = Self::collect_patches(
             data,
             &mut JsonPath::root(),
             threshold,
@@ -828,7 +834,7 @@ impl Stream {
         // Sort by priority descending so high-priority patches land in earlier
         // frames within the chunk-based batch layout.
         patches.sort_by_key(|p| core::cmp::Reverse(p.1));
-        patches
+        (patches, withheld)
     }
 
     /// Recursive walker that emits prioritized patches into `out`, descending
@@ -836,25 +842,27 @@ impl Stream {
     ///
     /// Walks one mutable `path` buffer; a leaf is priced on the borrowed
     /// buffer, and the path and value are cloned only when a patch is emitted.
+    /// Returns whether any value fell below `threshold`.
     fn collect_patches(
         data: &JsonData,
         path: &mut JsonPath,
         threshold: Priority,
         heuristic: &crate::services::PriorityHeuristicConfig,
         out: &mut Vec<(FramePatch, Priority)>,
-    ) {
+    ) -> bool {
         // An object at the depth bound is emitted whole: the skeleton nulls it
         // (see `services::skeleton`), so this keeps the stream lossless.
         if let JsonData::Object(map) = data
             && path.depth() < MAX_DESERIALIZE_DEPTH
             && !map.is_empty()
         {
+            let mut withheld = false;
             for (key, value) in map.iter() {
                 path.push(PathSegment::Key(key.clone()));
-                Self::collect_patches(value, path, threshold, heuristic, out);
+                withheld |= Self::collect_patches(value, path, threshold, heuristic, out);
                 path.pop();
             }
-            return;
+            return withheld;
         }
 
         let priority = crate::services::compute_priority(
@@ -862,9 +870,11 @@ impl Stream {
             path,
             crate::services::ValueShape::from(data),
         );
-        if priority >= threshold {
+        let withheld = priority < threshold;
+        if !withheld {
             out.push((FramePatch::set(path.clone(), data.clone()), priority));
         }
+        withheld
     }
 
     /// Build the priority heuristic for one extraction run.

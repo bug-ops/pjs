@@ -1075,14 +1075,23 @@ impl StreamSession {
         self.update_timestamp();
 
         let mut cancelled_ids = Vec::new();
+        let mut dropped_ids = Vec::new();
         for mut stream in self.streams.drain() {
             if stream.is_active() {
                 stream.cancel()?;
                 cancelled_ids.push(stream.id());
             }
+            dropped_ids.push(stream.id());
         }
         for stream_id in cancelled_ids {
             self.add_stream_cancelled_event(stream_id);
+        }
+        for stream_id in dropped_ids {
+            self.add_event(DomainEvent::StreamEvicted {
+                session_id: self.id,
+                stream_id,
+                timestamp: self.time_provider.now(),
+            });
         }
         self.stats.active_streams = 0;
         self.finished_streams.clear();
@@ -1597,7 +1606,14 @@ mod tests {
         assert_eq!(session.state(), &SessionState::Expired);
         assert_eq!(serde_json::to_value(&session).unwrap()["state"], "Expired");
 
+        session.take_events();
         assert!(session.force_close_expired().unwrap());
+        let evicted = session
+            .take_events()
+            .iter()
+            .filter(|event| matches!(event, DomainEvent::StreamEvicted { .. }))
+            .count();
+        assert_eq!(evicted, 2, "every dropped stream is announced");
 
         assert_eq!(session.state(), &SessionState::Expired);
         assert_eq!(session.stats().active_streams, 0);
