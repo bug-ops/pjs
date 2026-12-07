@@ -23,7 +23,7 @@ code:
   - crates/pjs-core/src/config.rs
   - crates/pjs-core/src/parser/zero_copy.rs
   - crates/pjs-core/src/parser/buffer_pool.rs
-verified: 2026-11-18
+verified: 2026-12-07
 ---
 
 # Spec 051: Security Limits and Validated Configuration
@@ -50,7 +50,7 @@ verified: 2026-11-18
 ## Functional Requirements
 
 ### FR-001 Config tree and defaults
-`SecurityConfig { json: JsonLimits, buffers: BufferLimits, network: NetworkLimits, sessions: SessionLimits }` (`Serialize + Deserialize + Default`). Defaults: `json` input 100 MiB, depth 64, 10_000 keys, 1_000_000 array elements, 10 MiB string; `buffers` 256 MiB buffer, pool 1000, 512 MiB total, TTL 300 s, 50 per bucket; `network` 16 MiB WS frame, 10_000 connections, 30 s timeout, 100 req/s, 50 MiB HTTP payload, plus `RateLimitingConfig` and `CompressionBombConfig` defaults; `sessions` id length 8..=128, 3600 s timeout, 100 MiB data. Presets: `high_throughput` (depth 128), `low_memory` (depth 32), `development`.
+`SecurityConfig { json: JsonLimits, buffers: BufferLimits, network: NetworkLimits, sessions: SessionLimits }` (`Serialize + Deserialize + Default`). Defaults: `json` input 100 MiB, depth 64, 10_000 keys, 1_000_000 array elements, 10 MiB string; `buffers` 256 MiB buffer, 512 MiB total, TTL 300 s, 50 per bucket; `network` 16 MiB WS frame, 30 s timeout, 50 MiB HTTP payload; `sessions` id length 8..=128. Presets: `high_throughput` (depth 128), `low_memory` (depth 32), `development`. The unread fields `buffers.max_pool_size`, `network.{max_concurrent_connections, max_requests_per_second, rate_limiting, compression_bomb}` and `sessions.{session_timeout_secs, max_session_data_size}` were removed (#821).
 Status: done.
 
 ### FR-002 Depth ceiling type
@@ -58,7 +58,7 @@ Status: done.
 Status: done (#456, #568).
 
 ### FR-003 Validation
-`SecurityConfig::validate` shall fail if `min_session_id_length > max_session_id_length`, if `json.max_depth > 512`, if any limit, count, rate or timeout field is zero (including `rate_limiting.max_requests_per_window` and `max_messages_per_second` and the compression-bomb `max_decompressed_size`/`max_compressed_size`), if the compression-bomb `max_ratio` is non-finite or not positive (#627), or if `buffers.max_buffer_size > buffers.max_total_memory`, `network.max_websocket_frame_size > json.max_input_size`, `sessions.max_session_data_size > buffers.max_total_memory`, or the compression-bomb `check_interval_bytes > max_decompressed_size` (which would skip every streaming size check; `InconsistentBounds`). It returns the first error as `ConfigError::{MustBePositive{section, field}, InconsistentBounds{section, message}}`.
+`SecurityConfig::validate` shall fail if `min_session_id_length > max_session_id_length`, if `json.max_depth > 512`, if any limit, count or timeout field is zero, or if `buffers.max_buffer_size > buffers.max_total_memory` or `network.max_websocket_frame_size > json.max_input_size`. It returns the first error as `ConfigError::{MustBePositive{section, field}, InconsistentBounds{section, message}}`.
 Status: done (#614).
 
 ### FR-004 Proof type
@@ -66,19 +66,15 @@ Status: done (#614).
 Status: done.
 
 ### FR-005 Consumers require the proof
-`SecurityValidator::new`, `DepthTracker::from_config`, `MaxDepth::from(&ValidatedSecurityConfig)` accept only `ValidatedSecurityConfig`; `SchemaAnalyzer::with_config`/`SchemaCompressor::with_config` accept only `ValidatedCompressionConfig`.
+`SecurityValidator::new`, `MaxDepth::from(&ValidatedSecurityConfig)` accept only `ValidatedSecurityConfig`; `SchemaAnalyzer::with_config`/`SchemaCompressor::with_config` accept only `ValidatedCompressionConfig`.
 Status: done.
 
 ### FR-006 Validator methods
-`SecurityValidator` shall provide `validate_input_size`, `validate_json_depth(depth)`, `validate_json_depth_bytes(&[u8])`, `validate_array_length`, `validate_object_keys`, `validate_string_length`, `validate_session_id`, `validate_websocket_frame_size`, `validate_buffer_size`; each compares against the matching limit with `>` and returns `crate::Error::LimitExceeded { kind: LimitKind, actual: u64, max: u64 }` on violation (`DepthTracker::enter` included); `validate_session_id` returns `Error::InvalidSessionId(SessionIdViolation::{TooShort, TooLong, InvalidCharacter, Nil})`. `validate_session_id` also requires every char to be ASCII alphanumeric, `-` or `_`.
+`SecurityValidator` shall provide `validate_input_size`, `validate_json_depth(depth)`, `validate_json_depth_bytes(&[u8])`, `validate_array_length`, `validate_object_keys`, `validate_string_length`, `validate_session_id`, `validate_websocket_frame_size`, `validate_buffer_size`; each compares against the matching limit with `>` and returns `crate::Error::LimitExceeded { kind: LimitKind, actual: u64, max: u64 }` on violation; `validate_session_id` returns `Error::InvalidSessionId(SessionIdViolation::{TooShort, TooLong, InvalidCharacter, Nil})`. `validate_session_id` also requires every char to be ASCII alphanumeric, `-` or `_`.
 Status: done.
 
 ### FR-007 Byte-level depth scan
 `validate_json_depth_bytes` shall scan raw bytes tracking in-string and escape state so brackets inside string literals are not counted, shall fail as soon as the running depth exceeds `max_depth`, and shall saturate (not underflow) on unmatched closers.
-Status: done.
-
-### FR-008 Incremental depth tracker
-`DepthTracker::enter` shall fail when `current_depth >= max_depth` before incrementing; `exit` saturates at 0; `current_depth()` reads it. Constructors: `from_config(&Validated)`, `with_max_depth(MaxDepth)`, `Default`.
 Status: done.
 
 ### FR-009 Enforcement points
@@ -86,7 +82,7 @@ Production code shall call: `SecurityValidator::validate_input_size`, `validate_
 Status: partial. The remaining unread config fields are listed in Open Questions 1.
 
 ### FR-010 Config accessors
-`NetworkLimits::connection_timeout`, `BufferLimits::buffer_ttl`, `SessionLimits::session_timeout` shall return `Duration` from the `*_secs` fields.
+`NetworkLimits::connection_timeout`, `BufferLimits::buffer_ttl` shall return `Duration` from the `*_secs` fields.
 Status: done.
 
 ### FR-011 Serialized-size estimation
@@ -126,13 +122,13 @@ Types listed in the Scope callout; `ConfigError { MustBePositive{section, field}
 
 ## Open Questions
 
-1. Not read anywhere in production (by grep over `crates/pjs-core/src`): `network.{max_concurrent_connections, max_requests_per_second, rate_limiting, compression_bomb}`, `sessions.{session_timeout_secs, max_session_data_size}`, `buffers.max_pool_size`, `max_http_payload_size`. `SessionLimits::max_streams_per_session` was removed in #778 because nothing enforced it; the per-session stream cap is `max_concurrent_streams` in the session config (`StreamSession::create_stream`), not a `SecurityConfig` field. `validate_session_id`, `validate_websocket_frame_size`, `DepthTracker` and `validate_json_depth_bytes` have no production callers (CHANGELOG records the removal of the parsers that called the byte scan). `ZeroCopyParser` now enforces `max_array_length`, `max_object_keys` and `max_string_length` (#613).
-2. Resolved (#614): `validate` rejects zero for every limit, count and timeout and checks `max_buffer_size <= max_total_memory`, `max_websocket_frame_size <= json.max_input_size` and `max_session_data_size <= max_total_memory`.
+1. Not read anywhere in production: `max_http_payload_size`. `validate_session_id`, `validate_websocket_frame_size` and `validate_json_depth_bytes` have no production callers. `SessionLimits::max_streams_per_session` was removed in #778 and the other unread fields in #821.
+2. Resolved (#614): `validate` rejects zero for every limit, count and timeout and checks the cross-field bounds of FR-003.
 3. Resolved by #599: violations are typed `Error::LimitExceeded` / `Error::InvalidSessionId`.
 4. `SecurityConfig` and its sub-structs have public fields and `Deserialize`, so invalid values are representable until `validated()` is called; only the wrapper types make them unreachable by consumers.
 5. `Validated<T>::into_inner` gives up the proof and the inner value is then mutable; re-validation is the caller's job.
 6. `Duration`-like fields are raw `u64` seconds (`*_secs`), sizes raw `usize`.
-7. Duplicate rate-limit config (`RateLimitingConfig` vs `RateLimitConfig`) and bomb config embedded but unused: see [[050-compression-bomb-and-rate-limiting/spec|spec 050]].
+7. Resolved by #821: the duplicate rate-limit and bomb configs were removed.
 
 ## See Also
 

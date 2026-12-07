@@ -29,7 +29,7 @@ related:
   - "[[045-priority-stream-planning/spec]]"
   - "[[046-json-reconstruction/spec]]"
   - "[[070-wasm-bindings-api/spec]]"
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # Spec 044: Domain Entities, Events and Priority Heuristic
@@ -71,7 +71,7 @@ Status: done.
 
 ### FR-044-004 Stream state machine
 
-`Stream` shall hold `id` (fresh `StreamId`), `session_id`, `state`, `config`, `stats`, timestamps (`created_at`, `updated_at`, `completed_at`: `jiff::Timestamp`; `duration()` is `Option<jiff::SignedDuration>`), `next_sequence` (starts at 1), optional `source_data`, `metadata`. `StreamState` (`#[non_exhaustive]`): `Preparing`, `Streaming`, `Completed`, `Failed`, `Cancelled`.
+`Stream` shall hold `id` (fresh `StreamId`), `session_id`, `state`, `config`, `stats`, timestamps (`created_at`, `updated_at`, `completed_at`: `jiff::Timestamp`; `duration()` is `Option<jiff::SignedDuration>`), `next_sequence` (starts at 1), `source_data` (`Option`, released by every terminal transition; decoding a finished stream that still carries it fails), `metadata`. `StreamState` (`#[non_exhaustive]`): `Preparing`, `Streaming`, `Completed`, `Failed`, `Cancelled`.
 Transitions: `start_streaming` (Preparing -> Streaming); `complete` (Streaming -> Completed); `fail(error)` (Preparing or Streaming -> Failed; the reason is `failure_reason()`, never metadata); `cancel` (Preparing or Streaming -> Cancelled). Any other source state shall return `DomainError::InvalidStateTransition`. `Completed`/`Failed`/`Cancelled` set `completed_at`. A private `Lifecycle` enum owns `completed_at` and the failure reason, so `completed_at()` is `Some` exactly in a terminal state and `failure_reason()` exactly in `Failed` (#753). Deserialisation validates that the state, `completed_at`, `failure_reason` and `next_sequence >= 1` agree; the wire gains `failure_reason`, written only when `Failed`. Predicates: `is_active` (Preparing or Streaming), `is_finished`.
 Status: done.
 
@@ -79,7 +79,7 @@ Status: done.
 
 While not `Streaming`, `create_skeleton_frame`, `create_patch_frames`, `extract_prioritized_patches`, `commit_patch_frames`, `finalize_patch_frame` and `create_completion_frame` shall return `InvalidStreamState`. In `Streaming`:
 - the skeleton is `services::skeleton(data, MAX_DESERIALIZE_DEPTH)`, the one transform shared with `pjs-wasm` (#758): strings become `null`, integers 0, floats `0.0`, booleans `false`, arrays `[]`; it recurses into every object key like any other (no value is kept verbatim by key), turns an object at depth 64 or deeper into `null`, and yields `null` for a scalar root and `[]` for an array root;
-- patch extraction walks objects only and addresses every key (`.`, `[`, `]` and the empty key included) through a `JsonPath` with quoted segments; every non-object value (scalars and whole arrays) becomes a `Set` patch at its `JsonPath`, kept when its priority is `>= threshold`; an object at depth 64 (`MAX_DESERIALIZE_DEPTH`) is emitted whole as one `Set`, so the walk is bounded and the skeleton's `null` cutoff stays lossless; no other subtree is skipped and no root `Set` is emitted; dropped leaves and arrays stay absent;
+- patch extraction walks objects only and addresses every key (`.`, `[`, `]` and the empty key included) through a `JsonPath` with quoted segments; every non-object value (scalars, `LargeUnsigned`, whole arrays) and every empty object becomes a `Set` patch at its `JsonPath` (#862), kept when its priority is `>= threshold`; an object at depth 64 (`MAX_DESERIALIZE_DEPTH`) is emitted whole as one `Set`, so the walk is bounded and the skeleton's `null` cutoff stays lossless; no other subtree is skipped and no root `Set` is emitted for an object root; dropped leaves and arrays stay absent;
 - array elements are never descended into: an array travels whole in one `Set`; patch frames assume that the skeleton (or a parent-creating client) provides the parent objects;
 - one `PriorityHeuristicConfig` is built per extraction and the path is walked as one mutable buffer; a leaf is priced on the borrowed buffer and its path and value are cloned only when its patch is emitted (#755, #756);
 - extracted patches are sorted by descending priority;
@@ -106,17 +106,17 @@ Status: done.
 
 ### FR-044-009 Domain events
 
-`DomainEvent` shall be a `#[non_exhaustive]` enum serialised with an `event_type` tag in `snake_case` and timestamped (`jiff::Timestamp`, serialised as RFC 3339 UTC with a `Z` suffix and the shortest exact fraction; `metadata()["timestamp"]` uses the same form), with these 11 variants (every one is emitted by the aggregate; the 9 never-constructed variants `SessionExpired`, `SkeletonGenerated`, `PatchFramesGenerated`, `PriorityThresholdAdjusted`, `PerformanceMetricsRecorded`, `BackpressureReceived`, `StreamPaused`, `StreamResumed` and `CreditsUpdated` were removed in #808):
+`DomainEvent` shall be a `#[non_exhaustive]` enum serialised with an `event_type` tag in `snake_case` and timestamped (`jiff::Timestamp`, serialised as RFC 3339 UTC with a `Z` suffix and the shortest exact fraction; `metadata()["timestamp"]` uses the same form), with these 12 variants (the 9 never-constructed variants `SessionExpired`, `SkeletonGenerated`, `PatchFramesGenerated`, `PriorityThresholdAdjusted`, `PerformanceMetricsRecorded`, `BackpressureReceived`, `StreamPaused`, `StreamResumed` and `CreditsUpdated` were removed in #808):
 - session: `SessionActivated`, `SessionClosed`, `SessionTimedOut`, `SessionTimeoutExtended`;
-- stream lifecycle: `StreamCreated`, `StreamStarted`, `StreamCompleted`, `StreamFailed { error }`, `StreamCancelled`, `StreamConfigUpdated`;
+- stream lifecycle: `StreamCreated`, `StreamStarted`, `StreamCompleted`, `StreamFailed { error }`, `StreamCancelled`, `StreamConfigUpdated`, `StreamEvicted { session_id, stream_id, timestamp }` (#861);
 - generation: `FramesBatched { frame_count }`.
-`SessionTimedOut` is the only timeout event (the former `SessionExpired` was merged into it). `StreamCancelled` is emitted when a session close or forced timeout cancels an active stream (see [[053-stream-session-aggregate/spec|053]]).
+`SessionTimedOut` is the only timeout event (the former `SessionExpired` was merged into it). `SessionTimedOut.timeout` and `SessionTimeoutExtended.additional` are `Duration`, serialised as whole seconds under the wire names `timeout_duration` and `additional_seconds` (#857). `StreamCancelled` is emitted when a stream is cancelled, including by a session close or forced timeout (see [[053-stream-session-aggregate/spec|053]]).
 Accessors: `session_id()`, `stream_id() -> Option`, `timestamp()`, `occurred_at()` (alias), `kind() -> DomainEventKind`, `event_type() -> &'static str` (equal to `kind().as_str()` and to the serde tag), `is_critical()` (`StreamFailed`, `SessionTimedOut`), `is_error()` (`StreamFailed`), `is_completion()` (`StreamCompleted`, `SessionClosed`), `metadata() -> HashMap<String,String>`.
 Status: done.
 
 ### FR-044-010 Session state, event store, subscriber
 
-`SessionState` shall be `Initializing | Active | Closing | Completed | Failed` (`as_str`). The `EventStore` trait shall provide `append_events`, `get_events_for_session`, `get_events_for_stream`, `get_events_since` (all `Result<_, String>`); `InMemoryEventStore` implements it for tests. `EventId` wraps a UUID. `EventSubscriber` declares `fn handle(&self, event: &DomainEvent) -> impl Future<Output = DomainResult<()>> + Send;` (return-position `impl Trait` in traits, #806). `PriorityDistribution` (with `total_frames`, `as_percentages`, `from_counts`) and `PriorityPercentages` are standalone statistics types; the `events::PerformanceMetrics` payload was removed with its event (#808).
+`SessionState` shall be `Initializing | Active | Closing | Completed | Failed | Expired` (`as_str`). The `EventStore` trait shall provide `append_events`, `get_events_for_session`, `get_events_for_stream`, `get_events_since` (all `Result<_, String>`); `InMemoryEventStore` implements it for tests. `EventId` wraps a UUID. `EventSubscriber` declares `fn handle(&self, event: &DomainEvent) -> impl Future<Output = DomainResult<()>> + Send;` (return-position `impl Trait` in traits, #806). `PriorityDistribution` (with `total_frames`, `as_percentages`, `from_counts`) and `PriorityPercentages` are standalone statistics types; the `events::PerformanceMetrics` payload was removed with its event (#808).
 Status: done. These items have no users outside `pjs-domain` (see Open Questions); `pjs-core` defines its own port (`EventPublisherGat`).
 
 ### FR-044-012 Event kinds
@@ -133,6 +133,16 @@ Status: done.
 `PriorityHeuristicConfig` has public fields for the lists, thresholds (`large_array_threshold` 100, `mid_array_threshold` 10, `large_string_threshold` 1000, `small_string_threshold` 50, `large_object_threshold` 10) and `overrides`, plus `add_*_field` and `add_override` helpers.
 The function is shared by `Stream` and `pjs-wasm` (`priority_assignment.rs`), so server and browser agree.
 Status: done.
+
+### FR-044-013 Frame plan
+
+WHEN `Stream::plan_frames(&self, threshold)` is called on a `Streaming` stream THE SYSTEM SHALL return a `FramePlan` (stream id, skeleton, prioritized patches) without mutating the stream. The planned skeleton holds only the paths that have a patch: a value withheld by the threshold is absent (not a placeholder), an object whose every value is withheld is absent, an array is present or absent as a whole, and a withheld root object becomes `{}`, a withheld root array or scalar `null`. `Stream::commit_frame_plan(plan, max_frames: NonZeroUsize)` requires `Streaming` and `plan.stream_id == self.id` (else `InvariantViolation`), returns `[Skeleton, Patch x k, Complete]` with `k <= max_frames` (0 when there are no patches) and contiguous sequences, and leaves the stream `Completed`. `create_skeleton_frame` and the patch-only building blocks of FR-044-005 take no part in the withholding rule.
+Status: done (#829).
+
+### FR-044-014 Root member priority
+
+`compute_root_member_priority(config, key, shape)` shall equal `compute_priority` for the path `$.<key>` without building a path.
+Status: done (#875).
 
 ## Non-Functional Requirements
 
@@ -154,7 +164,7 @@ Status: done.
 | `complete` while `Preparing` | `InvalidStateTransition` |
 | `fail`/`cancel` after `Completed` | `InvalidStateTransition` |
 | frame creation while `Preparing` | `InvalidStreamState` |
-| skeleton with `source_data == None` | `InvalidStreamState` (the data is never cleared by this crate) |
+| skeleton or frame plan on a finished stream | `InvalidStreamState` (`source_data` is released on the terminal transition) |
 | `chunk_patches_for_commit(.., 0)` | empty vector |
 | object key `"a.b"` | its subtree is not patched |
 | unknown `event_type` on decode | serde error |

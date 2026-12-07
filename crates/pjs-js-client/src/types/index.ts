@@ -193,27 +193,14 @@ export interface PJSClientConfig {
   debug?: boolean;
 
   /**
-   * Buffer size for reconstruction
-   * @default 1024 * 1024 (1MB)
-   */
-  bufferSize?: number;
-
-  /**
    * Priority threshold - only process frames with priority >= this value
    * @default Priority.Background
    */
   priorityThreshold?: Priority;
 
   /**
-   * Maximum number of concurrent streams
-   * @default 10
-   */
-  maxConcurrentStreams?: number;
-
-  /**
    * Maximum cumulative UTF-8 bytes accepted for one stream: `StreamPatch`
-   * messages (WebSocket), the NDJSON response body (HTTP) or event `data`
-   * (SSE). A stream that exceeds it is dropped with a `ProtocolError`.
+   * messages (WebSocket) or the frame response body (HTTP and SSE). A stream that exceeds it is dropped with a `ProtocolError`.
    * @default 16 MiB
    */
   maxStreamBytes?: number;
@@ -376,14 +363,6 @@ export class PJSError extends Error {
 // Advanced Types
 
 /**
- * Priority strategy for custom prioritization
- */
-export interface PriorityStrategy {
-  name: string;
-  calculatePriority(path: JsonPath, value: any, context?: any): Priority;
-}
-
-/**
  * Render callback for progressive UI updates
  */
 export type RenderCallback = (data: DeepReadonly<JsonValue> | undefined, metadata: {
@@ -401,11 +380,6 @@ export interface StreamOptions {
    * JSON document to stream (required by the WebSocket transport).
    */
   data?: JsonValue;
-
-  /**
-   * Custom priority strategy
-   */
-  priorityStrategy?: PriorityStrategy;
 
   /**
    * Render callback for progressive updates

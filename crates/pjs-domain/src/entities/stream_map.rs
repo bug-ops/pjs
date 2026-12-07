@@ -2,7 +2,7 @@
 
 use crate::{
     DomainResult,
-    entities::{Frame, Stream, frame::FramePatch, stream::StreamConfig},
+    entities::{Frame, FramePlan, Stream, frame::FramePatch, stream::StreamConfig},
     value_objects::{Priority, StreamId},
 };
 use serde::{
@@ -12,6 +12,7 @@ use serde::{
 };
 use std::collections::HashMap;
 use std::fmt;
+use std::num::NonZeroUsize;
 
 /// Streams indexed by [`StreamId`], where the key is always `stream.id()`.
 ///
@@ -49,6 +50,11 @@ impl StreamMap {
     /// Adds a stream under its own id, returning the stream it replaced.
     pub fn insert(&mut self, stream: Stream) -> Option<Stream> {
         self.0.insert(stream.id(), stream)
+    }
+
+    /// Removes and returns the stream with the given id.
+    pub fn remove(&mut self, id: StreamId) -> Option<Stream> {
+        self.0.remove(&id)
     }
 
     /// Returns the stream with the given id.
@@ -154,6 +160,15 @@ impl StreamMut<'_> {
         max_frames: usize,
     ) -> DomainResult<Vec<Frame>> {
         self.0.commit_patch_frames(patches, max_frames)
+    }
+
+    /// Forwards to [`Stream::commit_frame_plan`].
+    pub fn commit_frame_plan(
+        &mut self,
+        plan: FramePlan,
+        max_frames: NonZeroUsize,
+    ) -> DomainResult<Vec<Frame>> {
+        self.0.commit_frame_plan(plan, max_frames)
     }
 
     /// Forwards to [`Stream::finalize_patch_frame`].

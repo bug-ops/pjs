@@ -7,6 +7,7 @@
  * which `JsonReconstructor` applies to every transport.
  */
 
+import { frameEvent, installFakeEventStreams, type FakeEventStream, type FakeEventStreams } from '../helpers/fake-event-stream.js';
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import { PJSClient } from '../../src/core/client.js';
 import { JsonReconstructor } from '../../src/core/json-reconstructor.js';
@@ -200,40 +201,18 @@ describe('HttpTransport receiver limits', () => {
 });
 
 describe('SSETransport receiver limits', () => {
-  class FakeEventSource {
-    static latest: FakeEventSource | undefined;
-    onopen: ((event: unknown) => void) | null = null;
-    onmessage: ((event: { data: string }) => void) | null = null;
-    onerror: ((event: unknown) => void) | null = null;
-    closed = false;
-
-    constructor(readonly url: string) {
-      FakeEventSource.latest = this;
-    }
-
-    addEventListener(): void {}
-
-    close(): void {
-      this.closed = true;
-    }
-  }
-
-  const original = Object.getOwnPropertyDescriptor(globalThis, 'EventSource');
   let server: FakePjsServer;
+  let fake: FakeEventStreams;
 
   beforeEach(() => {
-    Object.defineProperty(globalThis, 'EventSource', { value: FakeEventSource, configurable: true, writable: true });
     server = new FakePjsServer([]);
     server.install();
+    fake = installFakeEventStreams();
   });
 
   afterEach(() => {
+    fake.restore();
     server.restore();
-    if (original) {
-      Object.defineProperty(globalThis, 'EventSource', original);
-    } else {
-      Reflect.deleteProperty(globalThis, 'EventSource');
-    }
   });
 
   async function started(maxStreamBytes: number) {
@@ -246,17 +225,15 @@ describe('SSETransport receiver limits', () => {
       .startStream('/x', { sessionId: SESSION_ID, streamId: 'c', data: DOCUMENT })
       .then(() => 'ok' as const, (error: unknown) => error);
     await flush();
-    await flush();
-    return { frames, outcome, source: FakeEventSource.latest as FakeEventSource };
+    return { frames, outcome, source: fake.streams[0] as FakeEventStream };
   }
 
-  test('events past maxStreamBytes fail the stream with a ProtocolError and close the source', async () => {
-    const skeleton = JSON.stringify(SKELETON_FRAME);
-    const { frames, outcome, source } = await started(utf8ByteLength(skeleton) + 10);
+  test('events past maxStreamBytes fail the stream with a ProtocolError and cancel the body', async () => {
+    const { frames, outcome, source } = await started(utf8ByteLength(frameEvent(SKELETON_FRAME)) + 10);
 
-    source.onmessage?.({ data: skeleton });
-    source.onmessage?.({ data: JSON.stringify(PATCH_FRAME) });
-    source.onmessage?.({ data: JSON.stringify(COMPLETE_FRAME) });
+    source.deliver(SKELETON_FRAME);
+    source.deliver(PATCH_FRAME);
+    source.deliver(COMPLETE_FRAME);
 
     const error = await outcome;
     expect(error).toBeInstanceOf(PJSError);

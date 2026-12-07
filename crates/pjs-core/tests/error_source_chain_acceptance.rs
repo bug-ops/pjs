@@ -18,12 +18,11 @@
 
 use core::assert_matches;
 use std::error::Error as StdError;
-use std::io;
 
 use pjson_rs::Error;
-use pjson_rs::compression::secure::{ByteCodec, SecureCompressedData, SecureCompressor};
+use pjson_rs::compression::secure::{ByteCodec, SecureCompressor};
 use pjson_rs::domain::SessionId;
-use pjson_rs::error::{CodecKind, CodecOperation, SessionIdViolation};
+use pjson_rs::error::SessionIdViolation;
 use pjson_rs::infrastructure::websocket::{CreateSessionError, PjsWebSocketClient};
 use pjson_rs::parser::partial::{JiterConfig, JiterPartialParser, PartialJsonParser};
 use pjson_rs::security::{CompressionBombError, SecurityValidator};
@@ -148,41 +147,6 @@ fn test_partial_parser_invalid_json_exposes_jiter_source() {
     );
     assert_display_omits_source(&error);
     assert_eq!(error.category(), "json");
-}
-
-#[test]
-fn test_decompress_protected_corrupt_gzip_is_codec_error_with_io_source() {
-    let compressor = SecureCompressor::with_default_security(ByteCodec::Gzip);
-    let corrupt = SecureCompressedData {
-        data: vec![
-            0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad, 0xbe, 0xef, 0x00, 0x01, 0x02, 0x03,
-        ],
-        original_size: 64,
-        compression_ratio: 1.0,
-        codec: ByteCodec::Gzip,
-    };
-
-    let error = compressor
-        .decompress_protected(&corrupt)
-        .expect_err("corrupt gzip must fail");
-
-    let Error::Codec {
-        ref codec,
-        ref operation,
-        ..
-    } = error
-    else {
-        panic!("expected Codec, got {error:?}");
-    };
-    assert_eq!(*codec, CodecKind::Gzip);
-    assert_eq!(*operation, CodecOperation::Decompress);
-    assert!(source_of(&error).downcast_ref::<io::Error>().is_some());
-    assert!(
-        !error.is_security_error(),
-        "corrupt input is not a security event"
-    );
-    assert_display_omits_source(&error);
-    assert_eq!(error.category(), "compression");
 }
 
 #[test]

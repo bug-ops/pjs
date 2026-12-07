@@ -26,7 +26,7 @@ code:
   - crates/pjs-core/src/application/dto/id_dto.rs
   - crates/pjs-core/src/application/dto/priority_dto.rs
   - crates/pjs-core/src/application/dto/schema_dto.rs
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # Spec 056: Application Queries, Query Handlers, Pagination and DTOs
@@ -69,17 +69,17 @@ The handler shall use `limit = query.limit.unwrap_or(100).min(100)`, `offset = q
 Status: done with drift. With default criteria the in-memory adapter matches sessions of **every** state and does not exclude expired ones, although the query is named "active".
 
 ### FR-005 SearchSessions
-The handler shall clamp `limit` to `1..=100` (default 100) and `offset` to at most `MAX_PAGINATION_OFFSET`, so it never errors on out-of-range paging. With no `filters.state`, criteria shall be `states = [SessionState::Active]`, `exclude_expired = true`; an explicit state matches only that state, expired or not. `created_after`, `created_before`, `client_info` (case-insensitive substring, `None` client info never matches) and `has_active_streams` pass through. `sort_by` is `SessionSortField` (`created_at`, `updated_at`, `stream_count`, `total_bytes`), `sort_order` is `ascending|descending` (serde aliases `asc`, `desc`); default ascending.
+The handler shall clamp `limit` to `1..=100` (default 100) and `offset` to at most `MAX_PAGINATION_OFFSET`, so it never errors on out-of-range paging. With no `filters.state`, criteria shall be `states = [SessionState::Active]`, `exclude_expired = true`; an explicit state matches only the effective state (`Expired` included; session responses report it for an expired session). `created_after`, `created_before`, `client_info` (case-insensitive substring, `None` client info never matches) and `has_active_streams` pass through. `sort_by` is `SessionSortField` (`created_at`, `updated_at`, `stream_count`, `total_bytes`), `sort_order` is the domain `SortOrder` (serde aliases `asc`, `desc`); default ascending.
 Code: `query_handlers.rs`.
 
 ### FR-006 Stream queries
 `GetStreamQuery` and `GetStreamsForSessionQuery` shall read the stream from the owning session (`find_session` then `session.stream(id)`), returning `NotFound` for a missing session or stream. `include_inactive == false` keeps only streams for which `Stream::is_active()` (`Preparing` or `Streaming`). The injected `StreamStoreGat` is accepted by the constructor and not used.
 
 ### FR-007 GetStreamFrames
-The handler shall verify the session and stream exist, cap `limit` to `MAX_FRAMES_PAGE_SIZE` (= `MAX_PAGINATION_LIMIT`, 1000; `None` becomes 1000), convert `priority_filter` via `Priority::try_from` (0 becomes a `Domain` error), and call `FrameStoreGat::get_frames`. `FramesResponse.total_count` is `FrameStorePage::total_matching`. `since_sequence` is exclusive.
+The handler shall verify the stream with `stream_exists` (on `false`, `session_exists` picks the "Session not found" or "Stream not found" `NotFound`), cap `limit` to `MAX_FRAMES_PAGE_SIZE` (1002; `None` becomes the cap), convert `priority_filter` via `Priority::try_from` (0 becomes a `Domain` error), and call `FrameStoreGat::get_frames`. `FramesResponse.total_count` is `FrameStorePage::total_matching`. `since_sequence` is exclusive. An evicted stream is `NotFound`.
 
 ### FR-008 System stats
-`GetSystemStatsQuery` shall call `find_active_sessions` (capped by the adapter at 10 000), then sum `total_streams`, `active_streams`, `total_frames`, `total_bytes` from each session's stats, average the duration of sessions that have `completed_at`, and compute `frames_per_second` and `bytes_per_second` over `uptime_seconds = max(1, elapsed)`. `total_sessions` therefore equals the number of sessions returned by `find_active_sessions`, which are already active, so `total_sessions == active_sessions`. `include_historical` is ignored.
+`GetSystemStatsQuery` shall call `find_active_sessions` (capped by the adapter at 10 000), then sum `total_streams`, `active_streams`, `total_frames`, `total_bytes` from each session's stats, average the duration of sessions that have `completed_at`, and compute `frames_per_second` and `bytes_per_second` over `uptime_seconds = max(1, elapsed)`. `total_sessions` therefore equals the number of sessions returned by `find_active_sessions`, which are already active (expired sessions excluded), so `total_sessions == active_sessions`. `include_historical` is ignored.
 
 ### FR-009 Id DTO
 `IdDto<T: IdMarker>` shall serialize transparently as a UUID string; aliases `SessionIdDto`, `StreamIdDto`. `From<Id<T>>`/`Into<Id<T>>` are infallible; `from_string` returns `uuid::Error` on a bad UUID; `Display` prints the UUID.
@@ -109,7 +109,7 @@ See FR-001. `SessionFilters { state: Option<SessionState>, created_after, create
 | unknown stream in `GetStream` or `GetStreamFrames` | `NotFound` |
 | `GetActiveSessions` limit 0 | `Domain(InvalidInput)` |
 | `SearchSessions` limit 0 | clamped to 1, no error |
-| `GetStreamFrames` limit above 1000 | clamped to 1000 |
+| `GetStreamFrames` limit above 1002 | clamped to 1002 |
 | `priority_filter` of 0 | `Domain(InvalidPriority)` |
 | page beyond end | empty `sessions`, `has_more = false` |
 
@@ -127,7 +127,7 @@ See FR-001. `SessionFilters { state: Option<SessionState>, created_after, create
 - Offset pagination order is unstable without `sort_by` because the store iterates a `DashMap` (see [[057-in-memory-repositories/spec|057]]); [[008-cursor-pagination-active-sessions/spec|008]] remains the place for cursor semantics.
 - `SystemStatsResponse` reports only active sessions and ignores `include_historical`; `find_active_sessions` is capped at 10 000 so large deployments get truncated sums.
 - `GetStreamsForSessionQuery` and `StreamStoreGat` are not used by any HTTP route; `StreamQueryHandler` keeps a phantom `S` type parameter.
-- `SessionResponse`/`StreamResponse` embed full domain entities (`StreamSession`, `Stream`, including `pending_events` and `source_data`) in the response, leaking domain shape through the serialization boundary.
+- `SessionResponse`/`StreamResponse` embed full domain entities (`StreamSession`, `Stream`, including `pending_events` and `source_data`, which is `null` for finished streams) in the response, leaking domain shape through the serialization boundary.
 - `ValidationErrorDto.error_type`, `SchemaRegistrationDto.id`, `ValidationRequestDto.schema_id` are `String` (stringly typed); `PriorityDto` deserialization is unvalidated.
 - Schema DTOs and `ValidationService` ([[054-domain-services/spec|054]]) are not wired to any endpoint.
 

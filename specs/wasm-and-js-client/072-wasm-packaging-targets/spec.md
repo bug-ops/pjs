@@ -24,7 +24,7 @@ code:
   - crates/pjs-wasm/demo
   - .github/workflows/ci.yml
   - .github/workflows/release.yml
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # Spec 072: pjs-wasm build targets and npm package
@@ -87,6 +87,11 @@ Status: done. Names disagree across repo docs (see Open Questions).
 ### FR-009 Browser demo
 The repository shall ship a static demo (`crates/pjs-wasm/demo/{index.html,app.js,styles.css}`) and a browser example (`crates/pjs-js-client/examples/browser-wasm/`, with `serve.sh`, `example.js`, `index.html`).
 Status: done; not exercised by CI except `example.js` (FR-007).
+
+### FR-010 License files
+
+The `@pjson/wasm` tarball shall contain `LICENSE-MIT` and `LICENSE-APACHE`; the release job adds them to the generated `files` (#832).
+Status: done.
 
 ## Non-Functional Requirements
 

@@ -1,5 +1,6 @@
 //! HTTP middleware for PJS optimization and monitoring
 
+use crate::infrastructure::http::headers;
 use axum::{
     extract::{ConnectInfo, Request},
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -296,7 +297,7 @@ where
                     let mut response = Response::builder()
                         .status(status)
                         .header(header::CONTENT_TYPE, "application/json")
-                        .header("Retry-After", retry_after.to_string())
+                        .header(header::RETRY_AFTER, retry_after.to_string())
                         .body(error_body.into())
                         .unwrap_or_else(|_| Response::new(error_label.into()));
 
@@ -486,14 +487,14 @@ fn add_rate_limit_headers(
     let config = limiter.config();
 
     response.headers_mut().insert(
-        "X-RateLimit-Limit",
+        headers::RATE_LIMIT_LIMIT,
         HeaderValue::from(config.max_requests_per_window),
     );
 
     let remaining = limiter.remaining_for(client_ip);
     response
         .headers_mut()
-        .insert("X-RateLimit-Remaining", HeaderValue::from(remaining));
+        .insert(headers::RATE_LIMIT_REMAINING, HeaderValue::from(remaining));
 
     // The real per-client sliding-window expiry, not an approximation:
     // `client.requests` is push-ordered ascending, so the oldest tracked
@@ -506,7 +507,7 @@ fn add_rate_limit_headers(
     {
         response
             .headers_mut()
-            .insert("X-RateLimit-Reset", HeaderValue::from(reset_time));
+            .insert(headers::RATE_LIMIT_RESET, HeaderValue::from(reset_time));
     }
 }
 

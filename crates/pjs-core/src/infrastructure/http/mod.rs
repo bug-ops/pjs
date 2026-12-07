@@ -1,9 +1,9 @@
 //! HTTP transport implementations
 
-#[cfg(feature = "http-server")]
 pub mod auth;
 pub mod axum_adapter;
 pub mod handlers;
+pub(crate) mod headers;
 #[cfg(feature = "metrics")]
 pub mod metrics;
 pub mod middleware;

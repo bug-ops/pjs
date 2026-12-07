@@ -22,7 +22,7 @@ code:
   - crates/pjs-core/src/infrastructure/bounded_channel.rs
   - crates/pjs-core/src/infrastructure/repositories/dictionary_store.rs
   - crates/pjs-core/tests/event_publisher_comprehensive.rs
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # Spec 058: Event Publisher and Dictionary Store Adapters
@@ -55,7 +55,7 @@ Document the three adapters and their bounds.
 Code: `event_publisher.rs`.
 
 ### FR-002 Batch publishing
-`publish_batch(events)` shall reserve a contiguous sequence block, convert and store the events in parallel with `rayon::into_par_iter` (callbacks run on rayon threads in unspecified order), then try-send all to the channel in order and evict once at the end. An empty batch is a no-op.
+`publish_batch(events)` shall reserve a contiguous sequence block and, sequentially in batch order on the caller's thread, convert, store and notify the events, try-send them to the channel in order and evict once at the end. An empty batch is a no-op. `rayon` is not a dependency of `pjson-rs` (#836).
 
 ### FR-003 Bounded event log
 The log shall hold at most `EVENT_LOG_CAPACITY` = 10 000 entries; when exceeded, entries with the lowest `sequence` shall be removed until `EVENT_LOG_EVICT_TARGET` = 9 000 remain. Eviction sorts a snapshot by sequence and removes `len - 9000` oldest, also correct for batches larger than the gap. Race regression test `test_concurrent_eviction_forced_interleaving_stays_at_target` (#353).
@@ -72,10 +72,11 @@ The log shall hold at most `EVENT_LOG_CAPACITY` = 10 000 entries; when exceeded,
 ### FR-007 Dictionary store training
 `InMemoryDictionaryStore::new(Arc<CompressionBombDetector>, target_dict_size)` (adapter: feature `compression`, not wasm) shall implement `DictionaryStore`. `train_if_ready(session, sample)` shall: return early if the dictionary exists; under the session's corpus mutex append the sample only if `corpus.len() < N_TRAIN` (32), `sample.len() <= 1 MiB` and the global reservation stays within `TOTAL_CORPUS_BYTE_BUDGET` (128 MiB), otherwise skip it; once 32 samples exist, snapshot the corpus and train once through `OnceCell::get_or_try_init` inside `spawn_blocking` using `ZstdDictCompressor::train(snapshot, target)`; validate the result with `CompressionBombDetector::validate_pre_decompression`; release the byte reservation through a drop guard (also on cancellation). `target_dict_size` is clamped to `MAX_DICT_SIZE` (112 KiB). PR #222, #360.
 `get_dictionary(session)` returns `Ok(Some(Arc<TrainedDictionary>))` after training, else `Ok(None)`, and refreshes `last_access`.
+`wants_samples` is false once a dictionary exists and reads without inserting; `NoopDictionaryStore` returns false. `evict_session` drops the session state and releases its corpus bytes.
 `register(session, dict)` shall validate the dictionary size with the bomb detector (`Error::InvalidDictionary(DictionaryError::Rejected)` on rejection) and set it if none exists.
 
 ### FR-008 Dictionary eviction
-Session state shall be evicted after `SESSION_TTL` = 30 min of inactivity by a background task spawned in `new` when a Tokio runtime is present (interval `SESSION_CLEANUP_INTERVAL` = 5 min, holds only `Weak` references so it stops when the store drops); without a runtime a `warn!` is logged and no task starts. `cleanup_expired(ttl)` runs one pass manually and resynchronizes the global byte counter. `release_corpus_bytes` saturates instead of wrapping; millisecond clocks and TTLs convert with `u64::try_from(..).unwrap_or(u64::MAX)`, so a TTL beyond `u64` milliseconds evicts nothing (#762).
+Session state shall be evicted on session close (`evict_session`) and after `SESSION_TTL` = 30 min of inactivity by a background task spawned in `new` when a Tokio runtime is present (interval `SESSION_CLEANUP_INTERVAL` = 5 min, holds only `Weak` references so it stops when the store drops); without a runtime a `warn!` is logged and no task starts. `cleanup_expired(ttl)` runs one pass manually and resynchronizes the global byte counter. `release_corpus_bytes` saturates instead of wrapping; millisecond clocks and TTLs convert with `u64::try_from(..).unwrap_or(u64::MAX)`, so a TTL beyond `u64` milliseconds evicts nothing (#762).
 
 ## 4. Non-Functional Requirements
 - NFR-MEM-001: event log at most about 10 000 entries; channel at most 1000 messages and 16 MiB; dictionary corpus at most 128 MiB process-wide and 32 MiB per session (`N_TRAIN * 1 MiB`).
@@ -109,8 +110,8 @@ Session state shall be evicted after `SESSION_TTL` = 30 min of inactivity by a b
 
 ## 9. Open Questions
 - `StoredEvent.session_id` is always `Some`.
-- Callbacks run inline in `publish`; a panicking or slow callback breaks or stalls publishing; in `publish_batch` they run on rayon worker threads from inside an async task (blocks the executor thread for the batch duration).
-- The `DictionaryStore` port is not feature-gated and returns `DomainResult` (#605); it lacks a remove method (`TODO(#144 follow-up)` in `dictionary_store.rs`).
+- Callbacks run inline in `publish` and `publish_batch`; a panicking or slow callback breaks or stalls publishing.
+- The `DictionaryStore` port is not feature-gated and returns `DomainResult` (#605).
 - `InMemoryDictionaryStore::register` is public but only tests call it (`handlers/dictionary.rs` test); the production path is training only.
 
 ## 10. See Also

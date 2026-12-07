@@ -24,7 +24,6 @@ fn pool_with(total: usize, ttl_secs: u64) -> BufferPool {
     config.buffers.max_total_memory = total;
     config.buffers.max_buffer_size = total;
     config.buffers.buffer_ttl_secs = ttl_secs;
-    config.sessions.max_session_data_size = total;
     BufferPool::with_security_config(config.validated().expect("consistent config"))
 }
 
@@ -98,7 +97,7 @@ fn dropping_a_buffer_retains_it_and_reuse_keeps_the_live_bytes() {
         .acquire(BufferSize::Large)
         .expect("reuse never fails on the budget");
     assert_eq!(live(&pool), 2 * LARGE);
-    assert_eq!(pool.stats().unwrap().cache_hits, 1);
+    assert_eq!(pool.stats().cache_hits, 1);
     drop((second, reused));
 }
 
@@ -137,11 +136,7 @@ fn acquire_drop_acquire_is_a_cache_hit_on_every_preset() {
 fn a_buffer_grown_while_checked_out_is_freed_on_drop() {
     let pool = pool_with(8 * 1024 * 1024, 300);
     let mut buffer = pool.acquire(BufferSize::Large).unwrap();
-    buffer
-        .buffer_mut()
-        .expect("buffer present")
-        .reserve(1024 * 1024)
-        .expect("grows");
+    buffer.reserve(1024 * 1024).expect("grows");
     assert!(buffer.capacity() > LARGE);
 
     drop(buffer);
@@ -152,7 +147,7 @@ fn a_buffer_grown_while_checked_out_is_freed_on_drop() {
         "a buffer that left its size class is not retained"
     );
     let _next = pool.acquire(BufferSize::Large).unwrap();
-    let stats = pool.stats().unwrap();
+    let stats = pool.stats();
     assert_eq!((stats.cache_hits, stats.cache_misses), (0, 2));
 }
 
@@ -163,12 +158,12 @@ fn pool_stats_report_real_memory_even_when_tracking_is_off() {
         .map(|_| pool.acquire(BufferSize::XLarge).unwrap())
         .collect();
 
-    let stats = pool.stats().unwrap();
+    let stats = pool.stats();
     assert_eq!(stats.current_memory_usage, 3 * XLARGE);
     assert_eq!(stats.peak_memory_usage, 3 * XLARGE);
 
     drop(held);
-    let stats = pool.stats().unwrap();
+    let stats = pool.stats();
     assert_eq!(stats.current_memory_usage, live(&pool));
     assert_eq!(stats.peak_memory_usage, 3 * XLARGE);
 }
@@ -183,11 +178,11 @@ fn cleanup_releases_the_live_bytes_of_expired_buffers() {
     assert_eq!(live(&pool), 2 * XLARGE);
 
     sleep(Duration::from_millis(1200));
-    let cleaned = pool.cleanup().unwrap();
+    let cleaned = pool.cleanup();
 
     assert_eq!(cleaned.freed_buffers, 2);
     assert_eq!(live(&pool), 0);
-    let stats = pool.stats().unwrap();
+    let stats = pool.stats();
     assert_eq!(stats.current_memory_usage, 0);
     assert_eq!(stats.peak_memory_usage, 2 * XLARGE);
 }

@@ -107,54 +107,24 @@ fn zero_max_object_keys(c: &mut SecurityConfig) {
 fn zero_max_array_length(c: &mut SecurityConfig) {
     c.json.max_array_length = 0;
 }
-fn zero_max_pool_size(c: &mut SecurityConfig) {
-    c.buffers.max_pool_size = 0;
-}
 fn zero_buffer_ttl(c: &mut SecurityConfig) {
     c.buffers.buffer_ttl_secs = 0;
 }
 fn zero_buffers_per_bucket(c: &mut SecurityConfig) {
     c.buffers.max_buffers_per_bucket = 0;
 }
-fn zero_concurrent_connections(c: &mut SecurityConfig) {
-    c.network.max_concurrent_connections = 0;
-}
 fn zero_connection_timeout(c: &mut SecurityConfig) {
     c.network.connection_timeout_secs = 0;
-}
-fn zero_requests_per_second(c: &mut SecurityConfig) {
-    c.network.max_requests_per_second = 0;
-}
-fn zero_window_duration(c: &mut SecurityConfig) {
-    c.network.rate_limiting.window_duration_secs = 0;
-}
-fn zero_connections_per_ip(c: &mut SecurityConfig) {
-    c.network.rate_limiting.max_connections_per_ip = 0;
-}
-fn zero_session_timeout(c: &mut SecurityConfig) {
-    c.sessions.session_timeout_secs = 0;
 }
 
 #[test]
 fn test_validate_zero_field_rejected_as_must_be_positive() {
-    let cases: [(&str, Mutator); 11] = [
+    let cases: [(&str, Mutator); 5] = [
         ("json.max_object_keys", zero_max_object_keys),
         ("json.max_array_length", zero_max_array_length),
-        ("buffers.max_pool_size", zero_max_pool_size),
         ("buffers.buffer_ttl_secs", zero_buffer_ttl),
         ("buffers.max_buffers_per_bucket", zero_buffers_per_bucket),
-        (
-            "network.max_concurrent_connections",
-            zero_concurrent_connections,
-        ),
         ("network.connection_timeout_secs", zero_connection_timeout),
-        ("network.max_requests_per_second", zero_requests_per_second),
-        ("rate_limiting.window_duration_secs", zero_window_duration),
-        (
-            "rate_limiting.max_connections_per_ip",
-            zero_connections_per_ip,
-        ),
-        ("sessions.session_timeout_secs", zero_session_timeout),
     ];
     for (name, mutate) in cases {
         let mut config = SecurityConfig::default();
@@ -181,16 +151,6 @@ fn test_validate_buffer_larger_than_total_memory_rejected() {
 fn test_validate_websocket_frame_larger_than_json_input_rejected() {
     let mut config = SecurityConfig::default();
     config.network.max_websocket_frame_size = config.json.max_input_size * 2;
-    assert_matches!(
-        config.validate(),
-        Err(ConfigError::InconsistentBounds { .. })
-    );
-}
-
-#[test]
-fn test_validate_session_data_larger_than_total_memory_rejected() {
-    let mut config = SecurityConfig::default();
-    config.sessions.max_session_data_size = usize::MAX;
     assert_matches!(
         config.validate(),
         Err(ConfigError::InconsistentBounds { .. })

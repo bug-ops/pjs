@@ -24,13 +24,13 @@ code:
   - crates/pjs-core/src/infrastructure/http/middleware.rs
   - crates/pjs-core/src/infrastructure/http/auth.rs
   - crates/pjs-core/src/security/rate_limit.rs
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # HTTP middleware stack: layers, rate limiting, auth, security headers
 
 > [!info] Status
-> `partial`: the wired stack (timeouts, concurrency cap, body limit, CORS, security headers, per-IP rate limit, API-key auth) is implemented. Several public middleware types in `middleware.rs` are not wired into any router (see Open Questions), and `JwtAuthLayer` exists but cannot be passed to the router constructors (apply it on the caller's router).
+> `partial`: the wired stack (timeouts, concurrency cap, body limit, CORS, security headers, per-IP rate limit, API-key auth) is implemented. Several public middleware types in `middleware.rs` are not wired into any router (see Open Questions).
 
 ## Overview
 
@@ -72,7 +72,7 @@ The concurrency permit is released when the handler returns its `Response`, so i
 When a `RateLimitMiddleware` is supplied, the stack shall key requests by client IP via `ConnectInfo<SocketAddr>` (canonicalised with `to_canonical`), consult `ClientRateLimiter::check_request`, and:
 
 - on success add `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset` (epoch seconds) to the response;
-- on `LimitExceeded` return `429` with JSON `{"error":"Too Many Requests","message":..,"retry_after":N}`, `Retry-After: N` (seconds, rounded up, minimum 1) and the `X-RateLimit-*` headers;
+- on `LimitExceeded` return `429` with JSON `{"error":"Too Many Requests","message":..,"retry_after":N}`, `Retry-After: N` (seconds, rounded up, minimum 1) and the `X-RateLimit-*` headers (these and `Retry-After` are CORS-exposed);
 - on `CapacityExceeded` (tracked-client table full, `MAX_TRACKED_CLIENTS` = 100 000) return `503 Service Unavailable` with `Retry-After` equal to the cleanup interval (300 s) and without `X-RateLimit-*` headers.
 
 `RateLimitMiddleware::new` takes `security::RateLimitConfig` (only `max_requests_per_window` 100 and `window_duration` 60 s apply to HTTP); there is no separate HTTP `RateLimitConfig` (removed in #704) and the 60 s default window lives only in `security`. `RateLimitMiddleware::new` spawns a periodic cleanup task (default 300 s) when inside a Tokio runtime; `from_limiter` shares an existing `Arc<ClientRateLimiter>`.
@@ -83,11 +83,11 @@ By default `X-Forwarded-For` and `X-Real-IP` shall be ignored. When `TrustedProx
 
 ### FR-006 API-key authentication
 
-`ApiKeyAuthLayer::new(ApiKeyConfig)` shall accept a request only if its token matches a configured key. Token sources, first match wins: `Authorization: Bearer <token>`, then `X-PJS-API-Key`. Keys are stored as HMAC-SHA256 tags under a per-process random 32-byte key; comparison tags the candidate and ORs `ConstantTimeEq` results over the whole list (no early exit, fixed 32-byte width). Failure returns `401` with JSON `{"error":"Unauthorized"}`. `OPTIONS` requests pass through unauthenticated. `ApiKeyConfig::new(&[&str])` errors: `EmptyKeyList`, `WhitespaceInKey`, `RngFailure(getrandom::Error)`. `ApiKeyConfig`'s `Debug` redacts keys and the HMAC seed.
+`ApiKeyAuthLayer::new(ApiKeyConfig)` shall accept a request only if its token matches a configured key. Token sources, first match wins: `Authorization: Bearer <token>`, then `X-PJS-API-Key`. Keys are stored as HMAC-SHA256 tags under a per-process random 32-byte key; comparison tags the candidate and ORs `ConstantTimeEq` results over the whole list (no early exit, fixed 32-byte width). Failure returns `401` with JSON `{"error":"Unauthorized"}` and `WWW-Authenticate: Bearer`. The HMAC key is zeroized on drop; the service and Bearer extractor are shared with FR-007 ([[007-http-auth-middleware/spec|007]] FR-009). `OPTIONS` requests pass through unauthenticated. `ApiKeyConfig::new(&[&str])` errors: `EmptyKeyList`, `WhitespaceInKey`, `RngFailure(getrandom::Error)`. `ApiKeyConfig`'s `Debug` redacts keys and the HMAC seed.
 
 ### FR-007 Token authentication (`JwtAuthLayer<V: TokenVerifier>`)
 
-`JwtAuthLayer<V: TokenVerifier>` (compiled with `http-server`) shall validate `Authorization: Bearer <token>` through the open `TokenVerifier` trait; failure returns the same 401 body; `OPTIONS` passes. The `jsonwebtoken` adapter `JsonWebTokenVerifier<C>` (feature `http-auth-jwt`) takes a caller-supplied `DecodingKey` and `Validation`; claims are discarded (details in [[007-http-auth-middleware/spec|007]]). With `http-auth-ml-dsa`, `MlDsaVerifier` is an alternative `TokenVerifier` for RFC 9964 ML-DSA tokens. Status: implemented as a standalone tower layer; not accepted by `create_pjs_router_with_auth*` (typed to `ApiKeyAuthLayer`), so it must be applied manually.
+`JwtAuthLayer<V: TokenVerifier>` (compiled with `http-server`) shall validate `Authorization: Bearer <token>` through the open `TokenVerifier` trait; failure returns the same 401 body; `OPTIONS` passes. The `jsonwebtoken` adapter `JsonWebTokenVerifier<C>` (feature `http-auth-jwt`) takes a caller-supplied `DecodingKey` and `Validation`; claims are discarded (details in [[007-http-auth-middleware/spec|007]]). With `http-auth-ml-dsa`, `MlDsaVerifier` is an alternative `TokenVerifier` for RFC 9964 ML-DSA tokens. Status: done; `create_pjs_router_with_auth*` accept it, so it sits inside CORS, security headers and rate limiting (#870).
 
 ## Non-Functional Requirements
 

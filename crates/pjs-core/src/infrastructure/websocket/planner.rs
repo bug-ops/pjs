@@ -26,8 +26,11 @@ use crate::{
     domain::{JsonPath, PathSegment, Priority, SessionId},
     error::PlanError,
 };
+use pjson_rs_domain::services::{
+    PriorityHeuristicConfig, ValueShape, compute_root_member_priority,
+};
 use serde_json::{Map, Value};
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::LazyLock, time::Duration};
 
 /// Cumulative byte budget of one connection's outgoing channel, and therefore
 /// the largest message the planner may produce.
@@ -50,6 +53,10 @@ const MAX_PATCH_VALUE_DEPTH: usize = 123;
 /// Deepest container nesting the measuring pass will recurse into; documents
 /// nested deeper are refused before they can exhaust the stack.
 const MEASURE_DEPTH_CAP: usize = MAX_PATCH_PATH_DEPTH + 2;
+
+/// Default rules, built once: constructing them allocates every field name.
+static HEURISTIC: LazyLock<PriorityHeuristicConfig> =
+    LazyLock::new(PriorityHeuristicConfig::default);
 
 /// Validated planning parameters derived from [`StreamOptions`].
 #[derive(Debug, Clone)]
@@ -76,12 +83,16 @@ impl From<&StreamOptions> for PlanOptions {
 }
 
 impl PlanOptions {
-    fn priority_of(&self, key: &str) -> Priority {
+    /// Priority of the top-level entry `key`: its mapping, else the heuristic
+    /// shared with the other transports.
+    fn priority_of(&self, key: &str, value: &Value) -> Priority {
         self.priority_mapping
             .as_ref()
             .and_then(|mapping| mapping.get(key))
             .copied()
-            .unwrap_or(Priority::HIGH)
+            .unwrap_or_else(|| {
+                compute_root_member_priority(&HEURISTIC, key, ValueShape::from(value))
+            })
     }
 }
 
@@ -165,8 +176,10 @@ const ELEMENT_COST: usize = 3;
 /// shapes: a root entry costs about 38 + 3 byte-equivalents of 3.6 ns. Binding
 /// shapes: flat objects of floats first, then of `"v"` strings; at 21 the
 /// float shapes planned up to 1.5x slower than the reference at the flip point.
-/// 38 keeps every shape within 1.06x and the 16 KiB reference inline.
-const ROOT_ENTRY_COST: usize = 38;
+/// 38 kept every shape within 1.06x; ranking each entry with the priority
+/// heuristic (#875) made flat objects 9-12% slower per entry, hence 44 (scaled
+/// from bench per-entry times, not re-probed). The 16 KiB reference stays inline.
+const ROOT_ENTRY_COST: usize = 44;
 
 /// Extra weight of one non-empty array or object below the document root.
 ///
@@ -740,7 +753,7 @@ impl Planner<'_> {
                 let here = cursor;
                 cursor = self.info(&value, here).1;
                 Entry {
-                    priority: self.options.priority_of(&key),
+                    priority: self.options.priority_of(&key, &value),
                     key,
                     value,
                     cursor: here,
@@ -974,6 +987,7 @@ mod tests {
     use super::*;
     use crate::infrastructure::websocket::protocol::{MaxFrameSize, apply_patch};
     use core::assert_matches;
+    use pjson_rs_domain::services::compute_priority;
     use serde_json::json;
     use std::num::NonZeroU32;
 
@@ -1130,6 +1144,41 @@ mod tests {
                 merged.extend(entries);
             }
             assert_eq!(Value::Object(merged), data);
+        }
+    }
+
+    #[test]
+    fn test_unmapped_keys_use_the_shared_priority_heuristic() {
+        let data = json!({"id": 1, "name": "n", "analytics": {"logs": ["a"]}, "reviews": [1]});
+        let mut options = options(Framing::Patch, 4096);
+        options.priority_mapping = Some(HashMap::from([("reviews".into(), Priority::CRITICAL)]));
+        let plan = plan_stream(SessionId::new(), data.clone(), &options).unwrap();
+
+        let mut delivered = HashMap::new();
+        for message in decode(&plan) {
+            let WsMessage::StreamPatch {
+                priority, patches, ..
+            } = message
+            else {
+                panic!("expected StreamPatch");
+            };
+            for patch in patches {
+                let WirePatch::Merge { entries, .. } = patch else {
+                    panic!("expected Merge");
+                };
+                delivered.extend(entries.into_iter().map(|(key, _)| (key, priority)));
+            }
+        }
+
+        let heuristic = PriorityHeuristicConfig::default();
+        for (key, value) in data.as_object().unwrap() {
+            let expected = if key == "reviews" {
+                Priority::CRITICAL
+            } else {
+                let path = JsonPath::root().append_key(key);
+                compute_priority(&heuristic, &path, ValueShape::from(value))
+            };
+            assert_eq!(delivered[key], expected, "{key}");
         }
     }
 

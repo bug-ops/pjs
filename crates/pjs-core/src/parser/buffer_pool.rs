@@ -14,6 +14,8 @@ use dashmap::DashMap;
 use simd_aligned::SimdAligned;
 use std::{
     mem::{self, MaybeUninit},
+    num::NonZeroUsize,
+    ops::{Deref, DerefMut},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -99,7 +101,7 @@ pub struct PoolConfig {
     /// Enable/disable pool statistics tracking
     track_stats: bool,
     /// Alignment for SIMD operations (typically 32 or 64 bytes)
-    simd_alignment: usize,
+    simd_alignment: SimdAlignment,
     /// Security validator for buffer validation
     validator: SecurityValidator,
 }
@@ -210,10 +212,10 @@ impl BufferPool {
                 DomainError::SecurityViolation(crate::error::ErrorChain(&e).to_string())
             })?;
 
-        let (alignment, class_bytes) = class_layout(size as usize, self.config.simd_alignment)?;
+        let class_bytes = class_capacity(size as usize, self.config.simd_alignment)?;
         let policy = ReturnPolicy {
             class_bytes,
-            alignment,
+            alignment: self.config.simd_alignment.get(),
             max_buffers_per_bucket: self.config.max_buffers_per_bucket,
         };
 
@@ -313,7 +315,7 @@ impl BufferPool {
     }
 
     /// Perform cleanup of old unused buffers
-    pub fn cleanup(&self) -> DomainResult<CleanupStats> {
+    pub fn cleanup(&self) -> CleanupStats {
         self.cleanup_at(Instant::now())
     }
 
@@ -321,7 +323,7 @@ impl BufferPool {
     ///
     /// A buffer is freed when its age is strictly greater than the TTL; an empty
     /// bucket is dropped once its age reaches the TTL.
-    fn cleanup_at(&self, now: Instant) -> DomainResult<CleanupStats> {
+    fn cleanup_at(&self, now: Instant) -> CleanupStats {
         let mut freed_buffers = 0;
         let mut freed_memory = 0;
 
@@ -341,20 +343,20 @@ impl BufferPool {
             self.stats.lock().cleanup_count += 1;
         }
 
-        Ok(CleanupStats {
+        CleanupStats {
             freed_buffers,
             freed_memory,
-        })
+        }
     }
 
     /// Get current pool statistics
     ///
     /// The memory counters are always real, whether or not `track_stats` is enabled.
-    pub fn stats(&self) -> DomainResult<PoolStats> {
+    pub fn stats(&self) -> PoolStats {
         let mut stats = self.stats.lock().clone();
         stats.current_memory_usage = self.budget.live();
         stats.peak_memory_usage = self.budget.peak();
-        Ok(stats)
+        stats
     }
 
     /// Bytes handed out plus bytes retained idle, as charged against `max_total_memory`
@@ -370,13 +372,13 @@ impl BufferPool {
         size: BufferSize,
         policy: ReturnPolicy,
     ) -> PooledBuffer {
-        PooledBuffer::new(
+        PooledBuffer {
             buffer,
-            Arc::clone(&self.pools),
-            Arc::clone(&self.budget),
+            pool: Arc::clone(&self.pools),
+            budget: Arc::clone(&self.budget),
             size,
             policy,
-        )
+        }
     }
 
     fn record_acquire(&self, cache_hit: bool) {
@@ -429,43 +431,20 @@ impl BufferSize {
     }
 }
 
-/// Validate `alignment` and return the effective alignment with `capacity` rounded up to it
+/// `capacity` rounded up to `alignment`, never less than one alignment unit
 ///
 /// Shared by [`AlignedBuffer::new`] and the pool's budget accounting so a buffer's
 /// charged size always equals its allocated capacity.
-fn class_layout(capacity: usize, alignment: usize) -> DomainResult<(usize, usize)> {
-    // Validate alignment is power of 2 and reasonable
-    if !alignment.is_power_of_two() {
-        return Err(DomainError::InvalidInput(format!(
-            "Alignment {} is not a power of 2",
-            alignment
-        )));
-    }
-
-    // Validate alignment is not too large (max 4096 bytes for page alignment)
-    if alignment > 4096 {
-        return Err(DomainError::InvalidInput(format!(
-            "Alignment {} exceeds maximum of 4096",
-            alignment
-        )));
-    }
-
-    // Minimum alignment should be at least size of usize for proper alignment
-    let alignment = alignment.max(mem::align_of::<usize>());
-
-    // Align capacity to SIMD boundaries. `capacity + alignment - 1` can overflow `usize`
-    // when `capacity` is near `usize::MAX`; wrapping would silently mask `aligned_capacity`
-    // down to a small value instead of surfacing the out-of-range request as an error.
-    let rounded = capacity.checked_add(alignment - 1).ok_or_else(|| {
-        DomainError::InvalidInput(format!(
-            "Capacity {} overflows when rounding to alignment {}",
-            capacity, alignment
-        ))
-    })?;
-    let aligned_capacity = rounded & !(alignment - 1);
-
-    // Ensure minimum capacity for safety
-    Ok((alignment, aligned_capacity.max(alignment)))
+fn class_capacity(capacity: usize, alignment: SimdAlignment) -> DomainResult<usize> {
+    let alignment = alignment.get();
+    let rounded = capacity
+        .checked_next_multiple_of(alignment)
+        .ok_or_else(|| {
+            DomainError::InvalidInput(format!(
+                "Capacity {capacity} overflows when rounding to alignment {alignment}"
+            ))
+        })?;
+    Ok(rounded.max(alignment))
 }
 
 impl AlignedBuffer {
@@ -473,13 +452,13 @@ impl AlignedBuffer {
     ///
     /// # Arguments
     /// * `capacity` - Minimum capacity in bytes
-    /// * `alignment` - Required alignment (must be power of 2)
+    /// * `alignment` - Required alignment
     ///
     /// # Errors
-    /// [`DomainError::InvalidInput`] for an invalid alignment or a capacity that cannot be
-    /// laid out; [`DomainError::ResourceExhausted`] when the allocation fails.
-    pub fn new(capacity: usize, alignment: usize) -> DomainResult<Self> {
-        let (alignment, aligned_capacity) = class_layout(capacity, alignment)?;
+    /// [`DomainError::InvalidInput`] for a capacity that cannot be laid out;
+    /// [`DomainError::ResourceExhausted`] when the allocation fails.
+    pub fn new(capacity: usize, alignment: SimdAlignment) -> DomainResult<Self> {
+        let aligned_capacity = class_capacity(capacity, alignment)?;
         let mut bytes = Vec::new_in(SimdAligned::new(alignment));
         grow_exact(&mut bytes, aligned_capacity)?;
 
@@ -493,17 +472,17 @@ impl AlignedBuffer {
 
     /// Create an aligned buffer with specific SIMD level
     pub fn new_sse(capacity: usize) -> DomainResult<Self> {
-        Self::new(capacity, 16) // SSE requires 16-byte alignment
+        Self::new(capacity, SimdType::Sse.into())
     }
 
     /// Create an aligned buffer for AVX2 operations
     pub fn new_avx2(capacity: usize) -> DomainResult<Self> {
-        Self::new(capacity, 32) // AVX2 requires 32-byte alignment
+        Self::new(capacity, SimdType::Avx2.into())
     }
 
     /// Create an aligned buffer for AVX-512 operations
     pub fn new_avx512(capacity: usize) -> DomainResult<Self> {
-        Self::new(capacity, 64) // AVX-512 requires 64-byte alignment
+        Self::new(capacity, SimdType::Avx512.into())
     }
 
     /// Get mutable slice to buffer data
@@ -525,9 +504,9 @@ impl AlignedBuffer {
     ///
     /// # Examples
     /// ```
-    /// use pjson_rs::parser::buffer_pool::AlignedBuffer;
+    /// use pjson_rs::parser::buffer_pool::{AlignedBuffer, SimdType};
     ///
-    /// let mut buffer = AlignedBuffer::new(64, 32).unwrap();
+    /// let mut buffer = AlignedBuffer::new(64, SimdType::Avx2.into()).unwrap();
     /// for (dst, src) in buffer.spare_capacity_mut().iter_mut().zip(b"abc") {
     ///     dst.write(*src);
     /// }
@@ -638,6 +617,15 @@ impl AlignedBuffer {
         self.bytes.as_mut_ptr()
     }
 
+    /// A zero-capacity buffer of the same alignment; never allocates
+    fn unallocated(&self) -> Self {
+        Self {
+            bytes: Vec::new_in(*self.bytes.allocator()),
+            created_at: self.created_at,
+            last_used: self.last_used,
+        }
+    }
+
     /// Alignment the allocation was requested with
     fn alignment(&self) -> usize {
         self.bytes.allocator().align()
@@ -665,14 +653,7 @@ impl AlignedBuffer {
 
     /// Verify buffer is suitable for specific SIMD instruction set
     pub fn is_simd_compatible(&self, simd_type: SimdType) -> bool {
-        let required_alignment = match simd_type {
-            SimdType::Sse => 16,
-            SimdType::Avx2 => 32,
-            SimdType::Avx512 => 64,
-            SimdType::Neon => 16,
-        };
-
-        self.actual_alignment() >= required_alignment
+        self.actual_alignment() >= SimdAlignment::from(simd_type).get()
     }
 }
 
@@ -687,6 +668,58 @@ pub enum SimdType {
     Avx512,
     /// ARM NEON instructions (16-byte alignment)
     Neon,
+}
+
+/// A usable allocation alignment: a power of two no larger than 4096 bytes
+///
+/// Validating once here means no allocation or pool path has to re-check it. Values
+/// below the pointer alignment are raised to it.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs::parser::buffer_pool::{SimdAlignment, SimdType};
+///
+/// assert_eq!(SimdAlignment::from(SimdType::Avx512).get(), 64);
+/// assert!(SimdAlignment::try_from(48).is_err());
+/// assert!(SimdAlignment::try_from(8192).is_err());
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SimdAlignment(NonZeroUsize);
+
+impl SimdAlignment {
+    const MAX: usize = 4096;
+
+    /// The alignment in bytes
+    pub const fn get(self) -> usize {
+        self.0.get()
+    }
+}
+
+impl TryFrom<usize> for SimdAlignment {
+    type Error = DomainError;
+
+    fn try_from(value: usize) -> DomainResult<Self> {
+        NonZeroUsize::new(value)
+            .filter(|v| v.is_power_of_two() && v.get() <= Self::MAX)
+            .map(|v| Self(v.max(const { NonZeroUsize::new(align_of::<usize>()).unwrap() })))
+            .ok_or_else(|| {
+                DomainError::InvalidInput(format!(
+                    "Alignment {value} is not a power of 2 up to {}",
+                    Self::MAX
+                ))
+            })
+    }
+}
+
+impl From<SimdType> for SimdAlignment {
+    fn from(simd_type: SimdType) -> Self {
+        Self(match simd_type {
+            SimdType::Sse | SimdType::Neon => const { NonZeroUsize::new(16).unwrap() },
+            SimdType::Avx2 => const { NonZeroUsize::new(32).unwrap() },
+            SimdType::Avx512 => const { NonZeroUsize::new(64).unwrap() },
+        })
+    }
 }
 
 /// Grow `bytes` to exactly `capacity` bytes (a multiple of its alignment)
@@ -710,60 +743,46 @@ fn grow_exact(bytes: &mut Vec<u8, SimdAligned>, capacity: usize) -> DomainResult
         })
 }
 
-/// RAII wrapper for pooled buffer that returns buffer to pool on drop
+/// RAII guard of a checked-out buffer that returns it to the pool on drop
+///
+/// Dereferences to [`AlignedBuffer`], so a held guard always gives access to a buffer.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs::parser::{BufferPool, BufferSize};
+///
+/// let pool = BufferPool::new();
+/// let mut buffer = pool.acquire(BufferSize::Small).unwrap();
+/// buffer.extend_from_slice(b"{}").unwrap();
+/// assert_eq!(buffer.as_slice(), b"{}");
+/// ```
 pub struct PooledBuffer {
-    buffer: Option<AlignedBuffer>,
+    buffer: AlignedBuffer,
     pool: Arc<DashMap<BufferSize, BufferBucket>>,
     budget: Arc<MemoryBudget>,
     size: BufferSize,
     policy: ReturnPolicy,
 }
 
-impl PooledBuffer {
-    fn new(
-        buffer: AlignedBuffer,
-        pool: Arc<DashMap<BufferSize, BufferBucket>>,
-        budget: Arc<MemoryBudget>,
-        size: BufferSize,
-        policy: ReturnPolicy,
-    ) -> Self {
-        Self {
-            buffer: Some(buffer),
-            pool,
-            budget,
-            size,
-            policy,
-        }
-    }
+impl Deref for PooledBuffer {
+    type Target = AlignedBuffer;
 
-    /// Get mutable reference to buffer
-    pub fn buffer_mut(&mut self) -> Option<&mut AlignedBuffer> {
-        self.buffer.as_mut()
+    fn deref(&self) -> &AlignedBuffer {
+        &self.buffer
     }
+}
 
-    /// Get immutable reference to buffer
-    pub fn buffer(&self) -> Option<&AlignedBuffer> {
-        self.buffer.as_ref()
-    }
-
-    /// Get buffer capacity
-    pub fn capacity(&self) -> usize {
-        self.buffer.as_ref().map(|b| b.capacity()).unwrap_or(0)
-    }
-
-    /// Clear buffer contents
-    pub fn clear(&mut self) {
-        if let Some(buffer) = &mut self.buffer {
-            buffer.clear();
-        }
+impl DerefMut for PooledBuffer {
+    fn deref_mut(&mut self) -> &mut AlignedBuffer {
+        &mut self.buffer
     }
 }
 
 impl Drop for PooledBuffer {
     fn drop(&mut self) {
-        let Some(mut buffer) = self.buffer.take() else {
-            return;
-        };
+        let placeholder = self.buffer.unallocated();
+        let mut buffer = mem::replace(&mut self.buffer, placeholder);
         buffer.clear(); // Clear contents before returning to pool
 
         // Compare the allocator alignment, never `actual_alignment()` (address-derived,
@@ -808,7 +827,7 @@ impl PoolConfig {
     /// Create configuration optimized for SIMD operations
     pub fn simd_optimized() -> Self {
         let mut config = Self::from(&ValidatedSecurityConfig::high_throughput());
-        config.simd_alignment = 64; // AVX-512 alignment
+        config.simd_alignment = SimdAlignment::from(SimdType::Avx512);
         config
     }
 
@@ -827,15 +846,7 @@ impl PoolConfig {
 
 impl Default for PoolConfig {
     fn default() -> Self {
-        let security_config = ValidatedSecurityConfig::default();
-        Self {
-            max_buffers_per_bucket: security_config.buffers.max_buffers_per_bucket,
-            max_total_memory: security_config.buffers.max_total_memory,
-            buffer_ttl: security_config.buffer_ttl(),
-            track_stats: true,
-            simd_alignment: 32, // AVX2 alignment
-            validator: SecurityValidator::new(security_config),
-        }
+        Self::from(&ValidatedSecurityConfig::default())
     }
 }
 
@@ -846,7 +857,7 @@ impl From<&ValidatedSecurityConfig> for PoolConfig {
             max_total_memory: security_config.buffers.max_total_memory,
             buffer_ttl: security_config.buffer_ttl(),
             track_stats: true,
-            simd_alignment: 32, // AVX2 alignment
+            simd_alignment: SimdAlignment::from(SimdType::Avx2),
             validator: SecurityValidator::new(security_config.clone()),
         }
     }
@@ -918,13 +929,17 @@ mod tests {
 
     use super::*;
 
+    fn align(bytes: usize) -> SimdAlignment {
+        SimdAlignment::try_from(bytes).unwrap()
+    }
+
     const fn assert_send_sync<T: Send + Sync>() {}
     const _: () = assert_send_sync::<AlignedBuffer>();
 
     #[test]
     fn test_buffer_pool_creation() {
         let pool = BufferPool::new();
-        assert!(pool.stats().is_ok());
+        assert_eq!(pool.stats().total_allocations, 0);
     }
 
     #[test]
@@ -950,7 +965,7 @@ mod tests {
         let _buffer2 = pool.acquire(BufferSize::Small).unwrap();
 
         // Should have cache hit
-        let stats = pool.stats().unwrap();
+        let stats = pool.stats();
         assert!(stats.cache_hits > 0);
     }
 
@@ -973,7 +988,7 @@ mod tests {
         ];
 
         for (capacity, alignment, description) in test_cases {
-            let buffer = AlignedBuffer::new(capacity, alignment).unwrap();
+            let buffer = AlignedBuffer::new(capacity, align(alignment)).unwrap();
 
             // Verify pointer alignment
             let ptr_addr = buffer.as_ptr() as usize;
@@ -1015,7 +1030,7 @@ mod tests {
 
     #[test]
     fn test_buffer_operations() {
-        let mut buffer = AlignedBuffer::new(1024, 32).unwrap();
+        let mut buffer = AlignedBuffer::new(1024, align(32)).unwrap();
 
         // Test initial state
         assert_eq!(buffer.len(), 0);
@@ -1048,12 +1063,10 @@ mod tests {
     fn test_reused_buffer_exposes_no_stale_bytes() {
         let pool = BufferPool::new();
         {
-            let mut pooled = pool.acquire(BufferSize::Small).unwrap();
-            let buffer = pooled.buffer_mut().unwrap();
+            let mut buffer = pool.acquire(BufferSize::Small).unwrap();
             buffer.extend_from_slice(b"stale-contents").unwrap();
         }
-        let mut pooled = pool.acquire(BufferSize::Small).unwrap();
-        let buffer = pooled.buffer_mut().unwrap();
+        let mut buffer = pool.acquire(BufferSize::Small).unwrap();
         assert!(buffer.is_empty());
         assert!(buffer.as_slice().is_empty());
         assert!(buffer.as_mut_slice().is_empty());
@@ -1069,7 +1082,7 @@ mod tests {
 
     #[test]
     fn test_buffer_reserve() {
-        let mut buffer = AlignedBuffer::new(64, 32).unwrap();
+        let mut buffer = AlignedBuffer::new(64, align(32)).unwrap();
         let _initial_alignment = buffer.actual_alignment();
 
         // Set some length first
@@ -1107,7 +1120,7 @@ mod tests {
     fn test_reserve_rejects_capacity_exceeding_isize_max() {
         // `additional` is comfortably past isize::MAX while still passing the
         // `len.checked_add(additional)` overflow check.
-        let mut buffer = AlignedBuffer::new(64, 32).unwrap();
+        let mut buffer = AlignedBuffer::new(64, align(32)).unwrap();
 
         let result = buffer.reserve(usize::MAX - 1000);
 
@@ -1134,7 +1147,7 @@ mod tests {
         // check, but rounding it up to the next 32-byte alignment boundary produces a
         // value that still overflows past isize::MAX (without wrapping `usize` itself,
         // since `isize::MAX + 31` fits comfortably in `usize`).
-        let mut buffer = AlignedBuffer::new(64, 32).unwrap();
+        let mut buffer = AlignedBuffer::new(64, align(32)).unwrap();
 
         let result = buffer.reserve(isize::MAX as usize);
 
@@ -1153,7 +1166,7 @@ mod tests {
         // the alignment boundary can produce 0, which would silently pass a naive
         // `aligned_capacity > isize::MAX` check and reach `realloc` with `new_size == 0` —
         // itself undefined behavior. The checked addition must reject this before rounding.
-        let mut buffer = AlignedBuffer::new(64, 32).unwrap();
+        let mut buffer = AlignedBuffer::new(64, align(32)).unwrap();
 
         let result = buffer.reserve(usize::MAX);
 
@@ -1176,7 +1189,7 @@ mod tests {
         // `new_capacity + (alignment - 1)` overflows `usize` is `usize::MAX - 30`
         // (i.e. `usize::MAX - alignment + 2`). Verify the checked addition rejects
         // exactly at this boundary, not just for deep overflow like `usize::MAX`.
-        let mut buffer = AlignedBuffer::new(64, 32).unwrap();
+        let mut buffer = AlignedBuffer::new(64, align(32)).unwrap();
         let boundary_additional = usize::MAX - 30;
 
         let result = buffer.reserve(boundary_additional);
@@ -1213,7 +1226,7 @@ mod tests {
         // `capacity == usize::MAX` makes `capacity + (alignment - 1)` overflow `usize`
         // in `AlignedBuffer::new`'s rounding step; this must be rejected rather than
         // silently wrapping to a small aligned capacity.
-        let result = AlignedBuffer::new(usize::MAX, 64);
+        let result = AlignedBuffer::new(usize::MAX, align(64));
 
         assert_matches!(
             result,
@@ -1228,44 +1241,41 @@ mod tests {
         // `capacity == 0` is the ordinary "give me at least one alignment's worth" case,
         // not an overflow: `checked_add` succeeds trivially, and `.max(alignment)` clamps
         // the rounded-to-zero result up to `alignment` bytes rather than erroring.
-        let buffer = AlignedBuffer::new(0, 64).unwrap();
+        let buffer = AlignedBuffer::new(0, align(64)).unwrap();
         assert_eq!(buffer.capacity(), 64);
     }
 
     #[test]
     fn test_alignment_validation() {
-        // Test valid power-of-2 alignments
-        let valid_alignments = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096];
-
-        for &alignment in &valid_alignments {
-            let result = AlignedBuffer::new(1024, alignment);
-            assert!(result.is_ok(), "Alignment {} should be valid", alignment);
-
-            let buffer = result.unwrap();
-            assert!(
-                buffer.is_aligned(),
-                "Buffer with alignment {} should be aligned",
-                alignment
+        for shift in 0..=12 {
+            let buffer = AlignedBuffer::new(1024, align(1 << shift)).unwrap();
+            assert!(buffer.is_aligned(), "alignment {} not honoured", 1 << shift);
+        }
+        for invalid in [0, 3, 12, 17, 33, 65, 8192, usize::MAX] {
+            assert_matches!(
+                SimdAlignment::try_from(invalid),
+                Err(DomainError::InvalidInput(_))
             );
         }
+    }
 
-        // Test invalid non-power-of-2 alignments
-        let invalid_alignments = [3, 5, 6, 7, 9, 10, 11, 12, 13, 14, 15, 17, 31, 33, 63, 65];
-
-        for &alignment in &invalid_alignments {
-            let result = AlignedBuffer::new(1024, alignment);
-            assert!(result.is_err(), "Alignment {} should be invalid", alignment);
+    proptest::proptest! {
+        #[test]
+        // proptest calls getcwd, which Miri's isolation rejects; nothing unsafe is exercised here.
+        #[cfg_attr(miri, ignore)]
+        fn alignment_is_accepted_iff_power_of_two_up_to_max(value in 0_usize..20_000) {
+            proptest::prop_assert_eq!(
+                SimdAlignment::try_from(value).is_ok(),
+                value.is_power_of_two() && value <= 4096
+            );
         }
-
-        // Test too large alignment
-        assert!(AlignedBuffer::new(1024, 8192).is_err());
     }
 
     #[test]
     fn test_actual_alignment_calculation() {
         // Create buffers with different alignments and verify actual_alignment()
         for &requested_align in &[16, 32, 64] {
-            let buffer = AlignedBuffer::new(1024, requested_align).unwrap();
+            let buffer = AlignedBuffer::new(1024, align(requested_align)).unwrap();
             let actual = buffer.actual_alignment();
 
             assert!(
@@ -1301,7 +1311,7 @@ mod tests {
 
     #[test]
     fn test_zero_copy_verification() {
-        let mut buffer = AlignedBuffer::new(1024, 32).unwrap();
+        let mut buffer = AlignedBuffer::new(1024, align(32)).unwrap();
 
         // Get raw pointer before modification
         let ptr_before = buffer.as_ptr();
@@ -1348,25 +1358,23 @@ mod tests {
     fn test_cleanup_keeps_buffer_whose_age_equals_ttl() {
         let (pool, last_used, _) = pool_holding_one_small_buffer();
 
-        let stats = pool.cleanup_at(last_used + CLEANUP_TTL).unwrap();
+        let stats = pool.cleanup_at(last_used + CLEANUP_TTL);
 
         assert_eq!((stats.freed_buffers, stats.freed_memory), (0, 0));
         assert_eq!(pool.pools.get(&BufferSize::Small).unwrap().buffers.len(), 1);
-        assert_eq!(pool.stats().unwrap().cleanup_count, 1);
+        assert_eq!(pool.stats().cleanup_count, 1);
     }
 
     #[test]
     fn test_cleanup_frees_buffer_older_than_ttl_and_reports_exact_stats() {
         let (pool, last_used, capacity) = pool_holding_one_small_buffer();
-        assert_eq!(pool.stats().unwrap().current_memory_usage, capacity);
+        assert_eq!(pool.stats().current_memory_usage, capacity);
 
-        let stats = pool
-            .cleanup_at(last_used + CLEANUP_TTL + Duration::from_nanos(1))
-            .unwrap();
+        let stats = pool.cleanup_at(last_used + CLEANUP_TTL + Duration::from_nanos(1));
 
         assert_eq!(stats.freed_buffers, 1);
         assert_eq!(stats.freed_memory, capacity);
-        assert_eq!(pool.stats().unwrap().current_memory_usage, 0);
+        assert_eq!(pool.stats().current_memory_usage, 0);
         assert!(!pool.pools.contains_key(&BufferSize::Small));
     }
 
@@ -1386,11 +1394,11 @@ mod tests {
         );
 
         let just_before = CLEANUP_TTL - Duration::from_nanos(1);
-        let stats = pool.cleanup_at(accessed + just_before).unwrap();
+        let stats = pool.cleanup_at(accessed + just_before);
         assert_eq!((stats.freed_buffers, stats.freed_memory), (0, 0));
         assert!(pool.pools.contains_key(&BufferSize::Large));
 
-        pool.cleanup_at(accessed + CLEANUP_TTL).unwrap();
+        pool.cleanup_at(accessed + CLEANUP_TTL);
         assert!(!pool.pools.contains_key(&BufferSize::Large));
     }
 
@@ -1411,7 +1419,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(10));
 
         // Cleanup should free the buffer
-        let cleanup_stats = pool.cleanup().unwrap();
+        let cleanup_stats = pool.cleanup();
         assert!(cleanup_stats.freed_buffers > 0);
     }
 
@@ -1473,7 +1481,7 @@ mod tests {
         }
 
         // Only 2 buffers should be retained in the pool
-        let stats = pool.stats().unwrap();
+        let stats = pool.stats();
         assert!(stats.cache_hits <= 2, "Too many buffers retained in bucket");
     }
 
@@ -1493,7 +1501,7 @@ mod tests {
         // Test that dropping a buffer properly deallocates memory
         // This test would fail under valgrind/ASAN if there's a memory leak
         for _ in 0..100 {
-            let buffer = AlignedBuffer::new(1024, 64).unwrap();
+            let buffer = AlignedBuffer::new(1024, align(64)).unwrap();
             drop(buffer);
         }
     }
@@ -1521,7 +1529,7 @@ mod tests {
 
     #[test]
     fn test_simd_alignment_compatibility() {
-        let buffer_64 = AlignedBuffer::new(1024, 64).unwrap();
+        let buffer_64 = AlignedBuffer::new(1024, align(64)).unwrap();
 
         // 64-byte aligned buffer should be compatible with all SIMD types
         assert!(buffer_64.is_simd_compatible(SimdType::Sse)); // 16-byte requirement
@@ -1537,7 +1545,7 @@ mod tests {
         assert!(requested >= 32); // AVX2 compatible
         assert!(requested >= 64); // AVX512 compatible
 
-        let buffer_16 = AlignedBuffer::new(1024, 16).unwrap();
+        let buffer_16 = AlignedBuffer::new(1024, align(16)).unwrap();
 
         // Test that buffer reports correct requested alignment
         assert_eq!(buffer_16.alignment(), 16);
@@ -1556,7 +1564,7 @@ mod tests {
 
     #[test]
     fn test_actual_alignment_detection() {
-        let buffer = AlignedBuffer::new(1024, 64).unwrap();
+        let buffer = AlignedBuffer::new(1024, align(64)).unwrap();
 
         let actual_alignment = buffer.actual_alignment();
         assert!(
@@ -1574,35 +1582,22 @@ mod tests {
     fn test_simd_pool_configuration() {
         // Test pool with high SIMD alignment requirement
         let config = PoolConfig {
-            simd_alignment: 64, // AVX-512 alignment
+            simd_alignment: align(64),
             ..Default::default()
         };
         let pool = BufferPool::with_config(config);
 
         let buffer = pool.acquire(BufferSize::Medium).unwrap();
-        assert!(buffer.buffer().unwrap().is_aligned());
-        assert!(
-            buffer
-                .buffer()
-                .unwrap()
-                .is_simd_compatible(SimdType::Avx512)
-        );
+        assert!(buffer.is_aligned());
+        assert!(buffer.is_simd_compatible(SimdType::Avx512));
     }
 
     #[test]
     fn test_alignment_edge_cases() {
         // Test minimum alignment
-        let buffer_min = AlignedBuffer::new(64, 1).unwrap();
+        let buffer_min = AlignedBuffer::new(64, align(1)).unwrap();
         assert!(buffer_min.is_aligned());
         assert!(buffer_min.alignment() >= mem::align_of::<usize>());
-
-        // Test power-of-2 validation
-        assert!(AlignedBuffer::new(1024, 3).is_err());
-        assert!(AlignedBuffer::new(1024, 17).is_err());
-        assert!(AlignedBuffer::new(1024, 33).is_err());
-
-        // Test maximum alignment limit
-        assert!(AlignedBuffer::new(1024, 8192).is_err());
     }
 
     #[test]

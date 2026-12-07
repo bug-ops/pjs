@@ -27,7 +27,7 @@ code:
   - crates/pjs-js-client/tests/integration/wasm-parser.test.ts
   - crates/pjs-js-client/tests/integration/wasm-pkg.ts
   - crates/pjs-js-client/tests/parser/wasm-parser.test.ts
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # Spec 074: TypeScript client WASM integration
@@ -70,7 +70,7 @@ On `onComplete(stats)` the backend shall emit an additional `Complete` frame wit
 Status: done. See Open Questions (duplicate Complete frame).
 
 ### FR-006 WasmParser
-`WasmParser` shall: `initialize()` (returns `false` and stays native when `preferNative`; on load failure records `initError`, returns `false`); `parse(json)` use `PjsParser.parse` when WASM is available, else `JSON.parse`, wrapping failures in `PJSError(ParseError)`; `getImplementation()` return `'wasm'|'native'`; `stream(json, callbacks, minPriority=1)` require WASM (else `InitializationError`) and resolve on `onComplete`, reject on error; `dispose()` free the parser.
+`WasmParser` shall: `initialize()` (returns `false` and stays native when `preferNative`; on load failure records `initError`, returns `false`); `parse(json)` use `PjsParser.parse` when WASM is available, else `JSON.parse`, wrapping failures in `PJSError(ParseError)` (both paths yield plain objects with `JSON.parse` number semantics, #865); `getImplementation()` return `'wasm'|'native'`; `stream(json, callbacks, minPriority=1)` require WASM (else `InitializationError`) and resolve on `onComplete`, reject on error; `dispose()` free the parser.
 Code: `wasm-parser.ts`; `createWasmParser(options)`.
 Status: done.
 

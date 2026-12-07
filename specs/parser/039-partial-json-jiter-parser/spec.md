@@ -22,7 +22,7 @@ related:
   - "[[038-zero-copy-lazy-json-parser/spec]]"
   - "[[041-simd-features-and-global-allocator/spec]]"
   - "[[046-json-reconstruction/spec]]"
-verified: 2026-11-18
+verified: 2026-12-07
 ---
 
 # Spec 039: Partial JSON Parser (`partial-parse` feature)
@@ -77,11 +77,12 @@ Status: done.
 
 When `input.len() > JiterConfig::max_input_size` (default 100 MiB), the parser shall return `Error::LimitExceeded { kind: InputSize, actual, max }`.
 When nesting reaches `JiterConfig::max_depth` (type `MaxDepth`, default 64, ceiling `MAX_SAFE_JSON_DEPTH` = 512), the parser shall return `Error::InvalidJson` carrying jiter's `RecursionLimitExceeded` message.
+`JiterConfig: From<&ValidatedSecurityConfig>` takes `max_input_size` and `max_depth` from the validated config (#860).
 Status: done. Note: depth overflow returns `Error::InvalidJson` (see Open Questions).
 
 ### FR-039-006 Number handling
 
-Integers in `i64` range shall become `JsonData::Integer`; floats `JsonData::Float`. An integer outside `i64` shall become `JsonData::Float` via `f64` parsing of the decimal string and emit `ParseDiagnostic::BigIntLossyConversion { path, original, converted }`. `NaN`/`Infinity` are accepted only when `allow_inf_nan` is true (default false).
+Integers in `i64` range shall become `JsonData::Integer`, integers in `i64::MAX+1 ..= u64::MAX` exact `LargeUnsigned` (#830), floats `JsonData::Float`. An integer outside both ranges becomes `Float` via `f64` parsing and emits `ParseDiagnostic::BigIntLossyConversion { path, original, converted }`. `NaN`/`Infinity` are accepted only when `allow_inf_nan` is true (default false).
 Status: done.
 
 ### FR-039-007 Duplicate keys
@@ -133,7 +134,8 @@ Status: done.
 | `1.`, `1e` | `Err(Error::InvalidJson)` |
 | length > `max_input_size` | `Err(Error::LimitExceeded{InputSize})` |
 | depth >= `max_depth` | `Err(Error::InvalidJson)` (recursion limit) |
-| integer > `i64::MAX` | `Float` plus `BigIntLossyConversion` diagnostic |
+| integer in `i64::MAX+1 ..= u64::MAX` | `LargeUnsigned` |
+| integer outside `i64` and `u64` | `Float` plus `BigIntLossyConversion` diagnostic |
 
 ## Success Criteria
 

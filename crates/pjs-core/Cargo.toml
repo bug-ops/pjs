@@ -40,7 +40,6 @@ mediatype = { workspace = true, optional = true }
 mimalloc = { workspace = true, optional = true }
 parking_lot = { workspace = true }
 pjson-rs-domain = { workspace = true }
-rayon = { workspace = true }
 regex = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
@@ -115,6 +114,7 @@ http-server = [
     "dep:hyper",
     "dep:hyper-util",
     "dep:tokio-util",
+    "dep:zeroize",
 ]
 http-auth-jwt = ["http-server", "dep:jsonwebtoken"]
 http-auth-ml-dsa = ["http-server", "dep:aws-lc-rs", "dep:base64", "dep:zeroize"]

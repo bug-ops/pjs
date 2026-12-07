@@ -1,7 +1,6 @@
 //! Security configuration and limits
 
 use crate::config::{ConfigError, ValidatedSecurityConfig};
-use crate::security::compression_bomb::CompressionBombConfig;
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -116,9 +115,6 @@ pub struct BufferLimits {
     /// Maximum individual buffer size
     pub max_buffer_size: usize,
 
-    /// Maximum number of buffers in pool
-    pub max_pool_size: usize,
-
     /// Maximum total memory for all buffer pools
     pub max_total_memory: usize,
 
@@ -135,45 +131,11 @@ pub struct NetworkLimits {
     /// Maximum WebSocket frame size
     pub max_websocket_frame_size: usize,
 
-    /// Maximum number of concurrent connections
-    pub max_concurrent_connections: usize,
-
     /// Connection timeout in seconds
     pub connection_timeout_secs: u64,
 
-    /// Maximum request rate per connection (requests per second)
-    pub max_requests_per_second: u32,
-
     /// Maximum payload size for HTTP requests
     pub max_http_payload_size: usize,
-
-    /// Rate limiting configuration
-    pub rate_limiting: RateLimitingConfig,
-
-    /// Compression bomb protection configuration
-    pub compression_bomb: CompressionBombConfig,
-}
-
-/// Rate limiting configuration for DoS protection
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RateLimitingConfig {
-    /// Maximum requests per time window per IP
-    pub max_requests_per_window: u32,
-
-    /// Time window for rate limiting in seconds
-    pub window_duration_secs: u64,
-
-    /// Maximum concurrent connections per IP
-    pub max_connections_per_ip: usize,
-
-    /// Maximum WebSocket messages per second per connection
-    pub max_messages_per_second: u32,
-
-    /// Burst allowance (extra messages above rate)
-    pub burst_allowance: u32,
-
-    /// Enable rate limiting
-    pub enabled: bool,
 }
 
 /// Session management security limits
@@ -184,12 +146,6 @@ pub struct SessionLimits {
 
     /// Minimum session ID length
     pub min_session_id_length: usize,
-
-    /// Session idle timeout in seconds
-    pub session_timeout_secs: u64,
-
-    /// Maximum session data size
-    pub max_session_data_size: usize,
 }
 
 impl Default for JsonLimits {
@@ -207,8 +163,7 @@ impl Default for JsonLimits {
 impl Default for BufferLimits {
     fn default() -> Self {
         Self {
-            max_buffer_size: 256 * 1024 * 1024, // 256MB
-            max_pool_size: 1000,
+            max_buffer_size: 256 * 1024 * 1024,  // 256MB
             max_total_memory: 512 * 1024 * 1024, // 512MB
             buffer_ttl_secs: 300,                // 5 minutes
             max_buffers_per_bucket: 50,
@@ -220,25 +175,8 @@ impl Default for NetworkLimits {
     fn default() -> Self {
         Self {
             max_websocket_frame_size: 16 * 1024 * 1024, // 16MB
-            max_concurrent_connections: 10_000,
             connection_timeout_secs: 30,
-            max_requests_per_second: 100,
             max_http_payload_size: 50 * 1024 * 1024, // 50MB
-            rate_limiting: RateLimitingConfig::default(),
-            compression_bomb: CompressionBombConfig::default(),
-        }
-    }
-}
-
-impl Default for RateLimitingConfig {
-    fn default() -> Self {
-        Self {
-            max_requests_per_window: 100,
-            window_duration_secs: 60,
-            max_connections_per_ip: 10,
-            max_messages_per_second: 30,
-            burst_allowance: 5,
-            enabled: true,
         }
     }
 }
@@ -248,8 +186,6 @@ impl Default for SessionLimits {
         Self {
             max_session_id_length: 128,
             min_session_id_length: 8,
-            session_timeout_secs: 3600,               // 1 hour
-            max_session_data_size: 100 * 1024 * 1024, // 100MB
         }
     }
 }
@@ -262,12 +198,11 @@ impl SecurityConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigError::MustBePositive`] when any limit, count, rate or timeout is zero,
-    /// or the compression bomb `max_ratio` is non-finite or not positive.
+    /// Returns [`ConfigError::MustBePositive`] when any limit, count or timeout is zero.
     /// Returns [`ConfigError::InconsistentBounds`] when min > max for session
     /// ID length, `max_depth` exceeds [`MAX_SAFE_JSON_DEPTH`], or a limit exceeds
-    /// the budget that contains it (`buffers.max_buffer_size` and
-    /// `sessions.max_session_data_size` against `buffers.max_total_memory`,
+    /// the budget that contains it (`buffers.max_buffer_size` against
+    /// `buffers.max_total_memory`,
     /// `network.max_websocket_frame_size` against `json.max_input_size`).
     ///
     /// # Examples
@@ -343,11 +278,6 @@ impl SecurityConfig {
             self.sessions.min_session_id_length
         );
         must_be_positive!(
-            "security.sessions",
-            "max_session_data_size",
-            self.sessions.max_session_data_size
-        );
-        must_be_positive!(
             "security.json",
             "max_object_keys",
             self.json.max_object_keys
@@ -356,11 +286,6 @@ impl SecurityConfig {
             "security.json",
             "max_array_length",
             self.json.max_array_length
-        );
-        must_be_positive!(
-            "security.buffers",
-            "max_pool_size",
-            self.buffers.max_pool_size
         );
         must_be_positive!(
             "security.buffers",
@@ -374,46 +299,9 @@ impl SecurityConfig {
         );
         must_be_positive!(
             "security.network",
-            "max_concurrent_connections",
-            self.network.max_concurrent_connections
-        );
-        must_be_positive!(
-            "security.network",
             "connection_timeout_secs",
             self.network.connection_timeout_secs
         );
-        must_be_positive!(
-            "security.network",
-            "max_requests_per_second",
-            self.network.max_requests_per_second
-        );
-        must_be_positive!(
-            "security.network.rate_limiting",
-            "window_duration_secs",
-            self.network.rate_limiting.window_duration_secs
-        );
-        must_be_positive!(
-            "security.network.rate_limiting",
-            "max_connections_per_ip",
-            self.network.rate_limiting.max_connections_per_ip
-        );
-        must_be_positive!(
-            "security.sessions",
-            "session_timeout_secs",
-            self.sessions.session_timeout_secs
-        );
-
-        must_be_positive!(
-            "security.network.rate_limiting",
-            "max_requests_per_window",
-            self.network.rate_limiting.max_requests_per_window
-        );
-        must_be_positive!(
-            "security.network.rate_limiting",
-            "max_messages_per_second",
-            self.network.rate_limiting.max_messages_per_second
-        );
-        self.network.compression_bomb.validate()?;
 
         if self.buffers.max_buffer_size > self.buffers.max_total_memory {
             return Err(ConfigError::InconsistentBounds {
@@ -425,12 +313,6 @@ impl SecurityConfig {
             return Err(ConfigError::InconsistentBounds {
                 section: "security.network",
                 message: "max_websocket_frame_size must be <= json.max_input_size",
-            });
-        }
-        if self.sessions.max_session_data_size > self.buffers.max_total_memory {
-            return Err(ConfigError::InconsistentBounds {
-                section: "security.sessions",
-                message: "max_session_data_size must be <= buffers.max_total_memory",
             });
         }
 
@@ -448,33 +330,19 @@ impl SecurityConfig {
                 max_string_length: 50 * 1024 * 1024, // 50MB
             },
             buffers: BufferLimits {
-                max_buffer_size: 1024 * 1024 * 1024, // 1GB
-                max_pool_size: 5000,
+                max_buffer_size: 1024 * 1024 * 1024,      // 1GB
                 max_total_memory: 2 * 1024 * 1024 * 1024, // 2GB
                 buffer_ttl_secs: 600,                     // 10 minutes
                 max_buffers_per_bucket: 200,
             },
             network: NetworkLimits {
                 max_websocket_frame_size: 100 * 1024 * 1024, // 100MB
-                max_concurrent_connections: 50_000,
                 connection_timeout_secs: 60,
-                max_requests_per_second: 1000,
                 max_http_payload_size: 200 * 1024 * 1024, // 200MB
-                rate_limiting: RateLimitingConfig {
-                    max_requests_per_window: 1000,
-                    window_duration_secs: 60,
-                    max_connections_per_ip: 50,
-                    max_messages_per_second: 100,
-                    burst_allowance: 20,
-                    enabled: true,
-                },
-                compression_bomb: CompressionBombConfig::high_throughput(),
             },
             sessions: SessionLimits {
                 max_session_id_length: 256,
                 min_session_id_length: 16,
-                session_timeout_secs: 7200,               // 2 hours
-                max_session_data_size: 500 * 1024 * 1024, // 500MB
             },
         }
     }
@@ -490,33 +358,19 @@ impl SecurityConfig {
                 max_string_length: 1024 * 1024, // 1MB
             },
             buffers: BufferLimits {
-                max_buffer_size: 10 * 1024 * 1024, // 10MB
-                max_pool_size: 100,
+                max_buffer_size: 10 * 1024 * 1024,  // 10MB
                 max_total_memory: 50 * 1024 * 1024, // 50MB
                 buffer_ttl_secs: 60,                // 1 minute
                 max_buffers_per_bucket: 10,
             },
             network: NetworkLimits {
                 max_websocket_frame_size: 1024 * 1024, // 1MB
-                max_concurrent_connections: 1_000,
                 connection_timeout_secs: 15,
-                max_requests_per_second: 10,
                 max_http_payload_size: 5 * 1024 * 1024, // 5MB
-                rate_limiting: RateLimitingConfig {
-                    max_requests_per_window: 20,
-                    window_duration_secs: 60,
-                    max_connections_per_ip: 2,
-                    max_messages_per_second: 5,
-                    burst_allowance: 2,
-                    enabled: true,
-                },
-                compression_bomb: CompressionBombConfig::low_memory(),
             },
             sessions: SessionLimits {
                 max_session_id_length: 64,
                 min_session_id_length: 8,
-                session_timeout_secs: 900,               // 15 minutes
-                max_session_data_size: 10 * 1024 * 1024, // 10MB
             },
         }
     }
@@ -532,33 +386,19 @@ impl SecurityConfig {
                 max_string_length: 5 * 1024 * 1024, // 5MB
             },
             buffers: BufferLimits {
-                max_buffer_size: 100 * 1024 * 1024, // 100MB
-                max_pool_size: 500,
+                max_buffer_size: 100 * 1024 * 1024,  // 100MB
                 max_total_memory: 200 * 1024 * 1024, // 200MB
                 buffer_ttl_secs: 120,                // 2 minutes
                 max_buffers_per_bucket: 25,
             },
             network: NetworkLimits {
                 max_websocket_frame_size: 10 * 1024 * 1024, // 10MB
-                max_concurrent_connections: 1_000,
                 connection_timeout_secs: 30,
-                max_requests_per_second: 50,
                 max_http_payload_size: 25 * 1024 * 1024, // 25MB
-                rate_limiting: RateLimitingConfig {
-                    max_requests_per_window: 200,
-                    window_duration_secs: 60,
-                    max_connections_per_ip: 20,
-                    max_messages_per_second: 50,
-                    burst_allowance: 10,
-                    enabled: true,
-                },
-                compression_bomb: CompressionBombConfig::default(),
             },
             sessions: SessionLimits {
                 max_session_id_length: 128,
                 min_session_id_length: 8,
-                session_timeout_secs: 1800,              // 30 minutes
-                max_session_data_size: 50 * 1024 * 1024, // 50MB
             },
         }
     }
@@ -571,11 +411,6 @@ impl SecurityConfig {
     /// Get connection timeout as Duration
     pub fn connection_timeout(&self) -> Duration {
         Duration::from_secs(self.network.connection_timeout_secs)
-    }
-
-    /// Get session timeout as Duration
-    pub fn session_timeout(&self) -> Duration {
-        Duration::from_secs(self.sessions.session_timeout_secs)
     }
 }
 
@@ -592,7 +427,7 @@ mod tests {
         // Test reasonable defaults
         assert!(config.json.max_input_size > 0);
         assert!(config.buffers.max_buffer_size > 0);
-        assert!(config.network.max_concurrent_connections > 0);
+        assert!(config.network.max_http_payload_size > 0);
         assert!(config.sessions.max_session_id_length >= config.sessions.min_session_id_length);
     }
 
@@ -685,9 +520,7 @@ mod tests {
         // High throughput should have higher limits
         assert!(config.json.max_input_size >= default.json.max_input_size);
         assert!(config.buffers.max_total_memory >= default.buffers.max_total_memory);
-        assert!(
-            config.network.max_concurrent_connections >= default.network.max_concurrent_connections
-        );
+        assert!(config.network.max_http_payload_size >= default.network.max_http_payload_size);
     }
 
     #[test]
@@ -707,7 +540,6 @@ mod tests {
 
         assert!(config.buffer_ttl().as_secs() > 0);
         assert!(config.connection_timeout().as_secs() > 0);
-        assert!(config.session_timeout().as_secs() > 0);
     }
 
     #[test]
@@ -719,44 +551,6 @@ mod tests {
             MaxDepth::new(MAX_SAFE_JSON_DEPTH).unwrap().get(),
             MAX_SAFE_JSON_DEPTH
         );
-    }
-
-    fn assert_must_be_positive(config: &SecurityConfig, expected: &str) {
-        match config.validate().unwrap_err() {
-            ConfigError::MustBePositive { field, .. } => assert_eq!(field, expected),
-            other => panic!("unexpected error: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn test_rejects_non_finite_or_non_positive_max_ratio() {
-        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -1.0] {
-            let mut config = SecurityConfig::default();
-            config.network.compression_bomb.max_ratio = bad;
-            assert_must_be_positive(&config, "max_ratio");
-        }
-    }
-
-    #[test]
-    fn test_rejects_zero_compression_bomb_sizes() {
-        let mut config = SecurityConfig::default();
-        config.network.compression_bomb.max_decompressed_size = 0;
-        assert_must_be_positive(&config, "max_decompressed_size");
-
-        let mut config = SecurityConfig::default();
-        config.network.compression_bomb.max_compressed_size = 0;
-        assert_must_be_positive(&config, "max_compressed_size");
-    }
-
-    #[test]
-    fn test_rejects_zero_rate_limits() {
-        let mut config = SecurityConfig::default();
-        config.network.rate_limiting.max_requests_per_window = 0;
-        assert_must_be_positive(&config, "max_requests_per_window");
-
-        let mut config = SecurityConfig::default();
-        config.network.rate_limiting.max_messages_per_second = 0;
-        assert_must_be_positive(&config, "max_messages_per_second");
     }
 
     #[test]

@@ -106,6 +106,23 @@ pub mod option_session_id {
     }
 }
 
+/// Serializes a [`Duration`](std::time::Duration) as whole seconds
+/// (sub-second precision is dropped).
+pub mod duration_secs {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::time::Duration;
+
+    /// Writes the duration as a `u64` number of seconds.
+    pub fn serialize<S: Serializer>(duration: &Duration, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u64(duration.as_secs())
+    }
+
+    /// Reads a `u64` number of seconds.
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Duration, D::Error> {
+        u64::deserialize(deserializer).map(Duration::from_secs)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::value_objects::{Priority, SessionId, StreamId};

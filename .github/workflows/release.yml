@@ -229,6 +229,7 @@ jobs:
         run: |
           jq '
             .name = "@pjson/wasm" |
+            .files = ((.files + ["LICENSE-MIT", "LICENSE-APACHE"]) | unique) |
             if .collaborators then .contributors = .collaborators | del(.collaborators) else . end |
             if (.repository.url | startswith("git+") | not) then
               .repository.url = ("git+" + .repository.url + ".git")
@@ -285,17 +286,13 @@ jobs:
             echo "exists=false" >> $GITHUB_OUTPUT
           fi
 
-      # Install and build from the committed lockfile before package.json is
-      # rewritten for publishing, so the shipped bundle uses reviewed versions.
+      # Install from the committed lockfile before package.json is rewritten for
+      # publishing, so the shipped bundle uses reviewed versions. The build runs
+      # after the rewrite because it embeds the package version.
       - name: Install dependencies
         if: steps.node-check.outputs.exists != 'true'
         working-directory: crates/pjs-js-client
         run: npm ci --ignore-scripts
-
-      - name: Build
-        if: steps.node-check.outputs.exists != 'true'
-        working-directory: crates/pjs-js-client
-        run: npm run build
 
       - name: Sync package metadata to release version
         if: steps.node-check.outputs.exists != 'true'
@@ -313,6 +310,16 @@ jobs:
             }
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
           '
+
+      - name: Build
+        if: steps.node-check.outputs.exists != 'true'
+        working-directory: crates/pjs-js-client
+        run: npm run build
+
+      - name: Copy license texts into the package
+        if: steps.node-check.outputs.exists != 'true'
+        working-directory: crates/pjs-js-client
+        run: cp ../../LICENSE-MIT ../../LICENSE-APACHE .
 
       - name: Publish to npm
         if: steps.node-check.outputs.exists != 'true'

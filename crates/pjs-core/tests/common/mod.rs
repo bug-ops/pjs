@@ -123,12 +123,27 @@ impl StreamRepositoryGat for MockRepository {
         Ok(session.take_events().into_iter().collect())
     }
 
-    async fn create_stream_patch_frames_atomic(
+    async fn cancel_stream_atomic(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+    ) -> pjson_rs::domain::DomainResult<Vec<DomainEvent>> {
+        let mut sessions = self.sessions.lock();
+        let session = sessions.get_mut(&session_id).ok_or_else(|| {
+            pjson_rs::domain::DomainError::SessionNotFound(format!(
+                "Session {session_id} not found"
+            ))
+        })?;
+        session.cancel_stream(stream_id)?;
+        Ok(session.take_events().into_iter().collect())
+    }
+
+    async fn generate_stream_frames_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
         priority_threshold: pjson_rs::domain::value_objects::Priority,
-        max_frames: usize,
+        max_frames: std::num::NonZeroUsize,
     ) -> pjson_rs::domain::DomainResult<(Vec<pjson_rs::domain::entities::Frame>, Vec<DomainEvent>)>
     {
         let mut sessions = self.sessions.lock();
@@ -137,9 +152,21 @@ impl StreamRepositoryGat for MockRepository {
                 "Session {session_id} not found"
             ))
         })?;
-        let frames =
-            session.create_stream_patch_frames(stream_id, priority_threshold, max_frames)?;
+        let plan = session.plan_stream_frames(stream_id, priority_threshold)?;
+        let frames = session.commit_stream_frames(stream_id, plan, max_frames)?;
         Ok((frames, session.take_events().into_iter().collect()))
+    }
+
+    async fn stream_exists(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+    ) -> pjson_rs::domain::DomainResult<bool> {
+        Ok(self
+            .sessions
+            .lock()
+            .get(&session_id)
+            .is_some_and(|session| session.stream(stream_id).is_some()))
     }
 
     async fn batch_generate_frames_atomic(

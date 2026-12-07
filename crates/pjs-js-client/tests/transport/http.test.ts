@@ -17,6 +17,7 @@ const SKELETON_LINE = JSON.stringify({
   priority: 100,
   payload: { a: 1 }
 });
+const COMPLETE_LINE = JSON.stringify({ frame_type: 'Complete', priority: 100, payload: {} });
 const MARKER_LINE = '{"event":"shutdown"}';
 
 interface ReaderProbe {
@@ -128,13 +129,13 @@ describe('HttpTransport NDJSON shutdown marker', () => {
   test('does not treat a frame that mentions event as a marker', async () => {
     const lookalike = JSON.stringify({ event: 'shutdown', extra: 1 });
 
-    await runStream([`${lookalike}\n`]);
+    await runStream([`${SKELETON_LINE}\n${lookalike}\n`, `${COMPLETE_LINE}\n`]);
 
     expect(shutdowns).toBe(0);
   });
 
   test('emits no shutdown for a stream that ends without the marker', async () => {
-    await runStream([`${SKELETON_LINE}\n`]);
+    await runStream([`${SKELETON_LINE}\n`, `${COMPLETE_LINE}\n`]);
 
     expect(shutdowns).toBe(0);
     expect(frames).toHaveLength(2);

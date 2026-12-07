@@ -22,7 +22,7 @@ code:
   - crates/pjs-core/src/compression/zstd.rs
   - crates/pjs-core/src/domain/ports/dictionary_store.rs
   - fuzz/fuzz_targets/secure_decompress.rs
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # Spec 049: Secure Byte Compression (Layer B)
@@ -30,7 +30,7 @@ verified: 2026-11-15
 [[constitution]] | [[MOC-specs]]
 
 > [!info] Scope
-> `pjson_rs::compression::secure` (`SecureCompressor`, `ByteCodec`, `CompressionQuality`, `SecureCompressedData`, `SecureDecompressionContext`) and `pjson_rs::compression::zstd` (`ZstdDictionary`, `ZstdDictCompressor`). Real codecs were delivered under #114 ([[002-real-compression-algorithms/spec|spec 002]]); the zstd dictionary store and HTTP endpoints belong to [[011-zstd-dictionary-compression/spec|spec 011]]. Status is `partial`: the codecs and guards work and are tested, but nothing outside tests and the fuzz target calls them (see Open Questions).
+> `pjson_rs::compression::secure` (`SecureCompressor`, `ByteCodec`, `CompressionQuality`, `SecureCompressedData`) and `pjson_rs::compression::zstd` (`ZstdDictionary`, `ZstdDictCompressor`). Real codecs were delivered under #114 ([[002-real-compression-algorithms/spec|spec 002]]); the zstd dictionary store and HTTP endpoints belong to [[011-zstd-dictionary-compression/spec|spec 011]]. Status is `partial`: the codecs and guards work and are tested, but nothing outside tests and the fuzz target calls them (see Open Questions).
 
 ## Overview
 
@@ -62,7 +62,7 @@ Status: done.
 Status: done.
 
 ### FR-003 Compress
-`SecureCompressor::compress(&[u8])` shall first call `validate_pre_decompression(data.len())` (so the input size is checked against `max_compressed_size`, default 100 MiB), then encode, and return `SecureCompressedData { data, original_size, compression_ratio = original/compressed (denominator at least 1), codec }`.
+`SecureCompressor::compress(&[u8])` shall first check the input size against `max_decompressed_size`, then encode, reject encoded output larger than `max_compressed_size`, and return `SecureCompressedData`, whose fields are private (`data()`, `original_size()`, `codec()`, computed `compression_ratio()` = original/compressed with a denominator of at least 1) (#853). Besides `compress`, the public `SecureCompressedData::from_compressed(codec, data, original_size)` wraps bytes that `compress` did not produce in this process. It validates nothing, so `data` stays untrusted until `decompress_protected`, which enforces the limits; `original_size` is the producer's declared size, only feeds `compression_ratio()`, and is replaced by `data.len()` for `ByteCodec::None`.
 Status: done.
 
 ### FR-004 Protected decompress
@@ -89,10 +89,6 @@ Status: done.
 `compress` and `compress_with_level` shall build a `zstd::bulk::Compressor` with the dictionary per call (default level 3). `ZstdDictCompressor::decompress(data, dict, max_output)` is a standalone, bulk, caller-capped path that is not bomb-protected and is documented for tools and tests only.
 Status: done.
 
-### FR-010 Decompression context scaffold
-`SecureDecompressionContext::start_stream(compressed_size)` shall fail with `Error::CompressionBomb(CompressionBombError::TooManyStreams { active, max })` when `active_streams >= max_concurrent_streams`, otherwise increment the counter and return a protector over an empty in-memory cursor; `finish_stream` decrements (saturating at 0); `stats()` reports depth, active and max.
-Status: partial. The returned reader is an empty cursor and `current_depth` is never changed, so this is a concurrency-count scaffold only (per its own doc).
-
 ## Non-Functional Requirements
 
 - NFR-SEC-001: decoding any codec of attacker bytes never produces more than `max_decompressed_size` bytes plus at most one read buffer, and never exceeds `max_ratio` at the check points (every `check_interval_bytes`, and at completion). Tests: bomb-detection test on a real codec in `secure.rs`; fuzz target `fuzz/fuzz_targets/secure_decompress.rs` (covers None, Deflate, Gzip, Brotli; not `ZstdDict`, tracked by #575).
@@ -101,7 +97,7 @@ Status: partial. The returned reader is an empty cursor and `current_depth` is n
 
 ## Data Model
 
-`SecureCompressor { detector: CompressionBombDetector, codec: ByteCodec, quality: CompressionQuality }`; `SecureCompressedData { data: Vec<u8>, original_size: usize, compression_ratio: f64, codec: ByteCodec }` (public fields; in-process only); `ZstdDictionary(Vec<u8>)`; `DictionaryStore` port (`domain/ports/dictionary_store.rs`, boxed futures, not GAT) with `NoopDictionaryStore`.
+`SecureCompressor { detector: CompressionBombDetector, codec: ByteCodec, quality: CompressionQuality }`; `SecureCompressedData { data: Vec<u8>, original_size: usize, codec: ByteCodec }` (private fields, ratio computed on demand; in-process only); `ZstdDictionary(Vec<u8>)`; `DictionaryStore` port (`domain/ports/dictionary_store.rs`, boxed futures, not GAT) with `NoopDictionaryStore`.
 
 ## Edge Cases and Errors
 
@@ -109,7 +105,8 @@ Status: partial. The returned reader is an empty cursor and `current_depth` is n
 |---|---|
 | Codec tag mismatch on decode | `Error::Codec { operation: Decompress, .. }` (`test_codec_mismatch_returns_error`) |
 | Raw deflate has no magic | mismatch may not fail cleanly, relies on the codec tag |
-| Input larger than `max_compressed_size` | `Error::CompressionBomb(CompressedSizeExceeded { size, max_size })` before any encode/decode |
+| Compress input above `max_decompressed_size`, or decompress input above `max_compressed_size` | `Error::CompressionBomb` before any encode/decode |
+| Encoded output of `compress` above `max_compressed_size` | `Error::CompressionBomb` after encoding |
 | Output exceeds size or ratio | `Error::CompressionBomb` from protector or `validate_result` |
 | Fewer than 8 training samples | `Error::InvalidDictionary(DictionaryError::InsufficientSamples { provided, required })` |
 | Dictionary invalid | `Error::InvalidDictionary(Size | BadMagic)`; libzstd training failure `Error::Codec { codec: Zstd, operation: Train, .. }` |
@@ -128,8 +125,8 @@ Status: partial. The returned reader is an empty cursor and `current_depth` is n
 ## Open Questions
 
 1. No production caller: grep across `crates/` finds `SecureCompressor`/`decompress_protected` only in `compression/secure.rs`, `lib.rs` re-exports, tests and the fuzz target (the module doc and CHANGELOG #482 say the same). The guards are therefore defence in depth for future wiring, not active protection.
-2. `SecureCompressedData` has public fields, so `original_size` and `compression_ratio` can disagree with `data`; `decompress_*` ignores them.
-3. `compress` rejects inputs by `max_compressed_size`, a name that suggests compressed bytes; the check runs on the uncompressed input.
+2. Resolved by #853: `SecureCompressedData` fields are private.
+3. Resolved by #853: `compress` bounds its input by `max_decompressed_size` (and its encoded output by `max_compressed_size`).
 4. Protector checks run every `check_interval_bytes`, so a single read can overshoot the limit by up to one read buffer before the next check; the final `validate_result` still catches the total.
 5. The `DictionaryStore` port is feature-independent and uses `TrainedDictionary` and `DomainResult` (#605); `ZstdDictionary` holds a `TrainedDictionary` plus the zstd magic check.
 6. `ByteCodec::ZstdDict` is not fuzzed (#575, open).

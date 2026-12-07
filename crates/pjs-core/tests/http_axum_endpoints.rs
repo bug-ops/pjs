@@ -754,23 +754,91 @@ async fn test_content_type_json() {
     assert!(content_type.contains("application/json"));
 }
 
+// ===== User-Agent capture (#858) =====
+
+/// Creates a session over HTTP with only a `User-Agent` and returns what was stored.
+async fn stored_user_agent(user_agent: &str) -> Option<String> {
+    use pjson_rs::domain::ports::StreamRepositoryGat;
+
+    let repository = Arc::new(common::MockRepository::new());
+    let state = pjson_rs::infrastructure::http::axum_adapter::PjsAppState::new(
+        repository.clone(),
+        Arc::new(common::MockEventPublisher::new()),
+        Arc::new(common::MockStreamStore::new()),
+    );
+    let request = Request::builder()
+        .uri("/pjs/sessions")
+        .method("POST")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::USER_AGENT, user_agent)
+        .body(Body::from("{}"))
+        .unwrap();
+
+    let response = create_pjs_router()
+        .with_state(state)
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let created: JsonValue = serde_json::from_slice(&body).unwrap();
+    let session_id = SessionId::from_string(created["session_id"].as_str().unwrap()).unwrap();
+
+    let session = repository.find_session(session_id).await.unwrap().unwrap();
+    session
+        .client()
+        .user_agent
+        .as_ref()
+        .map(|text| text.as_str().to_owned())
+}
+
+#[tokio::test]
+async fn test_create_session_stores_user_agent_without_client_info() {
+    assert_eq!(
+        stored_user_agent("pjs-test/1.0").await.as_deref(),
+        Some("pjs-test/1.0")
+    );
+}
+
+#[tokio::test]
+async fn test_create_session_truncates_a_10_kb_user_agent_to_256_bytes() {
+    let stored = stored_user_agent(&"a".repeat(10 * 1024)).await;
+
+    assert_eq!(stored, Some("a".repeat(256)));
+}
+
 // ===== GET .../frames/stream Endpoint Tests (#511) =====
 
 mod stream_frames_stream {
     use super::*;
     use futures::StreamExt;
 
-    /// Builds a router with a session/stream that already has `frame_count` frames
-    /// generated via `POST .../generate-frames`.
-    ///
-    /// Each frame is produced from its own top-level object key (`extract_patches`
-    /// emits one patch per leaf-level value, and `chunk_patches_for_commit` chunks
-    /// 1:1 into frames when `patches.len() == max_frames`), so `frame_count` keys
-    /// generated at `max_frames = frame_count` yields exactly `frame_count` frames.
-    async fn seed_streamed_frames(frame_count: usize) -> (axum::Router, SessionId, StreamId) {
+    #[tokio::test]
+    async fn test_generate_frames_rejects_zero_max_frames() {
+        let (app, session_id, stream_id) = seed_streamed_frames(1).await;
+        let request = Request::builder()
+            .uri(format!(
+                "/pjs/sessions/{session_id}/streams/{stream_id}/generate-frames"
+            ))
+            .method("POST")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"max_frames":0}"#))
+            .unwrap();
+
+        let response = app.oneshot(request).await.unwrap();
+
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    /// Builds a router with a session/stream whose `patch_count + 2` frames were
+    /// generated via `POST .../generate-frames`: a Skeleton, one patch per
+    /// top-level key (`max_frames == patch_count`), and a Complete frame.
+    async fn seed_streamed_frames(patch_count: usize) -> (axum::Router, SessionId, StreamId) {
         let mut session = common::SessionBuilder::new().build();
         let session_id = session.id();
-        let data: serde_json::Map<String, JsonValue> = (0..frame_count)
+        let data: serde_json::Map<String, JsonValue> = (0..patch_count)
             .map(|i| (format!("k{i}"), JsonValue::from(i)))
             .collect();
         let stream_id = session
@@ -794,7 +862,7 @@ mod stream_frames_stream {
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(format!(
                 r#"{{"max_frames":{}}}"#,
-                frame_count.max(1)
+                patch_count.max(1)
             )))
             .unwrap();
         let response = app.clone().oneshot(generate).await.unwrap();
@@ -805,7 +873,7 @@ mod stream_frames_stream {
         let generated: JsonValue = serde_json::from_slice(&body).unwrap();
         assert_eq!(
             generated["frame_count"].as_u64().unwrap(),
-            frame_count as u64,
+            patch_count as u64 + 2,
             "seed setup must generate exactly the requested frame count: {generated:?}",
         );
 
@@ -859,7 +927,7 @@ mod stream_frames_stream {
             assert!(v.is_object());
             line_count += 1;
         }
-        assert_eq!(line_count, 4);
+        assert_eq!(line_count, 6);
     }
 
     /// Regression test for #516: the streaming route's per-frame JSON shape must
@@ -963,7 +1031,7 @@ mod stream_frames_stream {
             .unwrap();
         let text = std::str::from_utf8(&body).unwrap();
         let events: Vec<&str> = text.split("\n\n").filter(|s| !s.is_empty()).collect();
-        assert_eq!(events.len(), 3);
+        assert_eq!(events.len(), 5);
         for event in events {
             assert!(event.starts_with("data: "));
             let json_part = &event["data: ".len()..];
@@ -1034,7 +1102,7 @@ mod stream_frames_stream {
             chunk_count += 1;
         }
         assert_eq!(
-            chunk_count, 5,
+            chunk_count, 7,
             "expected one chunk per frame, proving incremental delivery"
         );
     }
@@ -1094,7 +1162,7 @@ mod stream_frames_stream {
         let response = app.oneshot(request).await.unwrap();
 
         assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response.headers().get("X-Total-Count").unwrap(), "6");
+        assert_eq!(response.headers().get("X-Total-Count").unwrap(), "8");
 
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -1103,7 +1171,7 @@ mod stream_frames_stream {
         let line_count = text.lines().filter(|l| !l.is_empty()).count();
         assert_eq!(
             line_count, 2,
-            "the page itself must still honor ?limit=2 even though X-Total-Count reports 6"
+            "the page itself must still honor ?limit=2 even though X-Total-Count reports 8"
         );
     }
 
@@ -1143,10 +1211,17 @@ mod stream_frames_stream {
 
     #[tokio::test]
     async fn test_stream_frames_empty_page() {
-        let (app, session_id, stream_id) = seed_streamed_frames(0).await;
+        let (app, session_id, stream_id) = seed_streamed_frames(1).await;
 
         let response = app
-            .oneshot(stream_request(session_id, stream_id, None))
+            .oneshot(
+                Request::builder()
+                    .uri(format!(
+                        "/pjs/sessions/{session_id}/streams/{stream_id}/frames/stream?since_sequence=1000"
+                    ))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
 

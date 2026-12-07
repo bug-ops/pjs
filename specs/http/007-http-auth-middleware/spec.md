@@ -25,7 +25,7 @@ code:
   - crates/pjs-core/src/infrastructure/http/auth/ml_dsa/jose.rs
   - crates/pjs-core/tests/http_auth_ml_dsa_acceptance.rs
   - crates/pjs-core/tests/http_auth_ml_dsa_rfc_vector_acceptance.rs
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # Spec 007: HTTP Authentication Middleware for PJS Endpoints
@@ -52,7 +52,7 @@ verified: 2026-12-06
 Status: done (`ApiKeyAuthLayer` via `create_pjs_router_with_auth`).
 
 ### FR-002: Static API-key middleware
-The layer shall read `Authorization: Bearer <token>` (first) or `X-PJS-API-Key: <token>`, trim ASCII whitespace, compare in constant time, and answer `401` with JSON `{"error":"Unauthorized"}` on missing or non-matching token.
+The layer shall read `Authorization: Bearer <token>` (first) or `X-PJS-API-Key: <token>`, trim ASCII whitespace, compare in constant time (the HMAC key is held in `Zeroizing<[u8; 32]>`, #825), and answer `401` with JSON `{"error":"Unauthorized"}` on missing or non-matching token.
 Status: done. Tests in `auth.rs`: `valid_bearer_token_returns_200`, `valid_x_pjs_api_key_returns_200`, `wrong_token_returns_401`, `missing_header_returns_401`, `options_bypasses_auth`, `extract_token_bearer_preferred_over_x_pjs`.
 
 ### FR-003: Pluggable bearer-token middleware (`JwtAuthLayer<V: TokenVerifier>`)
@@ -69,9 +69,9 @@ The feature `http-auth-ml-dsa = ["http-server", "dep:aws-lc-rs", "dep:base64", "
 
 - `MlDsaAlgorithm { MlDsa44, MlDsa65, MlDsa87 }` with `jose_name()` returning `ML-DSA-44`, `ML-DSA-65` or `ML-DSA-87`.
 - `MlDsaPublicKey::new(algorithm, bytes)`: accepts the raw FIPS 204 encoding (exact length for the level) or a canonical DER SubjectPublicKeyInfo; any other input, including an SPKI with trailing bytes (re-encoding differs), yields `MlDsaKeyError::InvalidPublicKey`. `as_bytes()` always returns the raw encoding. `MlDsaPublicKey::from_jwk` imports an AKP JWK.
-- `MlDsaSigningKey` (no `Clone`, redacted `Debug`): `generate(algorithm)`, `from_seed(algorithm, seed)`, `from_jwk` (private AKP JWK, seed in `priv` decoded into a zeroizing buffer), `public_key()`, `algorithm()`, `sign(&claims) -> Result<String, MlDsaSignError>` producing a compact JWS (`{"alg":"ML-DSA-xx"}` header, pure ML-DSA, empty context).
-- `MlDsaVerifier: TokenVerifier` built by `MlDsaVerifier::new(key)` with `with_issuer`, `with_audience` and `with_leeway` (default leeway 60 s).
-- AKP JWK import: `kty` `AKP`, `alg` one of the three names, `pub` and `priv` as unpadded base64url; `use`, when present, must be `sig`; a public JWK carrying `priv`, a missing member, an unknown `alg`, bad base64 or unparsable JSON yields `MlDsaKeyError::InvalidJwk(JwkProblem)`; a private JWK whose `pub` does not match the seed yields `MlDsaKeyError::PublicKeyMismatch`.
+- `MlDsaSigningKey` (no `Clone`, redacted `Debug`): `generate(algorithm)`, `from_seed(algorithm, &[u8; 32])`, `from_jwk` (private AKP JWK, seed in `priv` decoded into a zeroizing buffer), `public_key()`, `algorithm()`, `sign(&claims) -> Result<String, MlDsaSignError>` producing a compact JWS (`{"alg":"ML-DSA-xx"}` header, pure ML-DSA, empty context).
+- `MlDsaVerifier: TokenVerifier` built by `MlDsaVerifier::new(key)` with `with_issuer`, `with_audience`, `with_leeway` (default leeway 60 s) and `with_time_provider` (default system clock, #848).
+- AKP JWK import: `kty` `AKP`, `alg` one of the three names, `pub` and `priv` as unpadded base64url; `use`, when present, must be `sig`; a public JWK carrying `priv`, a missing member, an unknown `alg`, bad base64, unparsable JSON or a JSON array (`NotJson`, #876) yields `MlDsaKeyError::InvalidJwk(JwkProblem)`; a private JWK whose `pub` does not match the seed yields `MlDsaKeyError::PublicKeyMismatch`.
 - Errors: `MlDsaKeyError { InvalidPublicKey { algorithm }, InvalidSeed { algorithm }, InvalidJwk(JwkProblem), PublicKeyMismatch, KeyGeneration }` (the last for an RNG or provider failure; `Clone + Copy + PartialEq + Eq`), `MlDsaSignError { ClaimsSerialize, ClaimsNotObject, Signing }`, `JwkProblem { NotJson, WrongKty, UnknownAlg, MissingPub, MissingPriv, PrivateInPublicJwk, WrongUse, BadBase64 }`.
 
 WHEN `MlDsaVerifier::verify` receives a token THE SYSTEM SHALL accept it only if: it is a compact JWS of three canonical unpadded base64url segments of at most 16 KiB; the header `alg` equals the key's level exactly (no negotiation; `none`, `HS*` and other ML-DSA levels are refused), has no `crit`, and `jwk`, `jku` and `kid` are ignored (the key is fixed); the signature verifies before the payload is parsed; claims have no duplicates, `exp` is present and not past (with leeway), `nbf` is not in the future, `iss` and `aud` match when configured. Time arithmetic saturates (no panic on extreme values). Every failure yields the same `TokenRejected` and 401.
@@ -85,6 +85,21 @@ Status: done via separate factories.
 
 ### FR-006: `/pjs/health` stays unauthenticated
 Status: done (public sub-router merged without the auth layer; covered by `tests/http_middleware_tests.rs`).
+
+### FR-009: One request flow and Bearer extractor
+
+Both auth layers shall use one service (sealed `Authenticate`) and one Bearer extractor: the scheme is compared case-insensitively and the token trimmed of ASCII whitespace (#849).
+
+### FR-010: Challenge on 401
+
+Every auth `401` shall carry `WWW-Authenticate: Bearer`; the body is unchanged (#869).
+
+### FR-011: Any layer on the router constructors
+
+Both `*_with_auth` router constructors shall accept any layer meeting axum's `Router::layer` bounds, placed on protected routes only; health and metrics stay public (#870).
+
+> [!warning]
+> A classical `JsonWebTokenVerifier` (RS, PS, ES, EdDSA) can be mounted this way; that post-quantum gap is tracked by #820.
 
 ## Non-functional requirements
 

@@ -20,13 +20,13 @@
 //!
 //! The `*_atomic` methods on [`StreamRepositoryGat`] (`create_stream_atomic`,
 //! `start_stream_atomic`, `complete_stream_atomic`,
-//! `create_stream_patch_frames_atomic`, `batch_generate_frames_atomic`,
+//! `generate_stream_frames_atomic`, `batch_generate_frames_atomic`,
 //! `close_session_atomic`) are the one exception to "lock-free": each holds
 //! `update_with`'s per-key `DashMap`
 //! shard write lock — which blocks every other session hashing to the same
 //! shard, not just the target session — for the duration of its mutation
 //! (see #457). That closure never `.await`s, so the hold is always CPU-bound,
-//! not I/O-bound. `create_stream_patch_frames_atomic` and
+//! not I/O-bound. `generate_stream_frames_atomic` and
 //! `batch_generate_frames_atomic` narrow this further: both extract patches
 //! (a traversal proportional to the source payload, not to `max_frames`)
 //! from a snapshot taken *before* acquiring the lock — the latter doing so
@@ -180,71 +180,6 @@ impl GatInMemoryStreamRepository {
         self.store.all_keys()
     }
 
-    /// Helper: Check if session matches query criteria
-    fn matches_criteria(session: &StreamSession, criteria: &SessionQueryCriteria) -> bool {
-        // Check state filter
-        if let Some(states) = criteria.states()
-            && !states.contains(session.state())
-        {
-            return false;
-        }
-
-        // Check expiry filter
-        if criteria.exclude_expired() && session.is_expired() {
-            return false;
-        }
-
-        // Check time range
-        if let Some(after) = criteria.created_after()
-            && session.created_at() < after
-        {
-            return false;
-        }
-        if let Some(before) = criteria.created_before()
-            && session.created_at() > before
-        {
-            return false;
-        }
-
-        // Check active streams filter
-        if let Some(has_active) = criteria.has_active_streams() {
-            let active_count = session.streams().values().filter(|s| s.is_active()).count();
-            if has_active && active_count == 0 {
-                return false;
-            }
-            if !has_active && active_count > 0 {
-                return false;
-            }
-        }
-
-        // Check stream count bounds
-        let stream_count = session.streams().len();
-        if let Some(min) = criteria.min_stream_count()
-            && stream_count < min
-        {
-            return false;
-        }
-        if let Some(max) = criteria.max_stream_count()
-            && stream_count > max
-        {
-            return false;
-        }
-
-        // Check client_info pattern filter
-        if let Some(pattern) = criteria.client_info_pattern() {
-            match session.client_info() {
-                Some(client_info) => {
-                    if !client_info.to_lowercase().contains(&pattern.to_lowercase()) {
-                        return false;
-                    }
-                }
-                None => return false, // No client_info means no match
-            }
-        }
-
-        true
-    }
-
     /// Helper: Compare sessions by field for sorting
     fn compare_by_field(a: &StreamSession, b: &StreamSession, field: SessionSortField) -> Ordering {
         match field {
@@ -268,12 +203,9 @@ impl GatInMemoryStreamRepository {
             return cached.get_total_frames();
         }
 
-        // Compute total frames by iterating streams
-        let total_frames: u64 = session
-            .streams()
-            .values()
-            .map(|s| s.stats().total_frames)
-            .sum();
+        // The session counter, not a sum over streams: evicted streams would
+        // make a sum decrease.
+        let total_frames = session.stats().total_frames;
 
         // Update or insert cache entry atomically using DashMap's entry API
         self.stats_cache
@@ -378,39 +310,50 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         result
     }
 
-    /// Atomically generate patch frames for a stream, holding the `DashMap`
-    /// shard lock for `session_id` for the full read-modify-write so a
-    /// concurrent mutation of the same session cannot lose an update (#457).
-    /// Extracts prioritized patches outside any lock, then holds the
-    /// `DashMap` shard lock only for the commit step.
+    /// Atomically cancel a stream under the same per-session lock as
+    /// [`Self::complete_stream_atomic`].
+    async fn cancel_stream_atomic(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+    ) -> DomainResult<Vec<DomainEvent>> {
+        let result = self.atomic_session_update(session_id, |session| {
+            session.cancel_stream(stream_id)?;
+            Ok(session.take_events().into_iter().collect())
+        });
+        if result.is_ok() {
+            self.invalidate_stats_cache(&session_id);
+        }
+        result
+    }
+
+    /// Plans the frames outside any lock, then holds the `DashMap` shard lock
+    /// only for the commit step (#457).
     ///
-    /// `extract_prioritized_patches_for_stream` traverses the stream's full
-    /// `source_data` — proportional to payload size, not to `max_frames` —
-    /// so running it inside `update_with`'s critical section would block
-    /// every other session hashing to the same `DashMap` shard for that
-    /// whole traversal. `source_data` never changes after stream creation,
-    /// so extracting from a snapshot taken here is safe; the commit step
-    /// re-checks the stream is still `Streaming` in case a concurrent call
-    /// completed or failed it in between (see `Stream::commit_patch_frames`).
-    /// That commit step is itself not `max_frames`-bounded either: it clones
-    /// every extracted patch while chunking it into frames, so the lock is
-    /// held proportional to the number of patches extracted, not to
-    /// `max_frames` — see `Stream::commit_patch_frames`'s docs.
-    async fn create_stream_patch_frames_atomic(
+    /// Planning traverses the stream's full `source_data`, so doing it inside
+    /// the critical section would block every session on the same shard. Only
+    /// that one stream is copied out, not the session.
+    /// `source_data` never changes after stream creation, and the commit
+    /// re-checks the session and stream state.
+    async fn generate_stream_frames_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
         priority_threshold: Priority,
-        max_frames: usize,
+        max_frames: std::num::NonZeroUsize,
     ) -> DomainResult<(Vec<Frame>, Vec<DomainEvent>)> {
-        let session = self.store.get(&session_id).ok_or_else(|| {
-            DomainError::SessionNotFound(format!("Session {session_id} not found"))
-        })?;
-        let patches =
-            session.extract_prioritized_patches_for_stream(stream_id, priority_threshold)?;
+        let stream = self
+            .store
+            .read_with(&session_id, |session| {
+                session.plannable_stream(stream_id).cloned()
+            })
+            .ok_or_else(|| {
+                DomainError::SessionNotFound(format!("Session {session_id} not found"))
+            })??;
+        let plan = stream.plan_frames(priority_threshold)?;
 
         let result = self.atomic_session_update(session_id, |session| {
-            let frames = session.commit_patch_frames_for_stream(stream_id, patches, max_frames)?;
+            let frames = session.commit_stream_frames(stream_id, plan, max_frames)?;
             Ok((frames, session.take_events().into_iter().collect()))
         });
         if result.is_ok() {
@@ -419,13 +362,24 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         result
     }
 
+    async fn stream_exists(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+    ) -> DomainResult<bool> {
+        Ok(self
+            .store
+            .read_with(&session_id, |session| session.stream(stream_id).is_some())
+            .unwrap_or(false))
+    }
+
     /// Atomically generate priority frames across every `Streaming` stream
     /// in a session, holding the `DashMap` shard lock for `session_id` for
     /// the full read-modify-write so a concurrent mutation of the same
     /// session cannot lose an update (#457, #477). Extracts prioritized
     /// patches for every stream outside any lock, then holds the `DashMap`
     /// shard lock only for the commit step — same rationale and pattern as
-    /// [`Self::create_stream_patch_frames_atomic`], applied per stream
+    /// [`Self::generate_stream_frames_atomic`], applied per stream
     /// instead of to a single one. That commit step is proportional to the
     /// total patches extracted across every `Streaming` stream, not to
     /// `max_frames`/`batch_size` — see
@@ -506,7 +460,7 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
 
         // Use bounded iteration to prevent DOS
         let (mut filtered, scan_limit_reached) = self.store.filter_limited(
-            |session| Self::matches_criteria(session, &criteria),
+            |session| criteria.matches(session),
             MAX_RESULTS_LIMIT,
             MAX_SCAN_LIMIT,
         );
@@ -1214,8 +1168,15 @@ mod tests {
             ))
             .unwrap();
         heavy.start_stream(heavy_stream).unwrap();
+        let plan = heavy
+            .plan_stream_frames(heavy_stream, Priority::LOW)
+            .unwrap();
         heavy
-            .create_stream_patch_frames(heavy_stream, Priority::LOW, 100)
+            .commit_stream_frames(
+                heavy_stream,
+                plan,
+                std::num::NonZeroUsize::new(100).unwrap(),
+            )
             .unwrap();
         let heavy_id = heavy.id();
 
@@ -1975,15 +1936,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_create_stream_patch_frames_atomic_returns_session_not_found() {
+    async fn test_generate_stream_frames_atomic_returns_session_not_found() {
         let repo = GatInMemoryStreamRepository::new();
 
         let result = repo
-            .create_stream_patch_frames_atomic(
+            .generate_stream_frames_atomic(
                 SessionId::new(),
                 StreamId::new(),
                 Priority::HIGH,
-                10,
+                std::num::NonZeroUsize::new(10).unwrap(),
             )
             .await;
 
@@ -1991,7 +1952,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_create_stream_patch_frames_atomic_generates_frames_and_updates_stats() {
+    async fn test_generate_stream_frames_atomic_generates_frames_and_updates_stats() {
         let repo = GatInMemoryStreamRepository::new();
 
         let mut session = StreamSession::new(SessionConfig::default());
@@ -2008,16 +1969,70 @@ mod tests {
         repo.save_session(session).await.unwrap();
 
         let (frames, events) = repo
-            .create_stream_patch_frames_atomic(session_id, stream_id, Priority::BACKGROUND, 16)
+            .generate_stream_frames_atomic(
+                session_id,
+                stream_id,
+                Priority::BACKGROUND,
+                std::num::NonZeroUsize::new(16).unwrap(),
+            )
             .await
             .unwrap();
 
         assert!(!frames.is_empty());
-        assert_eq!(events.len(), 1); // FramesBatched
+        assert_eq!(events.len(), 2); // FramesBatched, StreamCompleted
 
         let session = repo.find_session(session_id).await.unwrap().unwrap();
         assert_eq!(session.stats().total_frames, frames.len() as u64);
         assert!(session.stats().total_bytes > 0);
+    }
+
+    #[tokio::test]
+    async fn test_stream_exists() {
+        let repo = GatInMemoryStreamRepository::new();
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        let session_id = session.id();
+        let mut finish = || {
+            let id = session.create_stream(JsonData::Null).unwrap();
+            session.cancel_stream(id).unwrap();
+            id
+        };
+        let evicted = finish();
+        let mut kept = evicted;
+        for _ in 0..crate::domain::config::MAX_FINISHED_STREAMS_PER_SESSION {
+            kept = finish();
+        }
+        repo.save_session(session).await.unwrap();
+
+        assert!(repo.stream_exists(session_id, kept).await.unwrap());
+        assert!(!repo.stream_exists(session_id, evicted).await.unwrap());
+        assert!(!repo.stream_exists(SessionId::new(), kept).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_health_total_frames_survives_stream_eviction() {
+        let repo = GatInMemoryStreamRepository::new();
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        let session_id = session.id();
+        let first = session.create_stream(JsonData::Bool(true)).unwrap();
+        session.start_stream(first).unwrap();
+        let plan = session
+            .plan_stream_frames(first, Priority::BACKGROUND)
+            .unwrap();
+        let frames = session
+            .commit_stream_frames(first, plan, std::num::NonZeroUsize::MIN)
+            .unwrap();
+        for _ in 0..crate::domain::config::MAX_FINISHED_STREAMS_PER_SESSION {
+            let id = session.create_stream(JsonData::Null).unwrap();
+            session.cancel_stream(id).unwrap();
+        }
+        assert!(session.stream(first).is_none());
+        repo.save_session(session).await.unwrap();
+
+        let health = repo.get_session_health(session_id).await.unwrap();
+
+        assert_eq!(health.total_frames, frames.len() as u64);
     }
 
     // ===== batch_generate_frames_atomic tests (#477) =====

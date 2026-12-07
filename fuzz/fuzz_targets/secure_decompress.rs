@@ -14,12 +14,8 @@ fuzz_target!(|data: &[u8]| {
         2 => ByteCodec::Gzip,
         _ => ByteCodec::Brotli,
     };
-    let compressed = SecureCompressedData {
-        data: payload.to_vec(),
-        original_size: payload.len(),
-        compression_ratio: 1.0,
-        codec: codec.clone(),
-    };
+    let compressed =
+        SecureCompressedData::from_compressed(codec.clone(), payload.to_vec(), payload.len());
     let compressor = SecureCompressor::with_default_security(codec);
     assert_decode_error(compressor.decompress_protected(&compressed));
     assert_decode_error(compressor.decompress_nested(&compressed, usize::from(selector >> 2)));

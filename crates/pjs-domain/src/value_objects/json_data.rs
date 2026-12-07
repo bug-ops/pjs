@@ -23,6 +23,8 @@ pub enum JsonData {
     Bool(bool),
     /// Integer value
     Integer(i64),
+    /// Integer above `i64::MAX`, kept exact (e.g. 64-bit ids and hashes)
+    LargeUnsigned(LargeUnsigned),
     /// Float value (stored as f64 for simplicity)
     Float(f64),
     /// String value
@@ -31,6 +33,43 @@ pub enum JsonData {
     Array(Vec<JsonData>),
     /// Object with string keys and JsonData values
     Object(HashMap<String, JsonData>),
+}
+
+/// A `u64` strictly greater than `i64::MAX`.
+///
+/// The lower bound gives every integer exactly one [`JsonData`] representation,
+/// so derived equality and hashing stay correct.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs_domain::value_objects::{JsonData, LargeUnsigned};
+///
+/// assert_eq!(LargeUnsigned::try_from(u64::MAX).unwrap().get(), u64::MAX);
+/// assert!(LargeUnsigned::try_from(1_u64).is_err());
+/// assert_eq!(JsonData::from(1_u64), JsonData::Integer(1));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LargeUnsigned(u64);
+
+impl LargeUnsigned {
+    /// The wrapped value.
+    pub fn get(self) -> u64 {
+        self.0
+    }
+}
+
+impl TryFrom<u64> for LargeUnsigned {
+    type Error = DomainError;
+
+    fn try_from(value: u64) -> DomainResult<Self> {
+        if i64::try_from(value).is_ok() {
+            return Err(DomainError::InvalidInput(format!(
+                "{value} fits in i64 and is not a large unsigned integer"
+            )));
+        }
+        Ok(Self(value))
+    }
 }
 
 impl JsonData {
@@ -100,7 +139,7 @@ impl JsonData {
 
     /// Check if value is integer
     pub fn is_integer(&self) -> bool {
-        matches!(self, Self::Integer(_))
+        matches!(self, Self::Integer(_) | Self::LargeUnsigned(_))
     }
 
     /// Check if value is float
@@ -110,7 +149,7 @@ impl JsonData {
 
     /// Check if value is number (integer or float)
     pub fn is_number(&self) -> bool {
-        matches!(self, Self::Integer(_) | Self::Float(_))
+        self.is_integer() || self.is_float()
     }
 
     /// Check if value is string
@@ -144,11 +183,24 @@ impl JsonData {
         }
     }
 
-    /// Get float value if this is a float
+    /// Get the value as `u64` if this is a non-negative integer
+    pub fn as_u64(&self) -> Option<u64> {
+        match self {
+            Self::Integer(i) => u64::try_from(*i).ok(),
+            Self::LargeUnsigned(u) => Some(u.get()),
+            _ => None,
+        }
+    }
+
+    /// Get the value as `f64` if this is a number.
+    ///
+    /// Lossy for integers beyond 2^53; use [`Self::as_i64`] or [`Self::as_u64`]
+    /// when the exact value matters.
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Self::Float(f) => Some(*f),
             Self::Integer(i) => Some(*i as f64),
+            Self::LargeUnsigned(u) => Some(u.get() as f64),
             _ => None,
         }
     }
@@ -260,7 +312,7 @@ impl JsonData {
         match self {
             Self::Null => 1,
             Self::Bool(_) => 1,
-            Self::Integer(_) => 8,
+            Self::Integer(_) | Self::LargeUnsigned(_) => 8,
             Self::Float(_) => 8,
             Self::String(s) => s.len() * 2, // UTF-16 estimation
             Self::Array(arr) => 8 + arr.iter().map(|v| v.memory_size()).sum::<usize>(),
@@ -280,6 +332,7 @@ impl fmt::Display for JsonData {
             Self::Null => write!(f, "null"),
             Self::Bool(b) => write!(f, "{b}"),
             Self::Integer(i) => write!(f, "{i}"),
+            Self::LargeUnsigned(u) => write!(f, "{}", u.get()),
             Self::Float(float_val) => write!(f, "{float_val}"),
             Self::String(s) => write!(f, "\"{s}\""),
             Self::Array(arr) => {
@@ -341,6 +394,10 @@ impl std::hash::Hash for JsonData {
                 pairs.sort_by_key(|(k, _)| *k);
                 pairs.hash(state);
             }
+            Self::LargeUnsigned(u) => {
+                7u8.hash(state);
+                u.hash(state);
+            }
         }
     }
 }
@@ -354,6 +411,15 @@ impl From<bool> for JsonData {
 impl From<i64> for JsonData {
     fn from(value: i64) -> Self {
         Self::Integer(value)
+    }
+}
+
+impl From<u64> for JsonData {
+    fn from(value: u64) -> Self {
+        match i64::try_from(value) {
+            Ok(i) => Self::Integer(i),
+            Err(_) => Self::LargeUnsigned(LargeUnsigned(value)),
+        }
     }
 }
 
@@ -389,6 +455,8 @@ impl From<serde_json::Value> for JsonData {
             serde_json::Value::Number(n) => {
                 if let Some(i) = n.as_i64() {
                     Self::Integer(i)
+                } else if let Some(u) = n.as_u64() {
+                    Self::from(u)
                 } else if let Some(f) = n.as_f64() {
                     Self::Float(f)
                 } else {
@@ -437,6 +505,7 @@ impl Serialize for JsonData {
             JsonData::Null => serializer.serialize_unit(),
             JsonData::Bool(b) => serializer.serialize_bool(*b),
             JsonData::Integer(i) => serializer.serialize_i64(*i),
+            JsonData::LargeUnsigned(u) => serializer.serialize_u64(u.get()),
             JsonData::Float(f) => serializer.serialize_f64(*f),
             JsonData::String(s) => serializer.serialize_str(s),
             JsonData::Array(arr) => {
@@ -623,10 +692,7 @@ impl<'de> Visitor<'de> for JsonDataVisitor {
     }
 
     fn visit_u64<E>(self, v: u64) -> Result<Self::Value, E> {
-        match i64::try_from(v) {
-            Ok(i) => Ok(JsonData::Integer(i)),
-            Err(_) => Ok(JsonData::Float(v as f64)),
-        }
+        Ok(JsonData::from(v))
     }
 
     fn visit_f64<E>(self, v: f64) -> Result<Self::Value, E>
@@ -782,9 +848,15 @@ mod tests {
     }
 
     #[test]
-    fn test_deserialize_large_u64_becomes_float() {
-        let data: JsonData = serde_json::from_str(&u64::MAX.to_string()).unwrap();
-        assert!(matches!(data, JsonData::Float(_)));
+    fn test_large_u64_round_trips_exactly() {
+        for value in [i64::MAX as u64 + 1, u64::MAX] {
+            let text = value.to_string();
+            let direct: JsonData = serde_json::from_str(&text).unwrap();
+            let via_value =
+                JsonData::from(serde_json::from_str::<serde_json::Value>(&text).unwrap());
+            assert_eq!(serde_json::to_string(&direct).unwrap(), text);
+            assert_eq!(serde_json::to_string(&via_value).unwrap(), text);
+        }
     }
 
     #[test]

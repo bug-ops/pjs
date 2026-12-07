@@ -22,7 +22,7 @@ code:
   - crates/pjs-core/src/infrastructure/http/middleware.rs
   - crates/pjs-core/src/infrastructure/http/serve.rs
   - crates/pjs-core/src/infrastructure/websocket/security.rs
-verified: 2026-11-18
+verified: 2026-12-07
 ---
 
 # Spec 050: Compression-Bomb Protection and Per-IP Rate Limiting
@@ -53,7 +53,7 @@ verified: 2026-11-18
 Status: done.
 
 ### FR-002 Pre-decompression gate
-`validate_pre_decompression(n)` shall fail with `Error::CompressionBomb(CompressedSizeExceeded { size, max_size })` when `n > max_compressed_size`; it does not look at `max_decompressed_size`.
+`validate_pre_decompression(n)` shall fail with `Error::CompressionBomb(CompressedSizeExceeded { size, max_size })` when `n > max_compressed_size`; it does not look at `max_decompressed_size`. `SecureCompressor::compress` uses a separate crate-private input check against `max_decompressed_size` (#853).
 Status: done.
 
 ### FR-003 Streaming protector
@@ -119,7 +119,7 @@ Status: done.
 
 ## Edge Cases and Errors
 
-`RateLimitError`: `LimitExceeded{limit, window}`, `ConnectionLimitExceeded{current, max}`, `FrameSizeExceeded{size, max}`, `CapacityExceeded{max}`. `CompressionBombError`: `RatioExceeded`, `SizeExceeded`, `DepthExceeded`, `CompressedSizeExceeded{size,max_size}`, `TooManyStreams{active,max}`; surfaced as `crate::Error::CompressionBomb(CompressionBombError)`.
+`RateLimitError`: `LimitExceeded{limit, window}`, `ConnectionLimitExceeded{current, max}`, `FrameSizeExceeded{size, max}`, `CapacityExceeded{max}`. `CompressionBombError`: `RatioExceeded`, `SizeExceeded`, `DepthExceeded`, `CompressedSizeExceeded{size,max_size}`; surfaced as `crate::Error::CompressionBomb(CompressionBombError)`.
 
 | Case | Behaviour |
 |---|---|
@@ -140,8 +140,8 @@ Status: done.
 
 ## Open Questions
 
-1. Two parallel configs exist: `security::RateLimitConfig` (used by the limiter) and `config::security::RateLimitingConfig` inside `SecurityConfig.network`; the latter and `NetworkLimits.compression_bomb` are not read by any limiter or detector (grep: no consumers outside `config/`). `[NEEDS CLARIFICATION: intended wiring]`.
-2. `CompressionBombConfig` has `validate()` (#627), also run by `SecurityConfig::validate`: it rejects non-finite or non-positive `max_ratio`, zero `max_decompressed_size`/`max_compressed_size` (`ConfigError::MustBePositive`) and `check_interval_bytes > max_decompressed_size` (`ConfigError::InconsistentBounds`). `RateLimitConfig` remains `Deserialize`-able with no validation.
+1. Resolved by #821: the unread `SecurityConfig.network` rate-limit and compression-bomb copies were removed.
+2. `CompressionBombConfig` is not validated (its `validate()` was removed with the unread copy, #821): `CompressionBombDetector::new` accepts, for example, a NaN `max_ratio`. `RateLimitConfig` is also `Deserialize`-able with no validation.
 3. Resolved by #599: `CompressionBombError` is carried typed inside `Error::CompressionBomb`.
 4. `CompressionBombDetector` has one production caller: `InMemoryDictionaryStore` uses `validate_pre_decompression` as a dictionary size gate. `SecureCompressor` decode paths have none ([[049-secure-byte-compression/spec|spec 049]]).
 5. `RateLimitConfig.write_timeout` lives in the rate-limit config but is a WebSocket sink concern; since #703 the WebSocket module reuses `DEFAULT_WRITE_TIMEOUT` instead of an independent constant. The HTTP middleware uses this `RateLimitConfig` directly (the duplicate HTTP type was removed in #704).

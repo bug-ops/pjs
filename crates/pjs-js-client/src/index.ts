@@ -6,18 +6,19 @@
  * 
  * @example
  * ```typescript
- * import { PJSClient, Priority } from '@pjs/client';
+ * import { PJSClient, Priority, TransportType } from '@pjson/node';
  * 
  * const client = new PJSClient({
  *   baseUrl: 'http://localhost:3000',
- *   transport: 'http'
+ *   transport: TransportType.HTTP
  * });
  * 
- * // Stream JSON with progress callbacks
- * const data = await client.stream('/api/data', {
+ * // Stream a document with progress callbacks; the endpoint argument is ignored
+ * const data = await client.stream('/', {
+ *   data: { users: [{ id: 1, name: 'Ada' }] },
  *   onRender: (partialData, metadata) => {
  *     if (metadata.priority >= Priority.High) {
- *       updateUI(partialData);
+ *       console.log(partialData);
  *     }
  *   },
  *   onProgress: (progress) => {
@@ -28,7 +29,6 @@
  * console.log('Complete data:', data);
  * ```
  * 
- * @version 0.3.0-alpha.1
  * @license MIT OR Apache-2.0
  */
 
@@ -58,19 +58,17 @@ export { WasmParser, createWasmParser } from './parser/index.js';
 export type { WasmParserOptions, StreamingCallbacks } from './parser/index.js';
 
 /**
- * Library version
+ * Library version, taken from `package.json` at build time.
  */
-export const VERSION = '0.3.0-alpha.1';
+export const VERSION: string = __PJS_VERSION__;
 
 /**
  * Default client configuration
  */
 export const DEFAULT_CONFIG = {
   timeout: 30000,
-  bufferSize: 1024 * 1024, // 1MB
   debug: false,
-  priorityThreshold: 10, // Priority.Background
-  maxConcurrentStreams: 10
+  priorityThreshold: 10 // Priority.Background
 } as const;
 
 /**
@@ -82,10 +80,12 @@ export const DEFAULT_CONFIG = {
  *
  * @example
  * ```typescript
- * import { quickStart } from '@pjs/client';
+ * import { quickStart } from '@pjson/node';
  *
- * const client = quickStart('http://localhost:3000');
- * const data = await client.stream('/api/users');
+ * const client = await quickStart('http://localhost:3000');
+ * // `data` is the document to stream; the endpoint argument is ignored.
+ * const result = await client.stream('/', { data: { users: [{ id: 1 }] } });
+ * await client.disconnect();
  * ```
  */
 export async function quickStart(

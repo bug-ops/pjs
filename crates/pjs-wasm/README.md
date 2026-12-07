@@ -1,9 +1,8 @@
 # PJS WASM - WebAssembly Bindings for Priority JSON Streaming
 
-[![npm (browser)](https://img.shields.io/npm/v/@pjson/wasm?label=%40pjson%2Fwasm)](https://www.npmjs.com/package/@pjson/wasm)
-[![npm (node)](https://img.shields.io/npm/v/@pjson/node?label=%40pjson%2Fnode)](https://www.npmjs.com/package/@pjson/node)
+[![npm](https://img.shields.io/npm/v/@pjson/wasm?label=%40pjson%2Fwasm)](https://www.npmjs.com/package/@pjson/wasm)
 [![Bundle Size](https://img.shields.io/bundlephobia/minzip/@pjson/wasm)](https://bundlephobia.com/package/@pjson/wasm)
-[![License](https://img.shields.io/crates/l/pjson-rs)](../../LICENSE-MIT)
+[![License](https://img.shields.io/crates/l/pjson-rs)](https://github.com/bug-ops/pjs#license)
 
 WebAssembly bindings for the PJS (Priority JSON Streaming) protocol, enabling high-performance JSON parsing and streaming in web browsers and Node.js environments.
 
@@ -26,12 +25,23 @@ WebAssembly bindings for the PJS (Priority JSON Streaming) protocol, enabling hi
 ### Using npm
 
 ```bash
-# Browser / bundler builds
 npm install @pjson/wasm
-
-# Node.js
-npm install @pjson/node
 ```
+
+`@pjson/wasm` is the `web` target build. In browsers and bundlers, call `await init()` once before you use any export. In Node.js, hand `init` the bytes of the `.wasm` file:
+
+```javascript
+// main.mjs
+import { readFile } from 'node:fs/promises';
+import init, { PjsParser } from '@pjson/wasm';
+
+const wasm = new URL(import.meta.resolve('@pjson/wasm/pjs_wasm_bg.wasm'));
+await init({ module_or_path: await readFile(wasm) });
+
+console.log(new PjsParser().parse('{"id": 1}')); // { id: 1 }
+```
+
+[`@pjson/node`](https://www.npmjs.com/package/@pjson/node) is a different package: the TypeScript client for PJS servers, not a Node.js build of these bindings.
 
 ### Using wasm-pack (for development)
 
@@ -51,7 +61,9 @@ wasm-pack build --target bundler
 ### Basic Parsing
 
 ```javascript
-import { PjsParser, version } from '@pjson/wasm';
+import init, { PjsParser, version } from '@pjson/wasm';
+
+await init();
 
 // Check version
 console.log(`Using PJS WASM version: ${version()}`);
@@ -102,7 +114,9 @@ try {
 ### With TypeScript
 
 ```typescript
-import { PjsParser, version } from '@pjson/wasm';
+import init, { PjsParser } from '@pjson/wasm';
+
+await init();
 
 const parser: PjsParser = new PjsParser();
 
@@ -138,7 +152,9 @@ Parse a JSON string and return the parsed object.
 
 **Returns:**
 
-- Parsed JSON value
+- The value `JSON.parse` yields for the same document: plain objects and arrays, so property access, `Object.keys` and `JSON.stringify` work as usual
+
+Numbers follow `JSON.parse` too. An integer beyond 2^53 (`Number.MAX_SAFE_INTEGER`) becomes the nearest double, without an error. Send such identifiers as strings if every digit matters. The same applies to the values `generateFrames` returns.
 
 **Throws:**
 
@@ -343,8 +359,8 @@ Requires browsers with WebAssembly support:
 
 Licensed under either of:
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](../../LICENSE-APACHE))
-- MIT license ([LICENSE-MIT](../../LICENSE-MIT))
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/bug-ops/pjs/blob/main/LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](https://github.com/bug-ops/pjs/blob/main/LICENSE-MIT))
 
 at your option.
 
@@ -423,7 +439,7 @@ const frames = parser.generateFrames(
 
 ### Progressive Rendering Example
 
-`generateFrames` returns frame objects with `frame_type` (`"Skeleton"`, `"Patch"`, `"Complete"` or `"Error"`), `priority`, `sequence` and a structured `payload`. A patch frame's `payload` is an array of `{ path, operation: "set", value }` entries.
+`generateFrames` returns frame objects with `frame_type` (`"Skeleton"`, `"Patch"`, `"Complete"` or `"Error"`), `priority`, `sequence` and a structured `payload`. A patch frame's `payload` is `{ patches: [{ path, operation: "set", value }] }`. Frames are plain objects.
 
 ```javascript
 const parser = new PjsParser();
@@ -435,7 +451,7 @@ for (const frame of frames) {
             renderLoadingSkeleton(frame.payload);
             break;
         case 'Patch':
-            for (const { path, value } of frame.payload) {
+            for (const { path, value } of frame.payload.patches) {
                 applyPatch(path, value);
             }
             break;

@@ -1,7 +1,7 @@
 //! Security validation utilities
 
 use crate::{
-    config::{SecurityConfig, ValidatedSecurityConfig, security::MaxDepth},
+    config::{SecurityConfig, ValidatedSecurityConfig},
     error::{Error, LimitKind, Result, SessionIdViolation},
 };
 
@@ -207,58 +207,6 @@ impl Default for SecurityValidator {
     }
 }
 
-/// JSON depth tracker for preventing stack overflow
-pub struct DepthTracker {
-    current_depth: usize,
-    max_depth: MaxDepth,
-}
-
-impl DepthTracker {
-    /// Create depth tracker from a validated security config
-    pub fn from_config(config: &ValidatedSecurityConfig) -> Self {
-        Self::with_max_depth(MaxDepth::from(config))
-    }
-
-    /// Create a new depth tracker with a bounded custom limit
-    pub fn with_max_depth(max_depth: MaxDepth) -> Self {
-        Self {
-            current_depth: 0,
-            max_depth,
-        }
-    }
-
-    /// Enter a new nesting level (array/object)
-    pub fn enter(&mut self) -> Result<()> {
-        if self.current_depth >= self.max_depth.get() {
-            return Err(Error::limit_exceeded(
-                LimitKind::JsonDepth,
-                self.current_depth + 1,
-                self.max_depth.get(),
-            ));
-        }
-        self.current_depth += 1;
-        Ok(())
-    }
-
-    /// Exit a nesting level
-    pub fn exit(&mut self) {
-        if self.current_depth > 0 {
-            self.current_depth -= 1;
-        }
-    }
-
-    /// Get current depth
-    pub fn current_depth(&self) -> usize {
-        self.current_depth
-    }
-}
-
-impl Default for DepthTracker {
-    fn default() -> Self {
-        Self::with_max_depth(MaxDepth::default())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -432,46 +380,6 @@ mod tests {
     }
 
     #[test]
-    fn test_depth_tracker() {
-        let mut tracker = DepthTracker::with_max_depth(MaxDepth::new(64).unwrap());
-
-        assert_eq!(tracker.current_depth(), 0);
-
-        assert!(tracker.enter().is_ok());
-        assert_eq!(tracker.current_depth(), 1);
-
-        assert!(tracker.enter().is_ok());
-        assert_eq!(tracker.current_depth(), 2);
-
-        tracker.exit();
-        assert_eq!(tracker.current_depth(), 1);
-
-        tracker.exit();
-        assert_eq!(tracker.current_depth(), 0);
-    }
-
-    #[test]
-    fn test_depth_tracker_limit() {
-        let mut tracker = DepthTracker::with_max_depth(MaxDepth::new(2).unwrap());
-
-        assert!(tracker.enter().is_ok());
-        assert!(tracker.enter().is_ok());
-        assert!(tracker.enter().is_err()); // Should exceed limit
-    }
-
-    #[test]
-    fn test_depth_tracker_from_config() {
-        let config = ValidatedSecurityConfig::low_memory();
-        let mut tracker = DepthTracker::from_config(&config);
-
-        // Should respect config limits
-        for _ in 0..config.json.max_depth {
-            assert!(tracker.enter().is_ok());
-        }
-        assert!(tracker.enter().is_err()); // Should exceed limit
-    }
-
-    #[test]
     fn test_high_throughput_config() {
         let config = SecurityConfig::high_throughput();
         let _validator = SecurityValidator::new(config.clone().validated().unwrap());
@@ -630,64 +538,5 @@ mod tests {
 
         // Valid: alphanumeric only
         assert!(validator.validate_session_id("session123").is_ok());
-    }
-
-    #[test]
-    fn test_depth_tracker_boundary_cases() {
-        let mut tracker = DepthTracker::with_max_depth(MaxDepth::new(1).unwrap());
-
-        // Can enter once
-        assert!(tracker.enter().is_ok());
-        assert_eq!(tracker.current_depth(), 1);
-
-        // Cannot enter again
-        assert!(tracker.enter().is_err());
-        assert_eq!(tracker.current_depth(), 1); // Depth not incremented on error
-
-        // Can exit
-        tracker.exit();
-        assert_eq!(tracker.current_depth(), 0);
-
-        // Can enter again after exit
-        assert!(tracker.enter().is_ok());
-    }
-
-    #[test]
-    fn test_depth_tracker_exit_at_zero() {
-        let mut tracker = DepthTracker::with_max_depth(MaxDepth::new(64).unwrap());
-
-        // Starting at 0
-        assert_eq!(tracker.current_depth(), 0);
-
-        // Exiting at 0 should not go negative
-        tracker.exit();
-        assert_eq!(tracker.current_depth(), 0);
-
-        // Should still be able to enter
-        assert!(tracker.enter().is_ok());
-    }
-
-    #[test]
-    fn test_depth_tracker_multiple_cycles() {
-        let mut tracker = DepthTracker::with_max_depth(MaxDepth::new(3).unwrap());
-
-        // Cycle 1: enter, exit
-        assert!(tracker.enter().is_ok());
-        tracker.exit();
-        assert_eq!(tracker.current_depth(), 0);
-
-        // Cycle 2: multiple enters and exits
-        assert!(tracker.enter().is_ok());
-        assert!(tracker.enter().is_ok());
-        tracker.exit();
-        assert_eq!(tracker.current_depth(), 1);
-        tracker.exit();
-        assert_eq!(tracker.current_depth(), 0);
-
-        // Cycle 3: stress to max
-        for _ in 0..3 {
-            assert!(tracker.enter().is_ok());
-        }
-        assert_eq!(tracker.current_depth(), 3);
     }
 }

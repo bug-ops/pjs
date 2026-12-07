@@ -2,7 +2,6 @@
 
 // async_trait removed - using GAT traits with lock-free concurrency
 use dashmap::DashMap;
-use rayon::prelude::*;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -383,18 +382,13 @@ impl EventPublisherGat for InMemoryEventPublisher {
     }
 
     async fn publish_batch(&self, events: Vec<DomainEvent>) -> DomainResult<()> {
-        // Reserve a contiguous sequence block up front: stamping via a
-        // per-event `fetch_add` inside `into_par_iter` would assign
-        // sequences in rayon's thread-scheduling order rather than
-        // batch order, scrambling the ordering `sequence` exists to
-        // provide.
+        // One block per batch keeps its sequences contiguous under concurrent publishers.
         let base_sequence = self
             .next_sequence
             .fetch_add(events.len() as u64, Ordering::Relaxed);
 
-        // Process events in parallel for maximum performance
         let stored_events: Vec<_> = events
-            .into_par_iter()
+            .into_iter()
             .enumerate()
             .map(|(i, event)| {
                 let stored_event = StoredEvent {
@@ -410,7 +404,6 @@ impl EventPublisherGat for InMemoryEventPublisher {
                 let event_id = stored_event.id;
                 self.event_log.insert(event_id, stored_event.clone());
 
-                // Notify callbacks (sequential for stability)
                 self.notification_callbacks.iter().for_each(|entry| {
                     let callback = entry.value();
                     callback(&event);

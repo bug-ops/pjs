@@ -61,7 +61,7 @@ mod domain_event_creation_tests {
         let event = DomainEvent::SessionTimedOut {
             session_id,
             original_state: SessionState::Active,
-            timeout_duration: 3600,
+            timeout: std::time::Duration::from_secs(3600),
             timestamp,
         };
 
@@ -78,7 +78,7 @@ mod domain_event_creation_tests {
 
         let event = DomainEvent::SessionTimeoutExtended {
             session_id,
-            additional_seconds: 3600,
+            additional: std::time::Duration::from_secs(3600),
             new_expires_at,
             timestamp,
         };
@@ -607,7 +607,7 @@ mod event_classification_tests {
             DomainEvent::SessionTimedOut {
                 session_id,
                 original_state: SessionState::Active,
-                timeout_duration: 60,
+                timeout: std::time::Duration::from_secs(60),
                 timestamp,
             },
         ];

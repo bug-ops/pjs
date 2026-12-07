@@ -103,7 +103,7 @@ pub struct SessionFilters {
     /// Match sessions whose state equals this value exactly (case-sensitive, no
     /// substring matching — e.g. `SessionState::Active`, not `"active"` or `"activ"`).
     /// Accepted spellings are exactly [`SessionState`]'s serialized variant names:
-    /// `Initializing`, `Active`, `Closing`, `Completed`, `Failed`.
+    /// `Initializing`, `Active`, `Closing`, `Completed`, `Failed`, `Expired`.
     pub state: Option<SessionState>,
     /// Match sessions created at or after this timestamp.
     pub created_after: Option<Timestamp>,
@@ -115,28 +115,15 @@ pub struct SessionFilters {
     pub has_active_streams: Option<bool>,
 }
 
+/// Sort order, owned by the domain port like [`SessionSortField`].
+pub use crate::domain::ports::SortOrder;
+
 /// Fields to sort sessions by.
 ///
 /// Re-exported from the domain layer: [`SessionPagination`](crate::domain::ports::SessionPagination)
 /// consumes the same type directly, so a query's `sort_by` needs no conversion
 /// before reaching the repository port.
 pub use crate::domain::ports::SessionSortField;
-
-/// Sort order
-///
-/// Deserializes from its canonical `snake_case` spelling (`ascending`/`descending`) plus
-/// the short `asc`/`desc` aliases accepted by the HTTP `sort_order` query parameter; only
-/// deserialization accepts the aliases — serialized output is always the canonical form.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum SortOrder {
-    /// Ascending order (smallest first).
-    #[serde(alias = "asc")]
-    Ascending,
-    /// Descending order (largest first).
-    #[serde(alias = "desc")]
-    Descending,
-}
 
 /// Query response types
 /// Response for session queries

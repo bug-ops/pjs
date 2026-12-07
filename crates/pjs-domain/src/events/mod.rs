@@ -3,6 +3,7 @@
 use crate::value_objects::{SessionId, StreamId};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use std::time::Duration;
 
 /// Session state in its lifecycle
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -18,6 +19,8 @@ pub enum SessionState {
     Completed,
     /// Session failed with error
     Failed,
+    /// Session outlived its expiry before being closed
+    Expired,
 }
 
 impl SessionState {
@@ -29,6 +32,7 @@ impl SessionState {
             SessionState::Closing => "Closing",
             SessionState::Completed => "Completed",
             SessionState::Failed => "Failed",
+            SessionState::Expired => "Expired",
         }
     }
 }
@@ -72,8 +76,12 @@ pub enum DomainEvent {
         session_id: SessionId,
         /// State the session was in before timeout
         original_state: SessionState,
-        /// Duration in seconds before timeout occurred
-        timeout_duration: u64,
+        /// Configured session lifetime that elapsed; whole seconds on the wire
+        #[serde(
+            rename = "timeout_duration",
+            with = "crate::serde_support::duration_secs"
+        )]
+        timeout: Duration,
         /// When the timeout occurred
         timestamp: Timestamp,
     },
@@ -83,8 +91,12 @@ pub enum DomainEvent {
         /// ID of the session with extended timeout
         #[serde(with = "crate::serde_support::session_id")]
         session_id: SessionId,
-        /// Additional seconds added to the timeout
-        additional_seconds: u64,
+        /// Time added to the session lifetime; whole seconds on the wire
+        #[serde(
+            rename = "additional_seconds",
+            with = "crate::serde_support::duration_secs"
+        )]
+        additional: Duration,
         /// New expiration timestamp
         new_expires_at: Timestamp,
         /// When the extension was applied
@@ -150,6 +162,19 @@ pub enum DomainEvent {
         #[serde(with = "crate::serde_support::stream_id")]
         stream_id: StreamId,
         /// When the stream was cancelled
+        timestamp: Timestamp,
+    },
+
+    /// A stream was dropped from its session, by the retention bound on
+    /// finished streams or by forced expiry; its stored frames are obsolete
+    StreamEvicted {
+        /// ID of the session that held the stream
+        #[serde(with = "crate::serde_support::session_id")]
+        session_id: SessionId,
+        /// ID of the evicted stream
+        #[serde(with = "crate::serde_support::stream_id")]
+        stream_id: StreamId,
+        /// When the stream was evicted
         timestamp: Timestamp,
     },
 
@@ -308,6 +333,8 @@ pub enum DomainEventKind {
     StreamFailed,
     /// See [`DomainEvent::StreamCancelled`]
     StreamCancelled,
+    /// See [`DomainEvent::StreamEvicted`]
+    StreamEvicted,
     /// See [`DomainEvent::FramesBatched`]
     FramesBatched,
     /// See [`DomainEvent::StreamConfigUpdated`]
@@ -327,6 +354,7 @@ impl DomainEventKind {
             Self::StreamCompleted => "stream_completed",
             Self::StreamFailed => "stream_failed",
             Self::StreamCancelled => "stream_cancelled",
+            Self::StreamEvicted => "stream_evicted",
             Self::FramesBatched => "frames_batched",
             Self::StreamConfigUpdated => "stream_config_updated",
         }
@@ -344,6 +372,7 @@ impl DomainEvent {
             Self::StreamCompleted { session_id, .. } => *session_id,
             Self::StreamFailed { session_id, .. } => *session_id,
             Self::StreamCancelled { session_id, .. } => *session_id,
+            Self::StreamEvicted { session_id, .. } => *session_id,
             Self::FramesBatched { session_id, .. } => *session_id,
             Self::StreamConfigUpdated { session_id, .. } => *session_id,
             Self::SessionTimedOut { session_id, .. } => *session_id,
@@ -359,6 +388,7 @@ impl DomainEvent {
             Self::StreamCompleted { stream_id, .. } => Some(*stream_id),
             Self::StreamFailed { stream_id, .. } => Some(*stream_id),
             Self::StreamCancelled { stream_id, .. } => Some(*stream_id),
+            Self::StreamEvicted { stream_id, .. } => Some(*stream_id),
             Self::StreamConfigUpdated { stream_id, .. } => Some(*stream_id),
             Self::SessionActivated { .. }
             | Self::SessionClosed { .. }
@@ -378,6 +408,7 @@ impl DomainEvent {
             Self::StreamCompleted { timestamp, .. } => *timestamp,
             Self::StreamFailed { timestamp, .. } => *timestamp,
             Self::StreamCancelled { timestamp, .. } => *timestamp,
+            Self::StreamEvicted { timestamp, .. } => *timestamp,
             Self::FramesBatched { timestamp, .. } => *timestamp,
             Self::StreamConfigUpdated { timestamp, .. } => *timestamp,
             Self::SessionTimedOut { timestamp, .. } => *timestamp,
@@ -397,6 +428,7 @@ impl DomainEvent {
             Self::StreamCompleted { .. } => DomainEventKind::StreamCompleted,
             Self::StreamFailed { .. } => DomainEventKind::StreamFailed,
             Self::StreamCancelled { .. } => DomainEventKind::StreamCancelled,
+            Self::StreamEvicted { .. } => DomainEventKind::StreamEvicted,
             Self::FramesBatched { .. } => DomainEventKind::FramesBatched,
             Self::StreamConfigUpdated { .. } => DomainEventKind::StreamConfigUpdated,
         }
@@ -661,6 +693,19 @@ mod tests {
     }
 
     #[test]
+    fn timeout_events_keep_their_seconds_wire_fields() {
+        let timed_out = serde_json::to_value(sample(Kind::SessionTimedOut)).unwrap();
+        assert_eq!(timed_out["event_type"], "session_timed_out");
+        assert_eq!(timed_out["timeout_duration"], 60);
+
+        let extended = serde_json::to_value(sample(Kind::SessionTimeoutExtended)).unwrap();
+        assert_eq!(extended["event_type"], "session_timeout_extended");
+        assert_eq!(extended["additional_seconds"], 30);
+        let back: DomainEvent = serde_json::from_value(extended.clone()).unwrap();
+        assert_eq!(serde_json::to_value(back).unwrap(), extended);
+    }
+
+    #[test]
     fn test_event_serialization() {
         let session_id = SessionId::new();
         let event = DomainEvent::SessionActivated {
@@ -677,7 +722,7 @@ mod tests {
 
     use DomainEventKind as Kind;
 
-    const ALL_KINDS: [Kind; 11] = [
+    const ALL_KINDS: [Kind; 12] = [
         Kind::SessionActivated,
         Kind::SessionClosed,
         Kind::SessionTimedOut,
@@ -689,6 +734,7 @@ mod tests {
         Kind::StreamCancelled,
         Kind::FramesBatched,
         Kind::StreamConfigUpdated,
+        Kind::StreamEvicted,
     ];
 
     /// Exhaustive match: a new kind fails to compile here and in `sample`; `ALL_KINDS` must be extended by hand.
@@ -705,6 +751,7 @@ mod tests {
             Kind::StreamCancelled => 8,
             Kind::FramesBatched => 9,
             Kind::StreamConfigUpdated => 10,
+            Kind::StreamEvicted => 11,
         }
     }
 
@@ -724,12 +771,12 @@ mod tests {
             Kind::SessionTimedOut => DomainEvent::SessionTimedOut {
                 session_id,
                 original_state: SessionState::Active,
-                timeout_duration: 60,
+                timeout: Duration::from_secs(60),
                 timestamp,
             },
             Kind::SessionTimeoutExtended => DomainEvent::SessionTimeoutExtended {
                 session_id,
-                additional_seconds: 30,
+                additional: Duration::from_secs(30),
                 new_expires_at: timestamp,
                 timestamp,
             },
@@ -752,6 +799,11 @@ mod tests {
                 session_id,
                 stream_id,
                 error: "boom".to_string(),
+                timestamp,
+            },
+            Kind::StreamEvicted => DomainEvent::StreamEvicted {
+                session_id,
+                stream_id,
                 timestamp,
             },
             Kind::StreamCancelled => DomainEvent::StreamCancelled {

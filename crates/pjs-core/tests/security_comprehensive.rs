@@ -6,9 +6,7 @@
 //! - Memory safety validation
 //! - Input boundary testing
 
-use pjson_rs::{
-    DepthTracker, LazyParser, SecurityConfig, SecurityValidator, Validate, ZeroCopyParser,
-};
+use pjson_rs::{LazyParser, SecurityConfig, SecurityValidator, Validate, ZeroCopyParser};
 
 /// Test suite for input size validation security
 #[cfg(test)]
@@ -109,31 +107,6 @@ mod depth_tests {
                 depth
             );
         }
-    }
-
-    #[test]
-    fn test_depth_tracker_security() {
-        let config = SecurityConfig::default().validated().unwrap();
-        let mut tracker = DepthTracker::from_config(&config);
-
-        // Test normal nesting up to limit
-        for i in 0..config.json.max_depth {
-            let result = tracker.enter();
-            assert!(result.is_ok(), "Should be able to enter level {}", i);
-        }
-
-        // Test one level too deep
-        let result = tracker.enter();
-        assert!(
-            result.is_err(),
-            "Should reject depth > {}",
-            config.json.max_depth
-        );
-
-        // Test exit and re-entry
-        tracker.exit();
-        let result = tracker.enter();
-        assert!(result.is_ok(), "Should allow re-entry after exit");
     }
 }
 

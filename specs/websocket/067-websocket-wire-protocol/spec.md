@@ -22,7 +22,7 @@ code:
   - crates/pjs-core/src/infrastructure/websocket/server.rs
   - crates/pjs-domain/src/serde_support.rs
   - fuzz/fuzz_targets/ws_message_decode.rs
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # WebSocket wire protocol (`WsMessage`)
@@ -65,7 +65,7 @@ Every message shall be `{"type": "<Variant>", "data": { ...fields... }}` (`#[ser
 
 `StreamOptions` (`#[non_exhaustive]`, as are `WsMessage`, `WirePatch` and `Framing`; out-of-crate code builds options through `StreamOptions::default()` (Merge, the wire default) or `StreamOptions::patch()` (Patch) and public-field assignment): `max_frame_size` (validated `MaxFrameSize`, at least 1024, default 65536, serde through `usize`), `client_fps` (`Option<NonZeroU32>`: positive integer or null), `priority_mapping` (object string -> u8, or null), `framing` (`"merge"` or `"patch"`, default merge). `max_frame_size` is the only required option on decode (no serde default); unknown keys, including the legacy `compression`, are ignored; `client_fps`, `priority_mapping` and `framing` may be omitted. `framing` is serialised lowercase and omitted on the wire when merge, so a merge `StreamInit` carries no `framing` key; an absent field decodes as merge and an unknown value is a decode error. Compatibility is one-way: servers of this release still accept the legacy `compression` key, but clients of this release omit it and older servers, which require it, reject their `StreamInit` as malformed (400), so upgrade servers first.
 
-The server validates the options and applies them in the planner ([[066-websocket-server-transport/spec|066]] FR-011): `max_frame_size` is the size limit of the whole message, envelope included (minimum 1024); `client_fps` must not be 0 and sets a pacing floor; `priority_mapping` assigns priorities by top-level key. Invalid values (`max_frame_size` below 1024, `client_fps` 0, a `priority_mapping` value that is not a valid priority, a `framing` other than `merge`/`patch`) fail `WsMessage` decoding and are answered `Error` 400 with a fixed text naming the first invalid field in declaration order, `session_id` null and no session (#768; #700 had made them `malformed message`). Only that first field is named, and the rejected value is never echoed.
+The server validates the options and applies them in the planner ([[066-websocket-server-transport/spec|066]] FR-011): `max_frame_size` is the size limit of the whole message, envelope included (minimum 1024); `client_fps` must not be 0 and sets a pacing floor; `priority_mapping` overrides the default heuristic priority per top-level key. Invalid values (`max_frame_size` below 1024, `client_fps` 0, a `priority_mapping` value that is not a valid priority, a `framing` other than `merge`/`patch`) fail `WsMessage` decoding and are answered `Error` 400 with a fixed text naming the first invalid field in declaration order, `session_id` null and no session (#768; #700 had made them `malformed message`). Only that first field is named, and the rejected value is never echoed.
 
 Example:
 
@@ -83,7 +83,7 @@ Example:
 
 ### FR-005 Frame plan
 
-For a `StreamInit` the server shall emit the planned frames in priority order (highest first, stable), each holding one priority, with `frame_id` counting from 0 and `is_complete: true` only on the last, followed by `StreamComplete`. Under merge framing every frame is a `StreamFrame` whose `payload` holds top-level entries to shallow-merge (an object root is split by key; a scalar, array or `{}` root is one frame). Under patch framing every frame is a `StreamPatch` and the session receives nothing but `StreamPatch` messages then `StreamComplete`. Priority of a frame is `priority_mapping[top-level key]`, else `Priority::HIGH`. Planning limits and pacing are in [[066-websocket-server-transport/spec|066]] FR-007 and FR-011.
+For a `StreamInit` the server shall emit the planned frames in priority order (highest first, stable), each holding one priority, with `frame_id` counting from 0 and `is_complete: true` only on the last, followed by `StreamComplete`. Under merge framing every frame is a `StreamFrame` whose `payload` holds top-level entries to shallow-merge (an object root is split by key; a scalar, array or `{}` root is one frame). Under patch framing every frame is a `StreamPatch` and the session receives nothing but `StreamPatch` messages then `StreamComplete`. Priority of a frame is `priority_mapping[top-level key]`, else the shared default heuristic ([[066-websocket-server-transport/spec|066]] FR-011, #875). Planning limits and pacing are in [[066-websocket-server-transport/spec|066]] FR-007 and FR-011.
 
 **Breaking change.** With default options an object payload above about 64 KiB used to arrive as one frame; it now arrives in several `StreamFrame`s and clients must shallow-merge top-level keys.
 
@@ -165,7 +165,6 @@ Example: `["merge",[],{"a":1}]`, `["append",["items"],[1,2]]`, `["set",["users",
 
 ## Open Questions
 
-- Heuristic priorities for keys without a `priority_mapping` entry are not computed (`Priority::HIGH`).
 - `timestamp` semantics ("wall clock") are not specified; the server does not generate pings.
 - No protocol version or capability negotiation field.
 - Client-side `StreamPatch` handling is specified by the client change ([[068-websocket-client/spec|068]]), not here.

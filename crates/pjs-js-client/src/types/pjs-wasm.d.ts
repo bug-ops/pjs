@@ -28,7 +28,7 @@ declare module 'pjs-wasm' {
     constructor();
     free(): void;
     parse(json_str: string): any;
-    generateFrames(json_str: string, min_priority: number): any;
+    generateFrames(json_str: string, min_priority: number): Array<Record<string, unknown>>;
     static version(): string;
     static withConfig(config_builder: unknown): PjsParser;
     static withSecurityConfig(security_config: unknown): PjsParser;

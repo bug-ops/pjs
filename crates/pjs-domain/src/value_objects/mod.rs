@@ -15,7 +15,7 @@ mod trained_dictionary;
 pub use backpressure::BackpressureSignal;
 pub use depth_guard::{DepthGuard, enter_deserialize_depth};
 pub use id::{Id, IdMarker, SessionId, SessionMarker, StreamId, StreamMarker};
-pub use json_data::{JsonData, MAX_DESERIALIZE_DEPTH};
+pub use json_data::{JsonData, LargeUnsigned, MAX_DESERIALIZE_DEPTH};
 pub use json_path::{JsonPath, PathSegment};
 pub use priority::Priority;
 pub use schema::{Schema, SchemaId, SchemaType, SchemaValidationError, SchemaValidationResult};

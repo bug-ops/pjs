@@ -1,14 +1,11 @@
 //! Private JOSE helpers for the ML-DSA adapter: compact JWS framing, header and claim
 //! checks, and AKP JWK parsing.
 
-use super::{JwkProblem, MlDsaAlgorithm};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use super::{JwkProblem, MlDsaAlgorithm, MlDsaKeyError};
+use base64::{DecodeSliceError, Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Deserializer, de};
 use serde_json::{Map, Value};
-use std::{
-    fmt,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{fmt, time::Duration};
 use zeroize::Zeroizing;
 
 /// Upper bound on a whole token; an ML-DSA-87 JWS is about 7 KiB.
@@ -121,19 +118,12 @@ pub(super) struct ClaimPolicy<'a> {
     pub(super) leeway: Duration,
 }
 
-fn unix_now() -> Option<i64> {
-    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
-    Some(i64::try_from(elapsed.as_secs()).unwrap_or(i64::MAX))
-}
-
-/// Checks `exp` (required), `nbf`, and the configured `iss` and `aud`.
+/// Checks `exp` (required), `nbf`, and the configured `iss` and `aud` at the Unix
+/// second `now`.
 ///
 /// Time arithmetic saturates, so no leeway value can overflow.
-pub(super) fn claims_acceptable(payload_json: &[u8], policy: &ClaimPolicy<'_>) -> bool {
+pub(super) fn claims_acceptable(payload_json: &[u8], policy: &ClaimPolicy<'_>, now: i64) -> bool {
     let Ok(claims) = serde_json::from_slice::<Claims>(payload_json) else {
-        return false;
-    };
-    let Some(now) = unix_now() else {
         return false;
     };
     let leeway = i64::try_from(policy.leeway.as_secs()).unwrap_or(i64::MAX);
@@ -178,33 +168,45 @@ struct RawJwk<'a> {
     private: Option<&'a str>,
 }
 
-/// A validated AKP JWK: algorithm plus decoded key material.
-pub(super) struct Akp {
+/// A validated public AKP JWK.
+pub(super) struct PublicAkp {
     pub(super) algorithm: MlDsaAlgorithm,
+    pub(super) public: Vec<u8>,
+}
+
+/// A validated private AKP JWK; `public` is the optional `pub` to cross-check.
+pub(super) struct PrivateAkp {
+    pub(super) algorithm: MlDsaAlgorithm,
+    pub(super) seed: Zeroizing<[u8; 32]>,
     pub(super) public: Option<Vec<u8>>,
-    pub(super) seed: Option<Zeroizing<Vec<u8>>>,
 }
 
 fn decode_member(encoded: &str) -> Result<Vec<u8>, JwkProblem> {
     decode_segment(encoded).ok_or(JwkProblem::BadBase64)
 }
 
-fn decode_secret(encoded: &str) -> Result<Zeroizing<Vec<u8>>, JwkProblem> {
-    let mut decoded = Zeroizing::new(Vec::with_capacity(encoded.len().div_ceil(4) * 3));
-    URL_SAFE_NO_PAD
-        .decode_vec(encoded, &mut decoded)
-        .map_err(|_| JwkProblem::BadBase64)?;
-    Ok(decoded)
+fn decode_seed(
+    encoded: &str,
+    algorithm: MlDsaAlgorithm,
+) -> Result<Zeroizing<[u8; 32]>, MlDsaKeyError> {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    match URL_SAFE_NO_PAD.decode_slice(encoded, seed.as_mut_slice()) {
+        Ok(len) if len == seed.len() => Ok(seed),
+        Ok(_) | Err(DecodeSliceError::OutputSliceTooSmall) => {
+            Err(MlDsaKeyError::InvalidSeed { algorithm })
+        }
+        Err(DecodeSliceError::DecodeError(_)) => {
+            Err(MlDsaKeyError::InvalidJwk(JwkProblem::BadBase64))
+        }
+    }
 }
 
-/// How a JWK import treats the private member.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum JwkKind {
-    Public,
-    Private,
-}
-
-pub(super) fn parse_akp(jwk: &str, kind: JwkKind) -> Result<Akp, JwkProblem> {
+/// Parses the JSON object and checks the members common to both key kinds.
+fn parse_jwk(jwk: &str) -> Result<(MlDsaAlgorithm, RawJwk<'_>), JwkProblem> {
+    // The derived `Deserialize` would also read an array positionally (#876).
+    if !jwk.trim_ascii_start().starts_with('{') {
+        return Err(JwkProblem::NotJson);
+    }
     let raw: RawJwk<'_> = serde_json::from_str(jwk).map_err(|_| JwkProblem::NotJson)?;
     if raw.kty != Some("AKP") {
         return Err(JwkProblem::WrongKty);
@@ -216,27 +218,33 @@ pub(super) fn parse_akp(jwk: &str, kind: JwkKind) -> Result<Akp, JwkProblem> {
     if raw.use_.is_some_and(|usage| usage != "sig") {
         return Err(JwkProblem::WrongUse);
     }
-    match kind {
-        JwkKind::Public => {
-            if raw.private.is_some() {
-                return Err(JwkProblem::PrivateInPublicJwk);
-            }
-            let public = raw.public.ok_or(JwkProblem::MissingPub)?;
-            Ok(Akp {
-                algorithm,
-                public: Some(decode_member(public)?),
-                seed: None,
-            })
-        }
-        JwkKind::Private => {
-            let seed = raw.private.ok_or(JwkProblem::MissingPriv)?;
-            Ok(Akp {
-                algorithm,
-                public: raw.public.map(decode_member).transpose()?,
-                seed: Some(decode_secret(seed)?),
-            })
-        }
+    Ok((algorithm, raw))
+}
+
+pub(super) fn parse_public_akp(jwk: &str) -> Result<PublicAkp, JwkProblem> {
+    let (algorithm, raw) = parse_jwk(jwk)?;
+    if raw.private.is_some() {
+        return Err(JwkProblem::PrivateInPublicJwk);
     }
+    let public = decode_member(raw.public.ok_or(JwkProblem::MissingPub)?)?;
+    Ok(PublicAkp { algorithm, public })
+}
+
+pub(super) fn parse_private_akp(jwk: &str) -> Result<PrivateAkp, MlDsaKeyError> {
+    let (algorithm, raw) = parse_jwk(jwk).map_err(MlDsaKeyError::InvalidJwk)?;
+    let seed = raw
+        .private
+        .ok_or(MlDsaKeyError::InvalidJwk(JwkProblem::MissingPriv))?;
+    let public = raw
+        .public
+        .map(decode_member)
+        .transpose()
+        .map_err(MlDsaKeyError::InvalidJwk)?;
+    Ok(PrivateAkp {
+        algorithm,
+        seed: decode_seed(seed, algorithm)?,
+        public,
+    })
 }
 
 #[cfg(test)]
@@ -249,10 +257,6 @@ mod tests {
             audience: None,
             leeway,
         }
-    }
-
-    fn now() -> i64 {
-        unix_now().expect("clock after 1970")
     }
 
     #[test]
@@ -297,48 +301,50 @@ mod tests {
         assert!(!header_matches(b"[]", alg));
     }
 
-    #[test]
-    fn claims_accept_fractional_and_reject_non_numeric_exp() {
-        let exp = now() + 100;
+    const NOW: i64 = 1_700_000_000;
 
-        assert!(claims_acceptable(
-            format!(r#"{{"exp":{exp}.5}}"#).as_bytes(),
-            &policy(Duration::ZERO)
-        ));
-        assert!(!claims_acceptable(
-            br#"{"exp":"1"}"#,
-            &policy(Duration::ZERO)
-        ));
-        assert!(!claims_acceptable(
-            br#"{"exp":null}"#,
-            &policy(Duration::ZERO)
-        ));
+    fn accepts(payload: &str, leeway_secs: u64) -> bool {
+        let policy = policy(Duration::from_secs(leeway_secs));
+        claims_acceptable(payload.as_bytes(), &policy, NOW)
     }
 
     #[test]
-    fn claims_leeway_decides_a_just_expired_token() {
-        let payload = format!(r#"{{"exp":{}}}"#, now() - 1);
+    fn claims_accept_fractional_and_reject_non_numeric_exp() {
+        assert!(accepts(&format!(r#"{{"exp":{}.5}}"#, NOW + 100), 0));
+        assert!(!accepts(r#"{"exp":"1"}"#, 0));
+        assert!(!accepts(r#"{"exp":null}"#, 0));
+    }
 
-        assert!(!claims_acceptable(
-            payload.as_bytes(),
-            &policy(Duration::ZERO)
-        ));
-        assert!(claims_acceptable(
-            payload.as_bytes(),
-            &policy(Duration::from_secs(5))
-        ));
+    #[test]
+    fn claims_exp_is_rejected_from_the_end_of_the_leeway() {
+        assert!(!accepts(&format!(r#"{{"exp":{}}}"#, NOW - 5), 5));
+        assert!(accepts(&format!(r#"{{"exp":{}}}"#, NOW - 4), 5));
+    }
+
+    #[test]
+    fn claims_nbf_is_accepted_up_to_the_end_of_the_leeway() {
+        let token = |nbf: i64| format!(r#"{{"exp":{},"nbf":{nbf}}}"#, NOW + 100);
+
+        assert!(accepts(&token(NOW + 5), 5));
+        assert!(!accepts(&token(NOW + 6), 5));
     }
 
     #[test]
     fn claims_saturate_on_extreme_values() {
-        assert!(claims_acceptable(br#"{"exp":1}"#, &policy(Duration::MAX)));
+        assert!(claims_acceptable(
+            br#"{"exp":1}"#,
+            &policy(Duration::MAX),
+            NOW
+        ));
         assert!(claims_acceptable(
             br#"{"exp":18446744073709551615}"#,
-            &policy(Duration::ZERO)
+            &policy(Duration::ZERO),
+            NOW
         ));
         assert!(!claims_acceptable(
             br#"{"exp":-9223372036854775808}"#,
-            &policy(Duration::ZERO)
+            &policy(Duration::ZERO),
+            NOW
         ));
     }
 
@@ -349,22 +355,19 @@ mod tests {
             format!(r#"{{"kty":"AKP","alg":"ML-DSA-44","pub":"{pub_member}"{extra}}}"#)
         };
 
-        assert!(parse_akp(&public(""), JwkKind::Public).is_ok());
+        assert!(parse_public_akp(&public("")).is_ok());
         assert_eq!(
-            parse_akp(&public(r#","priv":"AA""#), JwkKind::Public).err(),
+            parse_public_akp(&public(r#","priv":"AA""#)).err(),
             Some(JwkProblem::PrivateInPublicJwk)
         );
         assert_eq!(
-            parse_akp(&public(""), JwkKind::Private).err(),
-            Some(JwkProblem::MissingPriv)
+            parse_private_akp(&public("")).err(),
+            Some(MlDsaKeyError::InvalidJwk(JwkProblem::MissingPriv))
         );
         assert_eq!(
-            parse_akp(
-                r#"{"kty":"AKP","alg":"ML-DSA-44","pub":5}"#,
-                JwkKind::Public
-            )
-            .err(),
+            parse_public_akp(r#"{"kty":"AKP","alg":"ML-DSA-44","pub":5}"#).err(),
             Some(JwkProblem::NotJson)
         );
+        assert_eq!(parse_public_akp(" [] ").err(), Some(JwkProblem::NotJson));
     }
 }

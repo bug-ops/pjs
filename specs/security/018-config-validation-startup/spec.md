@@ -17,7 +17,7 @@ code:
   - crates/pjs-core/src/config.rs
   - crates/pjs-core/src/config/security.rs
   - crates/pjs-core/src/lib.rs
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # Feature: PjsConfig Startup Validation
@@ -49,7 +49,8 @@ Invalid config values (`max_frame_size = 0`, `operation_timeout_ms = 0`) were ac
 Status: done.
 
 ### FR-002: Minimum invariants
-Status: partial (see drift list for unchecked fields).
+`PjsConfig` covers the security and compression sections only: `ParserConfig`, `StreamingConfig`, `SimdConfig` and their checks were removed (#860); the drift list above that names them is historical.
+Status: partial.
 
 ### FR-003: Structured error naming the field
 Status: done (`section` + `field` / `message`; `Display` is human-readable).
@@ -74,7 +75,6 @@ Status: open for `PjsConfig::{low_latency, high_throughput, mobile}`; done for `
 | Case | Error |
 |------|-------|
 | zero size/timeout field | `MustBePositive` |
-| `avx512_alignment` not power of two | `InconsistentBounds` |
 | `min_session_id_length > max_session_id_length` | `InconsistentBounds` |
 | `json.max_depth > MAX_SAFE_JSON_DEPTH` | `InconsistentBounds` |
 

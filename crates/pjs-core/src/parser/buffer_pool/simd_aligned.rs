@@ -1,5 +1,6 @@
 //! Allocator that over-aligns every block for SIMD loads and stores.
 
+use super::SimdAlignment;
 use std::alloc::{AllocError, Allocator, Global, Layout};
 use std::ptr::NonNull;
 
@@ -11,21 +12,20 @@ use std::ptr::NonNull;
 /// requested size, so `Vec::capacity` equals the capacity that was asked for.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SimdAligned {
-    align: usize,
+    align: SimdAlignment,
 }
 
 impl SimdAligned {
-    /// `align` must be a power of two; a different value makes every allocation fail
-    pub(super) const fn new(align: usize) -> Self {
+    pub(super) const fn new(align: SimdAlignment) -> Self {
         Self { align }
     }
 
     pub(super) const fn align(self) -> usize {
-        self.align
+        self.align.get()
     }
 
     fn widen(self, layout: Layout) -> Result<Layout, AllocError> {
-        layout.align_to(self.align).map_err(|_| AllocError)
+        layout.align_to(self.align()).map_err(|_| AllocError)
     }
 
     /// Re-derive the layout that `allocate` handed to [`Global`] for `layout`
@@ -35,7 +35,9 @@ impl SimdAligned {
     unsafe fn widen_allocated(self, layout: Layout) -> Layout {
         // SAFETY: `allocate` accepted this layout, so rounding its size up to the
         // widened alignment already succeeded and the alignment is a power of two.
-        unsafe { Layout::from_size_align_unchecked(layout.size(), layout.align().max(self.align)) }
+        unsafe {
+            Layout::from_size_align_unchecked(layout.size(), layout.align().max(self.align()))
+        }
     }
 }
 
@@ -108,6 +110,10 @@ mod tests {
 
     const ALIGNMENTS: [usize; 6] = [8, 16, 32, 64, 128, 4096];
 
+    fn simd(align: usize) -> SimdAligned {
+        SimdAligned::new(SimdAlignment::try_from(align).unwrap())
+    }
+
     fn layout(size: usize, align: usize) -> Layout {
         Layout::from_size_align(size, align).unwrap()
     }
@@ -115,7 +121,7 @@ mod tests {
     #[test]
     fn allocate_honours_alignment_and_exact_size() {
         for align in ALIGNMENTS {
-            let alloc = SimdAligned::new(align);
+            let alloc = simd(align);
             let block = alloc.allocate(layout(100, 1)).unwrap();
             assert_eq!(block.len(), 100);
             assert!(block.cast::<u8>().as_ptr().addr().is_multiple_of(align));
@@ -127,7 +133,7 @@ mod tests {
     #[test]
     fn grow_and_shrink_keep_alignment_and_contents() {
         for align in ALIGNMENTS {
-            let alloc = SimdAligned::new(align);
+            let alloc = simd(align);
             let block = alloc.allocate(layout(64, 1)).unwrap().cast::<u8>();
             // SAFETY: the block is 64 bytes long.
             unsafe { block.as_ptr().write_bytes(0xAB, 64) };
@@ -158,7 +164,7 @@ mod tests {
     #[test]
     fn zero_sized_layout_yields_aligned_dangling_pointer() {
         for align in ALIGNMENTS {
-            let alloc = SimdAligned::new(align);
+            let alloc = simd(align);
             let block = alloc.allocate(layout(0, 1)).unwrap();
             assert_eq!(block.len(), 0);
             assert!(block.cast::<u8>().as_ptr().addr().is_multiple_of(align));
@@ -169,7 +175,7 @@ mod tests {
 
     #[test]
     fn layout_alignment_above_allocator_alignment_is_kept() {
-        let alloc = SimdAligned::new(16);
+        let alloc = simd(16);
         let block = alloc.allocate(layout(256, 128)).unwrap();
         assert!(block.cast::<u8>().as_ptr().addr().is_multiple_of(128));
         // SAFETY: `block` was allocated by `alloc` with this layout.
@@ -177,14 +183,9 @@ mod tests {
     }
 
     #[test]
-    fn non_power_of_two_alignment_fails_to_allocate() {
-        assert!(SimdAligned::new(48).allocate(layout(64, 1)).is_err());
-    }
-
-    #[test]
     fn vec_growth_stays_aligned() {
         for align in ALIGNMENTS {
-            let mut bytes = Vec::new_in(SimdAligned::new(align));
+            let mut bytes = Vec::new_in(simd(align));
             for round in 0..2048_usize {
                 bytes.push(round as u8);
                 assert!(bytes.as_ptr().addr().is_multiple_of(align));

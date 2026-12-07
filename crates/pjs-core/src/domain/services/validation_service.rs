@@ -275,7 +275,7 @@ impl ValidationService {
         match data {
             JsonData::Null => "null",
             JsonData::Bool(_) => "boolean",
-            JsonData::Integer(_) => "integer",
+            JsonData::Integer(_) | JsonData::LargeUnsigned(_) => "integer",
             JsonData::Float(_) => "number",
             JsonData::String(_) => "string",
             JsonData::Array(_) => "array",
@@ -291,8 +291,10 @@ impl ValidationService {
         minimum: Option<i64>,
         maximum: Option<i64>,
     ) -> SchemaValidationResult<()> {
+        // i128 holds both integer variants exactly.
         let value = match data {
-            JsonData::Integer(v) => *v,
+            JsonData::Integer(v) => i128::from(*v),
+            JsonData::LargeUnsigned(v) => i128::from(v.get()),
             _ => {
                 return Err(SchemaValidationError::TypeMismatch {
                     path: path.to_string(),
@@ -303,7 +305,7 @@ impl ValidationService {
         };
 
         if let Some(min) = minimum
-            && value < min
+            && value < i128::from(min)
         {
             return Err(SchemaValidationError::OutOfRange {
                 path: path.to_string(),
@@ -314,7 +316,7 @@ impl ValidationService {
         }
 
         if let Some(max) = maximum
-            && value > max
+            && value > i128::from(max)
         {
             return Err(SchemaValidationError::OutOfRange {
                 path: path.to_string(),
@@ -337,6 +339,7 @@ impl ValidationService {
         let value = match data {
             JsonData::Float(v) => *v,
             JsonData::Integer(v) => *v as f64,
+            JsonData::LargeUnsigned(v) => v.get() as f64,
             _ => {
                 return Err(SchemaValidationError::TypeMismatch {
                     path: path.to_string(),
@@ -731,6 +734,20 @@ mod tests {
             validator
                 .validate(&JsonData::Integer(1), &schema, "/flag")
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn test_validate_large_unsigned_integer_and_number() {
+        let validator = ValidationService::new();
+        let value = JsonData::from(u64::MAX);
+        let validate = |schema: Schema| validator.validate(&value, &schema, "/value");
+
+        assert!(validate(Schema::integer(Some(0), None)).is_ok());
+        assert!(validate(Schema::number(Some(0.0), None)).is_ok());
+        assert_matches!(
+            validate(Schema::integer(None, Some(i64::MAX))),
+            Err(SchemaValidationError::OutOfRange { .. })
         );
     }
 

@@ -864,13 +864,33 @@ async fn test_publish_batch_future_exists() {
 }
 
 #[tokio::test]
+async fn test_publish_batch_runs_callbacks_in_batch_order() {
+    let publisher = InMemoryEventPublisher::new();
+    let ids: Vec<SessionId> = (0..1000).map(|_| SessionId::new()).collect();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = std::sync::Arc::clone(&seen);
+    publisher.add_notification_callback(move |event| {
+        sink.lock().unwrap().push(event.session_id());
+    });
+
+    let events = ids
+        .iter()
+        .map(|&session_id| DomainEvent::SessionActivated {
+            session_id,
+            timestamp: jiff::Timestamp::now(),
+        })
+        .collect();
+    publisher.publish_batch(events).await.unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), ids);
+}
+
+#[tokio::test]
 async fn test_publish_batch_stamps_sequence_in_input_order() {
     let publisher = InMemoryEventPublisher::new();
     let session_id = SessionId::new();
     let batch_size = 1000usize;
 
-    // `publish_batch` stamps `sequence` from inside a rayon `into_par_iter`,
-    // so thread-scheduling order could scramble it relative to input order.
     // Split the batch into a first-half/second-half type boundary so any
     // scrambling shows up as `session_closed` entries with a lower sequence
     // than some `session_activated` entry, instead of relying on identical

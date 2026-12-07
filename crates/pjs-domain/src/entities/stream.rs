@@ -13,6 +13,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 /// Stream state in its lifecycle
@@ -95,6 +96,53 @@ impl fmt::Debug for Clock {
             Self::System => f.write_str("System"),
             Self::Injected(_) => f.write_str("Injected"),
         }
+    }
+}
+
+/// Everything a stream will send, computed without mutating it.
+///
+/// Produced by [`Stream::plan_frames`] and consumed by
+/// [`Stream::commit_frame_plan`], so that the traversal of the source data can
+/// run outside a lock that only the commit needs.
+#[derive(Debug)]
+pub struct FramePlan {
+    stream_id: StreamId,
+    skeleton: JsonData,
+    patches: Vec<(FramePatch, Priority)>,
+}
+
+/// The skeleton restricted to the paths that `patches` will fill.
+fn pruned_skeleton(source: &JsonData, patches: &[(FramePatch, Priority)]) -> JsonData {
+    let full = skeleton(source, MAX_DESERIALIZE_DEPTH);
+    let mut kept = match full {
+        JsonData::Object(_) => JsonData::Object(HashMap::new()),
+        _ => JsonData::Null,
+    };
+    for (patch, _) in patches {
+        graft(&mut kept, &full, patch.path().segments());
+    }
+    kept
+}
+
+/// Copy the value at `path` from `full` into `kept`, creating parent objects.
+/// Recursion is bounded by the path length.
+fn graft(kept: &mut JsonData, full: &JsonData, path: &[PathSegment]) {
+    let [PathSegment::Key(key), rest @ ..] = path else {
+        return;
+    };
+    let (JsonData::Object(kept), JsonData::Object(full)) = (kept, full) else {
+        return;
+    };
+    let Some(child) = full.get(key) else {
+        return;
+    };
+    if rest.is_empty() {
+        kept.insert(key.clone(), child.clone());
+    } else {
+        let parent = kept
+            .entry(key.clone())
+            .or_insert_with(|| JsonData::Object(HashMap::new()));
+        graft(parent, child, rest);
     }
 }
 
@@ -199,6 +247,13 @@ impl TryFrom<StreamWire> for Stream {
                 )));
             }
         };
+        if wire.source_data.is_some()
+            && !matches!(lifecycle, Lifecycle::Preparing | Lifecycle::Streaming)
+        {
+            return Err(DomainError::InvalidStreamState(
+                "a finished stream holds no source_data".to_string(),
+            ));
+        }
         if wire.next_sequence == 0 {
             return Err(DomainError::InvalidStreamState(
                 "next_sequence must be at least 1".to_string(),
@@ -348,7 +403,8 @@ impl Stream {
         }
     }
 
-    /// Get source data
+    /// The data still to be delivered; `None` once the stream is finished,
+    /// because every terminal transition releases it.
     pub fn source_data(&self) -> Option<&JsonData> {
         self.source_data.as_ref()
     }
@@ -382,6 +438,7 @@ impl Stream {
             Lifecycle::Streaming => {
                 let at = self.update_timestamp();
                 self.lifecycle = Lifecycle::Completed { at };
+                self.source_data = None;
                 Ok(())
             }
             _ => Err(self.invalid_transition("complete stream")),
@@ -395,6 +452,7 @@ impl Stream {
             Lifecycle::Preparing | Lifecycle::Streaming => {
                 let at = self.update_timestamp();
                 self.lifecycle = Lifecycle::Failed { at, reason: error };
+                self.source_data = None;
                 Ok(())
             }
             _ => Err(self.invalid_transition("fail stream")),
@@ -407,6 +465,7 @@ impl Stream {
             Lifecycle::Preparing | Lifecycle::Streaming => {
                 let at = self.update_timestamp();
                 self.lifecycle = Lifecycle::Cancelled { at };
+                self.source_data = None;
                 Ok(())
             }
             _ => Err(self.invalid_transition("cancel stream")),
@@ -450,6 +509,86 @@ impl Stream {
         Ok(frame)
     }
 
+    /// Plan the complete delivery of this stream: every patch at or above
+    /// `priority_threshold` and a skeleton of exactly those values.
+    ///
+    /// A withheld value is absent from the skeleton, so that no placeholder
+    /// can be mistaken for data; so is an object with nothing left inside. A
+    /// withheld root that is not an object has a `null` skeleton.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidStreamState`] unless the stream is
+    /// `Streaming` and has source data.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs_domain::entities::Stream;
+    /// use pjson_rs_domain::value_objects::{JsonData, Priority, SessionId};
+    ///
+    /// let mut stream = Stream::new(SessionId::new(), JsonData::Bool(true), Default::default());
+    /// stream.start_streaming().unwrap();
+    ///
+    /// let plan = stream.plan_frames(Priority::BACKGROUND).unwrap();
+    /// let frames = stream
+    ///     .commit_frame_plan(plan, std::num::NonZeroUsize::MIN)
+    ///     .unwrap();
+    ///
+    /// assert_eq!(frames.len(), 3); // skeleton, one patch, completion
+    /// assert!(stream.is_finished());
+    /// ```
+    pub fn plan_frames(&self, priority_threshold: Priority) -> DomainResult<FramePlan> {
+        self.ensure_streaming()?;
+        let source_data = self.source_data.as_ref().ok_or_else(|| {
+            DomainError::InvalidStreamState("No source data available for frames".to_string())
+        })?;
+        let (patches, withheld) = self.extract_patches(source_data, priority_threshold);
+
+        Ok(FramePlan {
+            stream_id: self.id,
+            skeleton: if withheld {
+                pruned_skeleton(source_data, &patches)
+            } else {
+                skeleton(source_data, MAX_DESERIALIZE_DEPTH)
+            },
+            patches,
+        })
+    }
+
+    /// Turn `plan` into a skeleton frame, at most `max_patch_frames` patch
+    /// frames and a completion frame, and complete the stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvariantViolation`] for a plan of another
+    /// stream and [`DomainError::InvalidStreamState`] unless the stream is
+    /// still `Streaming`.
+    pub fn commit_frame_plan(
+        &mut self,
+        plan: FramePlan,
+        max_patch_frames: NonZeroUsize,
+    ) -> DomainResult<Vec<Frame>> {
+        if plan.stream_id != self.id {
+            return Err(DomainError::InvariantViolation(format!(
+                "frame plan of stream {} applied to stream {}",
+                plan.stream_id, self.id
+            )));
+        }
+        self.ensure_streaming()?;
+
+        let skeleton = Frame::skeleton(self.id, self.next_sequence, plan.skeleton)
+            .with_timestamp(self.clock.now());
+        self.record_frame_created(&skeleton);
+
+        let mut frames = vec![skeleton];
+        frames.extend(self.commit_patch_frames(plan.patches, max_patch_frames.get())?);
+        frames.push(self.create_completion_frame(None)?);
+        self.complete()?;
+
+        Ok(frames)
+    }
+
     /// Create batch of patch frames based on priority
     pub fn create_patch_frames(
         &mut self,
@@ -483,7 +622,7 @@ impl Stream {
             DomainError::InvalidStreamState("No source data available for patches".to_string())
         })?;
 
-        Ok(self.extract_patches(source_data, priority_threshold))
+        Ok(self.extract_patches(source_data, priority_threshold).0)
     }
 
     /// Turn already-extracted prioritized patches (from
@@ -674,15 +813,18 @@ impl Stream {
     /// Private helper: Extract patches with priority filtering.
     ///
     /// Walks `data` recursively, emitting one `Set` patch per leaf-level
-    /// value (primitives and arrays — objects are traversed without emitting
-    /// a patch, since their structure is already conveyed by the skeleton
-    /// frame). Each patch is paired with a computed priority so that
+    /// value (primitives, arrays and empty objects — other objects are
+    /// traversed without emitting a patch). Each patch is paired with a computed priority so that
     /// [`Self::chunk_patches_for_commit`] can group chunks by maximum
     /// priority. Patches whose priority falls below `threshold` are dropped.
-    fn extract_patches(&self, data: &JsonData, threshold: Priority) -> Vec<(FramePatch, Priority)> {
+    fn extract_patches(
+        &self,
+        data: &JsonData,
+        threshold: Priority,
+    ) -> (Vec<(FramePatch, Priority)>, bool) {
         let heuristic = self.heuristic();
         let mut patches = Vec::new();
-        Self::collect_patches(
+        let withheld = Self::collect_patches(
             data,
             &mut JsonPath::root(),
             threshold,
@@ -692,7 +834,7 @@ impl Stream {
         // Sort by priority descending so high-priority patches land in earlier
         // frames within the chunk-based batch layout.
         patches.sort_by_key(|p| core::cmp::Reverse(p.1));
-        patches
+        (patches, withheld)
     }
 
     /// Recursive walker that emits prioritized patches into `out`, descending
@@ -700,24 +842,27 @@ impl Stream {
     ///
     /// Walks one mutable `path` buffer; a leaf is priced on the borrowed
     /// buffer, and the path and value are cloned only when a patch is emitted.
+    /// Returns whether any value fell below `threshold`.
     fn collect_patches(
         data: &JsonData,
         path: &mut JsonPath,
         threshold: Priority,
         heuristic: &crate::services::PriorityHeuristicConfig,
         out: &mut Vec<(FramePatch, Priority)>,
-    ) {
+    ) -> bool {
         // An object at the depth bound is emitted whole: the skeleton nulls it
         // (see `services::skeleton`), so this keeps the stream lossless.
         if let JsonData::Object(map) = data
             && path.depth() < MAX_DESERIALIZE_DEPTH
+            && !map.is_empty()
         {
+            let mut withheld = false;
             for (key, value) in map.iter() {
                 path.push(PathSegment::Key(key.clone()));
-                Self::collect_patches(value, path, threshold, heuristic, out);
+                withheld |= Self::collect_patches(value, path, threshold, heuristic, out);
                 path.pop();
             }
-            return;
+            return withheld;
         }
 
         let priority = crate::services::compute_priority(
@@ -725,9 +870,11 @@ impl Stream {
             path,
             crate::services::ValueShape::from(data),
         );
-        if priority >= threshold {
+        let withheld = priority < threshold;
+        if !withheld {
             out.push((FramePatch::set(path.clone(), data.clone()), priority));
         }
+        withheld
     }
 
     /// Build the priority heuristic for one extraction run.
@@ -1095,5 +1242,80 @@ mod tests {
         let chunks = Stream::chunk_patches_for_commit(patches, usize::MAX);
 
         assert_eq!(chunks.len(), 1);
+    }
+
+    #[test]
+    fn empty_objects_are_set_patches() {
+        let data: JsonData = serde_json::json!({"a": {}, "b": [], "c": {"d": {}}}).into();
+        let mut stream = Stream::new(SessionId::new(), data, StreamConfig::default());
+        stream.start_streaming().unwrap();
+
+        let mut paths: Vec<String> = stream
+            .extract_prioritized_patches(Priority::BACKGROUND)
+            .unwrap()
+            .iter()
+            .map(|(patch, _)| patch.path().to_string())
+            .collect();
+        paths.sort();
+
+        assert_eq!(paths, ["$.a", "$.b", "$.c.d"]);
+    }
+
+    #[test]
+    fn planned_skeleton_omits_withheld_values() {
+        let threshold = Priority::new(100).unwrap();
+        let plan_of = |data: serde_json::Value| {
+            let config = StreamConfig {
+                priority_rules: [("keep".to_string(), threshold)].into(),
+            };
+            let mut stream = Stream::new(SessionId::new(), data.into(), config);
+            stream.start_streaming().unwrap();
+            let plan = stream.plan_frames(threshold).unwrap();
+            serde_json::to_value(plan.skeleton).unwrap()
+        };
+
+        let data = serde_json::json!({
+            "keep": 7,
+            "price": 42,
+            "flag": true,
+            "tags": ["t"],
+            "empty": {},
+            "gone": {"ratio": 1.5, "deeper": {"label": "x"}},
+            "nested": {"keep": [1], "ratio": 1.5},
+        });
+        assert_eq!(
+            plan_of(data),
+            serde_json::json!({"keep": 0, "nested": {"keep": []}})
+        );
+        assert_eq!(
+            plan_of(serde_json::json!({"price": 42})),
+            serde_json::json!({})
+        );
+        assert_eq!(plan_of(serde_json::json!([1, 2])), serde_json::Value::Null);
+        assert_eq!(plan_of(serde_json::json!(5)), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn terminal_transitions_release_source_data_and_decode_enforces_it() {
+        let finishes: [fn(&mut Stream) -> DomainResult<()>; 3] = [
+            Stream::complete,
+            |stream| stream.fail("boom".to_string()),
+            Stream::cancel,
+        ];
+        for finish in finishes {
+            let mut stream = Stream::new(SessionId::new(), JsonData::Null, StreamConfig::default());
+            stream.start_streaming().unwrap();
+            finish(&mut stream).unwrap();
+            assert!(stream.source_data().is_none());
+            assert!(matches!(
+                stream.plan_frames(Priority::BACKGROUND),
+                Err(DomainError::InvalidStreamState(_))
+            ));
+
+            let mut value = serde_json::to_value(&stream).unwrap();
+            assert!(serde_json::from_value::<Stream>(value.clone()).is_ok());
+            value["source_data"] = serde_json::json!(1);
+            assert!(serde_json::from_value::<Stream>(value).is_err());
+        }
     }
 }

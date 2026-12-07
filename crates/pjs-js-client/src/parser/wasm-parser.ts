@@ -87,7 +87,7 @@ export class WasmParser {
    * Parse JSON string
    *
    * @param jsonString - JSON string to parse
-   * @returns Parsed JSON object
+   * @returns Parsed JSON as plain values, with `JSON.parse` number semantics on both backends
    * @throws PJSError if parsing fails
    */
   parse<T = any>(jsonString: string): T {

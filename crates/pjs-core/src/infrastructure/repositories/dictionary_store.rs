@@ -579,14 +579,54 @@ impl DictionaryStore for InMemoryDictionaryStore {
             Ok(())
         })
     }
-}
 
-// TODO(#144 follow-up): persistent backend (sled/sqlite) when in-memory store proves insufficient.
+    fn wants_samples(&self, session_id: SessionId) -> bool {
+        self.sessions
+            .get(&session_id)
+            .is_none_or(|state| !state.dict.initialized())
+    }
+
+    fn evict_session<'a>(&'a self, session_id: SessionId) -> DictionaryFuture<'a, ()> {
+        Box::pin(async move {
+            if let Some((_, state)) = self.sessions.remove(&session_id) {
+                // The corpus lock orders this release after an in-progress push.
+                let mut corpus = state.corpus.lock().await;
+                corpus.clear();
+                release_corpus_bytes(
+                    &self.corpus_bytes_in_flight,
+                    state.pending_corpus_bytes.swap(0, Ordering::Relaxed),
+                );
+            }
+            Ok(())
+        })
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use pjson_rs_domain::value_objects::SessionId;
+
+    #[tokio::test]
+    async fn test_evict_session_releases_state_and_corpus_budget() {
+        let store = InMemoryDictionaryStore::new(
+            Arc::new(crate::security::CompressionBombDetector::default()),
+            64 * 1024,
+        );
+        let session_id = SessionId::new();
+        assert!(store.wants_samples(session_id));
+        assert!(store.sessions.is_empty(), "wants_samples must not insert");
+
+        store
+            .train_if_ready(session_id, vec![b'x'; 128])
+            .await
+            .unwrap();
+        store.evict_session(session_id).await.unwrap();
+
+        assert!(store.sessions.is_empty());
+        assert_eq!(store.corpus_bytes_in_flight.load(Ordering::Relaxed), 0);
+        store.evict_session(session_id).await.unwrap();
+    }
 
     #[test]
     fn test_into_domain_error_keeps_codec_cause_and_classifies_compression() {

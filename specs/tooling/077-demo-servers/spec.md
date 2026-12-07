@@ -23,7 +23,7 @@ code:
   - crates/pjs-demo/src/bin/websocket_streaming_server.rs
   - crates/pjs-demo/tests/ws_upgrade.rs
   - crates/pjs-demo/tests/ws_pause_resume.rs
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # Spec 077: pjs-demo servers, datasets and tests
@@ -60,7 +60,7 @@ It shall serve `/`, `/traditional`, `/pjs`, `/performance`, `/api/info` (query `
 Status: done.
 
 ### FR-004 websocket-streaming-server
-It shall listen on the fixed address `127.0.0.1:3001` and serve `GET /`, `POST /stream` (create a session from `{data_type, config?}`, response `{session_id, websocket_url, config}`), `GET /ws/{session_id}` (WebSocket upgrade), `GET /health`, `GET /metrics`. It runs with `max_connection_duration = None`.
+It shall take `--host` and `--port` (default 127.0.0.1:3001; `--help` prints usage, #877), advertise the bound address in `websocket_url`, and serve `GET /`, `POST /stream` (create a session from `{data_type, config?}`, response `{session_id, websocket_url, config}`), `GET /ws/{session_id}` (WebSocket upgrade), `GET /health`, `GET /metrics`. It runs with `max_connection_duration = None`.
 Code: `servers/websocket_streaming.rs` (`app`, `run`).
 Status: done.
 

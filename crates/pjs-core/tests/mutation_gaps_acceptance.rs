@@ -29,7 +29,6 @@ fn pool(total: usize, ttl_secs: u64, per_bucket: usize) -> BufferPool {
     config.buffers.max_buffer_size = total;
     config.buffers.buffer_ttl_secs = ttl_secs;
     config.buffers.max_buffers_per_bucket = per_bucket;
-    config.sessions.max_session_data_size = total;
     BufferPool::with_security_config(config.validated().expect("consistent config"))
 }
 
@@ -99,7 +98,7 @@ fn cleanup_frees_only_the_expired_buffers() {
     sleep(Duration::from_millis(1200));
     drop(fresh);
 
-    let cleaned = pool.cleanup().unwrap();
+    let cleaned = pool.cleanup();
 
     assert_eq!(cleaned.freed_buffers, 1);
     assert_eq!(pool.current_memory_usage(), LARGE);

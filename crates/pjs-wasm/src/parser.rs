@@ -7,6 +7,7 @@
 use crate::priority_assignment::PriorityAssigner;
 use crate::priority_config::PriorityConfigBuilder;
 use crate::security::{SecurityConfig, validate_input_size, validate_json_structure};
+use crate::utils::to_js;
 use pjson_rs_domain::entities::Frame;
 use pjson_rs_domain::value_objects::{JsonData, Priority, StreamId};
 use wasm_bindgen::prelude::*;
@@ -136,7 +137,8 @@ impl PjsParser {
     ///
     /// # Returns
     ///
-    /// * `Ok(JsValue)` - The parsed JSON as a JavaScript value
+    /// * `Ok(JsValue)` - The value `JSON.parse` yields: plain objects, integers
+    ///   beyond 2^53 rounded to the nearest double
     /// * `Err(JsValue)` - An error message if parsing fails
     ///
     /// # Errors
@@ -174,8 +176,7 @@ impl PjsParser {
         let json_data: JsonData = value.into();
 
         // Convert to JsValue for return to JavaScript
-        serde_wasm_bindgen::to_value(&json_data)
-            .map_err(|e| JsValue::from_str(&format!("Conversion error: {}", e)))
+        to_js(&json_data)
     }
 
     /// Get the parser version.
@@ -247,8 +248,7 @@ impl PjsParser {
             .map_err(|e| JsValue::from_str(&format!("Frame generation error: {:?}", e)))?;
 
         // Convert frames to JsValue
-        serde_wasm_bindgen::to_value(&frames)
-            .map_err(|e| JsValue::from_str(&format!("Serialization error: {}", e)))
+        to_js(&frames)
     }
 
     /// Internal frame generation logic (not exposed to JS)
@@ -833,5 +833,57 @@ mod wasm_tests {
         // Small input should work
         let result = parser.parse(r#"{"id": 1}"#);
         assert!(result.is_ok());
+    }
+}
+
+#[cfg(all(test, target_arch = "wasm32"))]
+mod js_conversion_wasm_tests {
+    use super::*;
+    use wasm_bindgen::UnwrapThrowExt;
+    use wasm_bindgen_test::*;
+
+    fn stringify(value: &JsValue) -> String {
+        js_sys::JSON::stringify(value)
+            .expect_throw("stringify")
+            .as_string()
+            .expect_throw("string")
+    }
+
+    #[wasm_bindgen_test]
+    fn parse_returns_plain_objects() {
+        let text = r#"{"u":{"name":"a"}}"#;
+        let value = PjsParser::new().parse(text).expect_throw("parse");
+
+        let user = js_sys::Reflect::get(&value, &"u".into()).expect_throw("own property");
+        assert_eq!(
+            js_sys::Reflect::get(&user, &"name".into())
+                .expect_throw("name")
+                .as_string(),
+            Some("a".to_string())
+        );
+        assert_eq!(stringify(&value), text);
+    }
+
+    #[wasm_bindgen_test]
+    fn parse_matches_json_parse_for_large_integers() {
+        for text in [
+            r#"{"a":1152921504606846976}"#,
+            r#"{"a":18446744073709551615}"#,
+        ] {
+            let value = PjsParser::new().parse(text).expect_throw("parse");
+            let native = js_sys::JSON::parse(text).expect_throw("JSON.parse");
+
+            assert_eq!(stringify(&value), stringify(&native));
+        }
+    }
+
+    #[wasm_bindgen_test]
+    fn generate_frames_returns_plain_objects() {
+        let frames = PjsParser::new()
+            .generate_frames(r#"{"id":1}"#, 1)
+            .expect_throw("frames");
+
+        let text = stringify(&frames);
+        assert!(text.contains(r#""patches":["#), "{text}");
     }
 }

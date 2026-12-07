@@ -1,3 +1,7 @@
+import { readFileSync } from 'node:fs';
+
+const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+
 /** @type {import('jest').Config} */
 export default {
   preset: 'ts-jest/presets/default-esm',
@@ -12,6 +16,7 @@ export default {
   testPathIgnorePatterns: ['/node_modules/', '<rootDir>/tests/cross-stack/'],
 
   // Module handling
+  globals: { __PJS_VERSION__: version },
   extensionsToTreatAsEsm: ['.ts'],
   moduleNameMapper: {
     '^(\\.{1,2}/.*)\\.js$': '$1',

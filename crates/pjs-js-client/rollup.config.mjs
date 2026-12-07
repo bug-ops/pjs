@@ -1,5 +1,17 @@
 import typescript from '@rollup/plugin-typescript';
 import { nodeResolve } from '@rollup/plugin-node-resolve';
+import { readFileSync } from 'node:fs';
+
+const { version } = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
+
+const injectVersion = {
+  name: 'inject-version',
+  transform(code) {
+    return code.includes('__PJS_VERSION__')
+      ? { code: code.replaceAll('__PJS_VERSION__', JSON.stringify(version)), map: null }
+      : null;
+  }
+};
 
 export default [
   // ES Modules build
@@ -14,11 +26,10 @@ export default [
     plugins: [
       nodeResolve(),
       typescript({
-        tsconfig: './tsconfig.json',
-        declaration: true,
-        declarationDir: 'dist',
-        rootDir: 'src'
-      })
+        tsconfig: './tsconfig.build.json',
+        declarationDir: 'dist'
+      }),
+      injectVersion
     ],
     external: ['ws']
   },
@@ -35,8 +46,11 @@ export default [
     plugins: [
       nodeResolve(),
       typescript({
-        tsconfig: './tsconfig.json'
-      })
+        tsconfig: './tsconfig.build.json',
+        declaration: false,
+        declarationMap: false
+      }),
+      injectVersion
     ],
     external: ['ws']
   },
@@ -56,8 +70,11 @@ export default [
     plugins: [
       nodeResolve(),
       typescript({
-        tsconfig: './tsconfig.json'
-      })
+        tsconfig: './tsconfig.build.json',
+        declaration: false,
+        declarationMap: false
+      }),
+      injectVersion
     ],
     external: ['ws']
   }

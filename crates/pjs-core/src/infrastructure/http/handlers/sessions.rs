@@ -1,15 +1,16 @@
-//! Session CRUD and query handlers: create, fetch, health, list, search, stats.
+//! Session lifecycle and query handlers: create, close, fetch, health, list, search, stats.
 
+use crate::domain::aggregates::{ClientInfo, ClientText};
 use axum::{
     Json,
     extract::{Path as AxumPath, Query, State},
-    http::header,
+    http::{StatusCode, header},
 };
 
 use crate::{
     application::{
         ApplicationError,
-        commands::CreateSessionCommand,
+        commands::{CloseSessionCommand, CreateSessionCommand},
         handlers::{CommandHandlerGat, QueryHandlerGat, query_handlers::SessionQueryHandler},
         queries::{
             GetActiveSessionsQuery, GetSessionHealthQuery, GetSessionQuery, GetSessionStatsQuery,
@@ -61,13 +62,15 @@ where
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|h| h.to_str().ok())
-        .map(String::from);
+        .map(ClientText::from);
 
     let command = CreateSessionCommand {
         config,
-        client_info: request.client_info,
-        user_agent,
-        ip_address: None,
+        client: ClientInfo {
+            label: request.client_info.map(ClientText::from),
+            user_agent,
+            ip: None,
+        },
     };
 
     let session_id: SessionId = CommandHandlerGat::handle(&*state.command_handler, command)
@@ -87,6 +90,29 @@ where
         session_id: session_id.to_string(),
         expires_at: stored.session.expires_at(),
     }))
+}
+
+/// Close a session, cancelling its active streams.
+pub(crate) async fn close_session<R, P, S>(
+    State(state): State<PjsAppState<R, P, S>>,
+    AxumPath(session_id): AxumPath<String>,
+) -> Result<StatusCode, PjsError>
+where
+    R: StreamRepositoryGat + Send + Sync + 'static,
+    P: EventPublisherGat + Send + Sync + 'static,
+    S: StreamStoreGat + Send + Sync + 'static,
+{
+    let session_id = parse_session_id(session_id)?;
+
+    let command = CloseSessionCommand {
+        session_id: session_id.into(),
+    };
+
+    CommandHandlerGat::handle(&*state.command_handler, command)
+        .await
+        .map_err(PjsError::Application)?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// Get session information

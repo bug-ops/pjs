@@ -25,7 +25,7 @@ code:
   - crates/pjs-wasm/src/priority_config.rs
   - crates/pjs-wasm/src/priority_assignment.rs
   - crates/pjs-wasm/src/frame_generation.rs
-verified: 2026-11-18
+verified: 2026-12-07
 ---
 
 # Spec 070: pjs-wasm public binding API
@@ -62,7 +62,7 @@ Code: `parser.rs`.
 Status: done. See Open Questions (no combined constructor).
 
 ### FR-003 PjsParser.parse
-When `parse(json)` is called, the system shall: (1) reject input longer than `maxJsonSize` bytes, (2) parse with `serde_json`, (3) reject any array or object (at any depth) exceeding the configured element/key limits, (4) convert to `JsonData` and return it to JS through `serde_wasm_bindgen`. Errors are thrown as JS strings prefixed `Security error:`, `Parse error:` or `Conversion error:`.
+When `parse(json)` is called, the system shall: (1) reject input longer than `maxJsonSize` bytes, (2) parse with `serde_json`, (3) reject any array or object (at any depth) exceeding the configured element/key limits, (4) convert to `JsonData` and return it to JS (FR-012). Errors are thrown as JS strings prefixed `Security error:`, `Parse error:` or `Conversion error:`.
 Code: `parser.rs::parse`, `security.rs::validate_input_size`, `validate_json_structure`.
 Status: done.
 
@@ -109,6 +109,11 @@ Status: done.
 ### FR-011 FrameData and StreamStats shapes
 `onFrame` receives `FrameData { type: "skeleton"|"patch"|"complete"|"error"|"unknown", sequence: u64, priority: u8, payload: string }` where `payload` is the frame payload serialized to a JSON string. `StreamStats` is camelCase with `u32` counters and `f64` `durationMs`. Both derive `tsify::Tsify` for generated `.d.ts`; TypeScript callback aliases (`FrameCallback`, `StreamStatsCallback`, `ErrorCallback`) come from a `typescript_custom_section`.
 Code: `streaming.rs` (`FrameData`, `StreamStats`, `TS_CALLBACK_TYPES`).
+Status: done.
+
+### FR-012 Result conversion
+
+Every JS value returned by `pjs-wasm` shall equal `JSON.parse(serde_json::to_string(value))`: plain objects, integers beyond 2^53 become the nearest double, nothing throws (#865, #830).
 Status: done.
 
 ## Non-Functional Requirements

@@ -14,6 +14,8 @@
 )]
 
 use core::assert_matches;
+use pjson_rs::domain::aggregates::ClientInfo;
+use pjson_rs::domain::entities::Frame;
 use pjson_rs::domain::{
     DomainError,
     aggregates::{
@@ -25,6 +27,7 @@ use pjson_rs::domain::{
     ports::TimeProvider,
     value_objects::{JsonData, Priority, StreamId},
 };
+use proptest::prelude::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -110,6 +113,22 @@ fn config_with_priority_rules(rules: HashMap<String, Priority>) -> SessionConfig
 // ============================================================================
 // Session Creation and Initialization
 // ============================================================================
+
+fn generate(
+    session: &mut StreamSession,
+    stream_id: StreamId,
+    threshold: Priority,
+    max_patch_frames: usize,
+) -> Vec<Frame> {
+    let plan = session.plan_stream_frames(stream_id, threshold).unwrap();
+    session
+        .commit_stream_frames(
+            stream_id,
+            plan,
+            std::num::NonZeroUsize::new(max_patch_frames).unwrap(),
+        )
+        .unwrap()
+}
 
 #[test]
 fn test_new_session_initializing_state() {
@@ -589,7 +608,7 @@ fn test_force_close_expired_success() {
 
     assert!(result.is_ok());
     assert!(result.unwrap());
-    assert_eq!(session.state(), &SessionState::Failed);
+    assert_eq!(session.state(), &SessionState::Expired);
     assert!(session.completed_at().is_some());
 }
 
@@ -640,12 +659,20 @@ fn test_force_close_expired_emits_stream_cancelled_only_for_active_streams() {
     session.force_close_expired().unwrap();
 
     let events: Vec<_> = session.pending_events().iter().collect();
-    assert_eq!(events.len(), 2);
+    assert_eq!(events.len(), 4);
     assert_matches!(
         events[0],
         DomainEvent::StreamCancelled { stream_id, .. } if *stream_id == active
     );
-    assert_matches!(events[1], DomainEvent::SessionTimedOut { .. });
+    let evicted: std::collections::HashSet<StreamId> = events[1..3]
+        .iter()
+        .filter_map(|event| match event {
+            DomainEvent::StreamEvicted { stream_id, .. } => Some(*stream_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(evicted, [active, completed].into());
+    assert_matches!(events[3], DomainEvent::SessionTimedOut { .. });
 }
 
 #[test]
@@ -798,28 +825,28 @@ fn test_health_check_expired_session() {
 // ============================================================================
 
 #[test]
-fn test_set_client_info() {
+fn test_set_client() {
     let mut session = StreamSession::new(default_config());
+    let client = ClientInfo {
+        label: Some("Test Client".into()),
+        user_agent: Some("Mozilla/5.0".into()),
+        ip: Some(std::net::Ipv4Addr::LOCALHOST.into()),
+    };
 
-    session.set_client_info(
-        "Test Client".to_string(),
-        Some("Mozilla/5.0".to_string()),
-        Some("127.0.0.1".to_string()),
-    );
+    session.set_client(client.clone());
 
-    // Client info is private, but we can verify it doesn't panic
-    assert!(!session.id().to_string().is_empty());
+    assert_eq!(session.client(), &client);
 }
 
 #[test]
-fn test_set_client_info_updates_timestamp() {
+fn test_set_client_updates_timestamp() {
     let clock = Arc::new(ManualTimeProvider::new());
     let mut session = StreamSession::with_time_provider(default_config(), clock.clone());
     let initial_update = session.updated_at();
 
     clock.advance(jiff::SignedDuration::from_millis(10));
 
-    session.set_client_info("Test Client".to_string(), None, None);
+    session.set_client(ClientInfo::default());
 
     assert!(session.updated_at() > initial_update);
 }
@@ -869,7 +896,7 @@ fn test_stream_nonexistent() {
 // ============================================================================
 
 #[test]
-fn test_create_stream_patch_frames_updates_total_bytes() {
+fn test_commit_stream_frames_updates_total_bytes() {
     let mut session = StreamSession::new(default_config());
     session.activate().unwrap();
 
@@ -883,36 +910,12 @@ fn test_create_stream_patch_frames_updates_total_bytes() {
 
     assert_eq!(session.stats().total_bytes, 0);
 
-    let frames = session
-        .create_stream_patch_frames(stream_id, Priority::LOW, 100)
-        .unwrap();
+    let frames = generate(&mut session, stream_id, Priority::LOW, 100);
 
     assert!(!frames.is_empty());
     let expected_bytes: u64 = frames.iter().map(|f| f.estimated_size() as u64).sum();
     assert_eq!(session.stats().total_bytes, expected_bytes);
     assert!(session.stats().total_bytes > 0);
-}
-
-#[test]
-fn test_create_stream_patch_frames_zero_max_frames_does_not_increment_total_bytes() {
-    let mut session = StreamSession::new(default_config());
-    session.activate().unwrap();
-
-    let stream_id = session
-        .create_stream(json_str(
-            "payload",
-            "hello world payload, quite a few bytes here",
-        ))
-        .unwrap();
-    session.start_stream(stream_id).unwrap();
-
-    let frames = session
-        .create_stream_patch_frames(stream_id, Priority::LOW, 0)
-        .unwrap();
-
-    assert!(frames.is_empty());
-    assert_eq!(session.stats().total_frames, 0);
-    assert_eq!(session.stats().total_bytes, 0);
 }
 
 // ============================================================================
@@ -960,7 +963,7 @@ fn test_create_priority_frames_updates_stats() {
 
 /// `create_priority_frames` generates frames per stream, then globally sorts
 /// by priority and truncates to `batch_size` — discarding some generated
-/// frames. Unlike `create_stream_patch_frames` (a simple before/after delta
+/// frames. Unlike `commit_stream_frames` (a simple before/after delta
 /// of the child stream's own byte counter), `total_bytes` here must equal
 /// the sum over only the frames actually retained, strictly less than the
 /// sum over every frame every stream generated.
@@ -1059,7 +1062,7 @@ fn test_create_priority_frames_skips_preparing_stream_without_erroring() {
 /// read `next_sequence` before any of them incremented it, so they all
 /// collided on the same value.
 #[test]
-fn test_create_stream_patch_frames_multiple_frames_have_unique_increasing_sequences() {
+fn test_commit_stream_frames_assigns_unique_increasing_sequences() {
     let mut session = StreamSession::new(default_config());
     session.activate().unwrap();
 
@@ -1075,11 +1078,9 @@ fn test_create_stream_patch_frames_multiple_frames_have_unique_increasing_sequen
     session.start_stream(stream_id).unwrap();
 
     // 6 patches, max_frames = 2 => chunk_size = ceil(6/2) = 3 => 2 frames.
-    let frames = session
-        .create_stream_patch_frames(stream_id, Priority::BACKGROUND, 2)
-        .unwrap();
+    let frames = generate(&mut session, stream_id, Priority::BACKGROUND, 2);
 
-    assert_eq!(frames.len(), 2, "setup must produce 2 frames from one call");
+    assert_eq!(frames.len(), 4, "skeleton, 2 patch frames and completion");
     let mut sequences: Vec<u64> = frames.iter().map(|f| f.sequence()).collect();
     let unique_count = {
         let mut s = sequences.clone();
@@ -1095,7 +1096,7 @@ fn test_create_stream_patch_frames_multiple_frames_have_unique_increasing_sequen
     sequences.sort_unstable();
     assert_eq!(
         sequences,
-        vec![1, 2],
+        vec![1, 2, 3, 4],
         "sequence numbers must be consecutive starting at 1"
     );
 }
@@ -1185,9 +1186,10 @@ fn test_create_priority_frames_next_sequence_continues_from_kept_count() {
     // would have advanced `next_sequence` to 4 (1 kept + 3 built-but-dropped
     // candidates from this same stream in the earlier call), so the next
     // frame would start at 4 instead of 2.
-    let next_frame = session
-        .create_stream_patch_frames(lo_id, Priority::BACKGROUND, 16)
+    let mut next_frame = session
+        .create_priority_frames(Priority::BACKGROUND, 16)
         .unwrap();
+    next_frame.retain(|f| f.stream_id() == lo_id);
     let min_next_sequence = next_frame.iter().map(|f| f.sequence()).min().unwrap();
     assert_eq!(
         min_next_sequence,
@@ -1213,14 +1215,6 @@ fn test_create_priority_frames_fully_discarded_stream_stats_unchanged() {
     let mut session = StreamSession::new(config_with_priority_rules(rules));
     session.activate().unwrap();
 
-    let hi_payload = json_data_object(&[
-        ("hi_1", JsonData::String("a".to_string())),
-        ("hi_2", JsonData::String("b".to_string())),
-        ("hi_3", JsonData::String("c".to_string())),
-    ]);
-    let hi_id = session.create_stream(hi_payload).unwrap();
-    session.start_stream(hi_id).unwrap();
-
     let lo_payload = json_data_object(&[
         ("lo_1", JsonData::String("a".to_string())),
         ("lo_2", JsonData::String("b".to_string())),
@@ -1230,13 +1224,22 @@ fn test_create_priority_frames_fully_discarded_stream_stats_unchanged() {
     let lo_id = session.create_stream(lo_payload).unwrap();
     session.start_stream(lo_id).unwrap();
 
-    // Commit a single warm-up frame on the lo-priority stream directly, so
-    // "unchanged by the batch call" is a non-trivial claim (not just "still
-    // zero").
+    // Commit a single warm-up frame while the lo-priority stream is the only
+    // one streaming, so "unchanged by the batch call" is a non-trivial claim
+    // (not just "still zero").
     let warmup_frames = session
-        .create_stream_patch_frames(lo_id, Priority::new(15).unwrap(), 1)
+        .create_priority_frames(Priority::new(15).unwrap(), 1)
         .unwrap();
     assert_eq!(warmup_frames.len(), 1);
+
+    let hi_payload = json_data_object(&[
+        ("hi_1", JsonData::String("a".to_string())),
+        ("hi_2", JsonData::String("b".to_string())),
+        ("hi_3", JsonData::String("c".to_string())),
+    ]);
+    let hi_id = session.create_stream(hi_payload).unwrap();
+    session.start_stream(hi_id).unwrap();
+
     let stats_before = session.stream(lo_id).unwrap().stats().clone();
     assert_eq!(stats_before.total_frames, 1);
 
@@ -1263,9 +1266,10 @@ fn test_create_priority_frames_fully_discarded_stream_stats_unchanged() {
 
     // next_sequence must still continue from the 1 warm-up frame, not from
     // 1 + 3 discarded candidates.
-    let post_frame = session
-        .create_stream_patch_frames(lo_id, Priority::new(15).unwrap(), 16)
+    let mut post_frame = session
+        .create_priority_frames(Priority::new(15).unwrap(), 16)
         .unwrap();
+    post_frame.retain(|f| f.stream_id() == lo_id);
     assert!(
         post_frame.iter().any(|f| f.sequence() == 2),
         "next committed frame on the fully-discarded stream must reuse sequence 2, got {:?}",
@@ -1336,4 +1340,84 @@ fn test_session_config_metadata() {
     let session = StreamSession::new(config);
 
     assert_eq!(session.config().metadata, metadata);
+}
+
+#[derive(Debug, Clone)]
+enum Op {
+    Create,
+    Start(usize),
+    Generate(usize),
+    Cancel(usize),
+    Close,
+    Expire,
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    prop_oneof![
+        8 => Just(Op::Create),
+        4 => (0..12_usize).prop_map(Op::Start),
+        4 => (0..12_usize).prop_map(Op::Generate),
+        2 => (0..12_usize).prop_map(Op::Cancel),
+        1 => Just(Op::Close),
+        1 => Just(Op::Expire),
+    ]
+}
+
+proptest! {
+    #[test]
+    fn test_slot_counter_holds_across_generation_and_forced_expiry(
+        ops in prop::collection::vec(op(), 1..60)
+    ) {
+        let clock = Arc::new(ManualTimeProvider::new());
+        let mut session = StreamSession::with_time_provider(default_config(), clock.clone());
+        session.activate().unwrap();
+        let mut ids: Vec<StreamId> = Vec::new();
+        let pick = |ids: &[StreamId], i: usize| ids.iter().rev().nth(i).copied();
+        for op in ops {
+            match op {
+                Op::Create => ids.extend(session.create_stream(json_int("id", 1)).ok()),
+                Op::Start(i) => drop(pick(&ids, i).map(|id| session.start_stream(id))),
+                Op::Generate(i) => drop(pick(&ids, i).map(|id| {
+                    let plan = session.plan_stream_frames(id, Priority::BACKGROUND)?;
+                    session.commit_stream_frames(id, plan, std::num::NonZeroUsize::MIN)
+                })),
+                Op::Cancel(i) => drop(pick(&ids, i).map(|id| session.cancel_stream(id))),
+                Op::Close => drop(session.close()),
+                Op::Expire => {
+                    clock.advance(jiff::SignedDuration::from_hours(24 * 8));
+                    drop(session.force_close_expired());
+                }
+            }
+            let active = session.streams().values().filter(|s| s.is_active()).count() as u64;
+            prop_assert_eq!(session.stats().active_streams, active);
+            // Decoding rejects a finish order that is not exactly the finished
+            // streams, or is longer than the retention bound.
+            let encoded = serde_json::to_value(&session).unwrap();
+            prop_assert!(serde_json::from_value::<StreamSession>(encoded).is_ok());
+        }
+    }
+}
+
+#[test]
+fn test_expired_session_refuses_complete_config_update_and_batch_generation() {
+    let clock = Arc::new(ManualTimeProvider::new());
+    let mut session = StreamSession::with_time_provider(default_config(), clock.clone());
+    session.activate().unwrap();
+    let stream_id = session.create_stream(json_int("id", 1)).unwrap();
+    session.start_stream(stream_id).unwrap();
+    clock.advance(jiff::SignedDuration::from_hours(24 * 8));
+
+    assert_matches!(
+        session.complete_stream(stream_id),
+        Err(DomainError::InvalidSessionState(_))
+    );
+    assert_matches!(
+        session.update_stream_config(stream_id, EntityStreamConfig::default()),
+        Err(DomainError::InvalidSessionState(_))
+    );
+    assert_matches!(
+        session.create_priority_frames(Priority::BACKGROUND, 16),
+        Err(DomainError::InvalidSessionState(_))
+    );
+    assert_eq!(session.stats().total_frames, 0);
 }

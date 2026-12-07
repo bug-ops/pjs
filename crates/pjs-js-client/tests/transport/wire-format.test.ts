@@ -6,6 +6,7 @@
  * The end-to-end flow is covered by the shipped-routes suites.
  */
 
+import { flush, installFakeEventStreams, type FakeEventStreams } from '../helpers/fake-event-stream.js';
 import { describe, test, expect, beforeEach, afterEach, jest } from '@jest/globals';
 import { HttpTransport } from '../../src/transport/http.js';
 import { SSETransport } from '../../src/transport/sse.js';
@@ -29,6 +30,14 @@ const FRAME = {
   payload: {}
 };
 
+const COMPLETE = {
+  frame_type: 'Complete',
+  priority: 100,
+  payload: {}
+};
+
+const lines = (...frames: unknown[]): string => frames.map((frame) => `${JSON.stringify(frame)}\n`).join('');
+
 function makeConfig(transport: TransportType) {
   return { ...baseConfig(transport), headers: { Authorization: 'Bearer t' } };
 }
@@ -39,7 +48,7 @@ const originalFetch = globalThis.fetch;
 
 beforeEach(() => {
   calls = [];
-  ndjson = '';
+  ndjson = lines(FRAME, COMPLETE);
   globalThis.fetch = jest.fn(async (url: unknown, init?: RequestInit) => {
     calls.push({ url: String(url), init: init ?? {} });
     if (init?.method === 'GET') {
@@ -94,7 +103,6 @@ describe('HttpTransport wire format', () => {
   });
 
   test('delivers each NDJSON line as a frame and completes the stream', async () => {
-    ndjson = `${JSON.stringify(FRAME)}\n`;
     const transport = new HttpTransport(makeConfig(TransportType.HTTP));
     const frames: Array<{ frame_type: unknown }> = [];
     transport.on('frame', (frame: { frame_type: unknown }) => frames.push(frame));
@@ -106,61 +114,42 @@ describe('HttpTransport wire format', () => {
     expect(frames.map((frame) => frame.frame_type)).toEqual([FrameType.Skeleton, FrameType.Complete]);
   });
 
-  test('an empty page still yields a Skeleton and a Complete frame', async () => {
+  test('a body without a Complete frame rejects and synthesizes nothing', async () => {
+    ndjson = lines(FRAME);
     const transport = new HttpTransport(makeConfig(TransportType.HTTP));
     const frames: Array<{ frame_type: unknown; total_frames?: number }> = [];
     transport.on('frame', (frame: { frame_type: unknown }) => frames.push(frame));
     await transport.connect();
 
-    await transport.startStream('/ignored', STREAM_OPTIONS);
+    await expect(transport.startStream('/ignored', STREAM_OPTIONS)).rejects.toThrow('no Complete frame');
 
-    expect(frames.map((frame) => frame.frame_type)).toEqual([FrameType.Skeleton, FrameType.Complete]);
-    expect(frames[1]!.total_frames).toBe(2);
+    expect(frames.map((frame) => frame.frame_type)).toEqual([FrameType.Skeleton]);
   });
 });
 
-class FakeEventSource extends EventTarget {
-  static instances: FakeEventSource[] = [];
-  onopen: ((event: Event) => void) | null = null;
-  onmessage: ((event: MessageEvent) => void) | null = null;
-  onerror: ((event: Event) => void) | null = null;
-
-  constructor(readonly url: string) {
-    super();
-    FakeEventSource.instances.push(this);
-  }
-
-  close(): void {}
-
-  emitNamed(type: string, data: string): void {
-    this.dispatchEvent(new MessageEvent(type, { data }));
-  }
-}
-
 describe('SSETransport wire format', () => {
-  const originalEventSource = globalThis.EventSource;
+  let fake: FakeEventStreams;
 
   beforeEach(() => {
-    FakeEventSource.instances = [];
-    (globalThis as { EventSource: unknown }).EventSource = FakeEventSource;
+    fake = installFakeEventStreams();
   });
 
   afterEach(() => {
-    (globalThis as { EventSource: unknown }).EventSource = originalEventSource;
+    fake.restore();
   });
 
   async function startedTransport(): Promise<{ transport: SSETransport; started: Promise<unknown> }> {
     const transport = new SSETransport(makeConfig(TransportType.ServerSentEvents));
     await transport.connect();
     const started = transport.startStream('/ignored', STREAM_OPTIONS).catch(() => undefined);
-    await new Promise((resolve) => setImmediate(resolve));
+    await flush();
     return { transport, started };
   }
 
-  test('startStream opens an EventSource on frames/stream with the priority filter and query parameters', async () => {
+  test('startStream reads frames/stream with the priority filter and query parameters', async () => {
     const { transport, started } = await startedTransport();
 
-    const url = new URL(FakeEventSource.instances[0]!.url);
+    const url = new URL(fake.streams[0]!.url);
     expect(`${url.origin}${url.pathname}`).toBe(`${STREAMS}/${STREAM_ID}/frames/stream`);
     expect(Object.fromEntries(url.searchParams)).toEqual({ priority: '10', limit: '5' });
     await transport.disconnect();
@@ -173,11 +162,12 @@ describe('SSETransport wire format', () => {
     const errors: Error[] = [];
     transport.on('frame', (frame: unknown) => frames.push(frame));
     transport.on('error', (error: Error) => errors.push(error));
-    const source = FakeEventSource.instances[0]!;
+    const source = fake.streams[0]!;
 
-    source.onmessage?.(new MessageEvent('message', { data: JSON.stringify(FRAME) }));
-    source.emitNamed('frame', JSON.stringify({ ...FRAME, priority: 90 }));
-    source.emitNamed('error', JSON.stringify({ message: 'boom' }));
+    source.deliver(FRAME);
+    source.named('frame', JSON.stringify({ ...FRAME, priority: 90 }));
+    source.named('error', JSON.stringify({ message: 'boom' }));
+    await flush();
 
     expect(frames).toEqual([FRAME, { ...FRAME, priority: 90 }]);
     expect(errors).toHaveLength(1);

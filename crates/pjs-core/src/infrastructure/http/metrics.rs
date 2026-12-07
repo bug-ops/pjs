@@ -150,12 +150,66 @@ pub(crate) fn record_bytes_sent(transport: Transport, len: usize) {
     transport.bytes_sent().increment(len);
 }
 
+/// Histogram counterpart of [`CachedCounter`], with the same caching rules.
+struct CachedHistogram {
+    cell: OnceLock<Histogram>,
+    make: fn() -> Histogram,
+}
+
+impl CachedHistogram {
+    const fn new(make: fn() -> Histogram) -> Self {
+        Self {
+            cell: OnceLock::new(),
+            make,
+        }
+    }
+
+    fn record(&self, value: f64) {
+        if let Some(histogram) = self.cell.get() {
+            histogram.record(value);
+        } else if RECORDER.get().is_some() {
+            self.cell.get_or_init(self.make).record(value);
+        } else {
+            (self.make)().record(value);
+        }
+    }
+}
+
 /// Closed set of `format` label values of `http_stream_duration_seconds`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StreamFormatLabel {
     Ndjson,
     Sse,
     Binary,
+}
+
+static NDJSON_DURATION: CachedHistogram =
+    CachedHistogram::new(|| stream_duration_histogram(StreamFormatLabel::Ndjson));
+static SSE_DURATION: CachedHistogram =
+    CachedHistogram::new(|| stream_duration_histogram(StreamFormatLabel::Sse));
+static BINARY_DURATION: CachedHistogram =
+    CachedHistogram::new(|| stream_duration_histogram(StreamFormatLabel::Binary));
+
+fn stream_duration_histogram(format: StreamFormatLabel) -> Histogram {
+    metrics::histogram!(STREAM_DURATION, "format" => format.as_str())
+}
+
+impl StreamFormatLabel {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ndjson => "ndjson",
+            Self::Sse => "sse",
+            Self::Binary => "binary",
+        }
+    }
+
+    fn duration(self) -> &'static CachedHistogram {
+        match self {
+            Self::Ndjson => &NDJSON_DURATION,
+            Self::Sse => &SSE_DURATION,
+            Self::Binary => &BINARY_DURATION,
+        }
+    }
 }
 
 impl From<StreamFormat> for StreamFormatLabel {
@@ -202,14 +256,7 @@ impl Drop for StreamDurationTimer {
         let elapsed = self
             .started
             .map_or(0.0, |started| started.elapsed().as_secs_f64());
-        let histogram = match self.format {
-            StreamFormatLabel::Ndjson => metrics::histogram!(STREAM_DURATION, "format" => "ndjson"),
-            StreamFormatLabel::Sse => metrics::histogram!(STREAM_DURATION, "format" => "sse"),
-            StreamFormatLabel::Binary => {
-                metrics::histogram!(STREAM_DURATION, "format" => "binary")
-            }
-        };
-        histogram.record(elapsed);
+        self.format.duration().record(elapsed);
     }
 }
 
@@ -280,6 +327,7 @@ impl GaugeRefreshThrottle {
 /// Closed set of `method` label values, so an unknown extension method cannot
 /// inflate label cardinality.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(usize)]
 enum MethodLabel {
     Get,
     Head,
@@ -292,20 +340,8 @@ enum MethodLabel {
 }
 
 impl MethodLabel {
-    const COUNT: usize = 8;
-
-    fn index(self) -> usize {
-        match self {
-            Self::Get => 0,
-            Self::Head => 1,
-            Self::Post => 2,
-            Self::Put => 3,
-            Self::Patch => 4,
-            Self::Delete => 5,
-            Self::Options => 6,
-            Self::Other => 7,
-        }
-    }
+    /// Number of variants; `Other` must stay last.
+    const COUNT: usize = Self::Other as usize + 1;
 
     fn as_str(self) -> &'static str {
         match self {
@@ -474,13 +510,8 @@ impl RouteSeries {
     }
 
     fn record(&self, method: MethodLabel, status: u16, elapsed: f64) {
-        let histogram = self.histograms[method.index()].get_or_init(|| {
-            metrics::histogram!(
-                REQUEST_DURATION,
-                "method" => method.as_str(),
-                "route" => self.route.clone(),
-            )
-        });
+        let histogram = self.histograms[method as usize]
+            .get_or_init(|| request_histogram(method, self.route.clone()));
         histogram.record(elapsed);
         if let Some(counter) = self.counters.read().get(&(method, status)) {
             counter.increment(1);
@@ -489,14 +520,7 @@ impl RouteSeries {
         self.counters
             .write()
             .entry((method, status))
-            .or_insert_with(|| {
-                metrics::counter!(
-                    REQUESTS_TOTAL,
-                    "method" => method.as_str(),
-                    "route" => self.route.clone(),
-                    "status" => status.to_string(),
-                )
-            })
+            .or_insert_with(|| request_counter(method, self.route.clone(), status))
             .increment(1);
     }
 }
@@ -522,17 +546,23 @@ impl RouteCache {
 
 static ROUTE_CACHE: LazyLock<RouteCache> = LazyLock::new(RouteCache::default);
 
-fn record_request_uncached(route: &str, method: MethodLabel, status: u16, elapsed: f64) {
-    let route = route.to_owned();
+fn request_counter(method: MethodLabel, route: SharedString, status: u16) -> Counter {
     metrics::counter!(
         REQUESTS_TOTAL,
         "method" => method.as_str(),
-        "route" => route.clone(),
+        "route" => route,
         "status" => status.to_string(),
     )
-    .increment(1);
+}
+
+fn request_histogram(method: MethodLabel, route: SharedString) -> Histogram {
     metrics::histogram!(REQUEST_DURATION, "method" => method.as_str(), "route" => route)
-        .record(elapsed);
+}
+
+fn record_request_uncached(route: &str, method: MethodLabel, status: u16, elapsed: f64) {
+    let route = SharedString::from(Arc::<str>::from(route));
+    request_counter(method, route.clone(), status).increment(1);
+    request_histogram(method, route).record(elapsed);
 }
 
 /// Middleware recording `http_requests_total{method,route,status}` and
@@ -793,6 +823,25 @@ mod tests {
         let installed = OnceLock::from(local_handle());
         COUNTER.increment_with(1, &installed);
         assert!(COUNTER.cell.get().is_some());
+    }
+
+    #[test]
+    fn cached_and_uncached_request_paths_render_the_same_series() {
+        let render = |record: &dyn Fn()| {
+            let recorder = PrometheusBuilder::new().build_recorder();
+            let handle = recorder.handle();
+            metrics::with_local_recorder(&recorder, record);
+            let rendered = handle.render();
+            let mut lines: Vec<String> = rendered.lines().map(str::to_owned).collect();
+            lines.sort_unstable();
+            lines
+        };
+
+        let cached = render(&|| RouteCache::default().record("/same", MethodLabel::Put, 201, 0.5));
+        let uncached = render(&|| record_request_uncached("/same", MethodLabel::Put, 201, 0.5));
+
+        assert!(!cached.is_empty());
+        assert_eq!(cached, uncached);
     }
 
     #[test]

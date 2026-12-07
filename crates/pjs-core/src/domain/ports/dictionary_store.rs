@@ -32,6 +32,10 @@ pub type DictionaryFuture<'a, T> = Pin<Box<dyn Future<Output = DomainResult<T>> 
 /// - `get_dictionary` returns `Ok(None)` until training completes.
 /// - `train_if_ready` accumulates samples and fires training exactly once when
 ///   the configured threshold is reached. Subsequent calls are no-ops.
+/// - `wants_samples` is cheap, non-blocking and never creates or refreshes
+///   per-session state. It may return `true` spuriously, but never `false`
+///   while the store would still train on a sample.
+/// - `evict_session` releases everything held for a session.
 pub trait DictionaryStore: Send + Sync {
     /// Returns the trained dictionary for `session_id`.
     ///
@@ -78,7 +82,14 @@ pub trait DictionaryStore: Send + Sync {
         sample: Vec<u8>,
     ) -> DictionaryFuture<'a, ()>;
 
-    // TODO(#144 follow-up): add remove(SessionId) for session-end eviction.
+    /// Whether a sample for `session_id` could still contribute to training,
+    /// so that callers can skip serializing one otherwise.
+    fn wants_samples(&self, session_id: SessionId) -> bool;
+
+    /// Drop the dictionary and training corpus held for `session_id`.
+    ///
+    /// Evicting an unknown session succeeds.
+    fn evict_session<'a>(&'a self, session_id: SessionId) -> DictionaryFuture<'a, ()>;
 }
 
 /// No-op [`DictionaryStore`] that always returns `Ok(None)`.
@@ -108,6 +119,14 @@ impl DictionaryStore for NoopDictionaryStore {
     }
 
     fn train_if_ready<'a>(&'a self, _: SessionId, _: Vec<u8>) -> DictionaryFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn wants_samples(&self, _: SessionId) -> bool {
+        false
+    }
+
+    fn evict_session<'a>(&'a self, _: SessionId) -> DictionaryFuture<'a, ()> {
         Box::pin(async { Ok(()) })
     }
 }
