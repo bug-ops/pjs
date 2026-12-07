@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SecureCompressedData::from_compressed` builds a value from received bytes, replacing public field construction (#853) (#897)
 - `POST .../streams/{id}/cancel` and `POST /pjs/sessions/{id}/close` routes (#861) (#897)
 - Apache-2.0 license text; published crates and npm packages ship both license files (#832) (#897)
 - `MlDsaVerifier` and `MlDsaSigningKey` (RFC 9964 `ML-DSA-44/65/87`) verify and issue tokens, with AKP JWK import, behind the new `http-auth-ml-dsa` feature (#811) (#823)

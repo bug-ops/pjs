@@ -1261,6 +1261,8 @@ mod tests {
 
     proptest::proptest! {
         #[test]
+        // proptest calls getcwd, which Miri's isolation rejects; nothing unsafe is exercised here.
+        #[cfg_attr(miri, ignore)]
         fn alignment_is_accepted_iff_power_of_two_up_to_max(value in 0_usize..20_000) {
             proptest::prop_assert_eq!(
                 SimdAlignment::try_from(value).is_ok(),

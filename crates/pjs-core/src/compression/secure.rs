@@ -199,6 +199,38 @@ pub struct SecureCompressedData {
 }
 
 impl SecureCompressedData {
+    /// Wraps bytes that [`SecureCompressor::compress`] did not produce in this process, so they
+    /// can be decompressed under bomb protection.
+    ///
+    /// Nothing is validated here: `data` is untrusted until
+    /// [`SecureCompressor::decompress_protected`] accepts it. `original_size` is the size the
+    /// producer declared and only feeds [`compression_ratio`](Self::compression_ratio); for
+    /// [`ByteCodec::None`] it is ignored in favour of `data.len()`.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use pjson_rs::compression::secure::{ByteCodec, SecureCompressedData, SecureCompressor};
+    ///
+    /// let received = SecureCompressedData::from_compressed(ByteCodec::None, b"abc".to_vec(), 999);
+    /// assert_eq!(received.original_size(), 3);
+    ///
+    /// let compressor = SecureCompressor::with_default_security(ByteCodec::None);
+    /// assert_eq!(compressor.decompress_protected(&received)?, b"abc");
+    /// # Ok::<(), pjson_rs::Error>(())
+    /// ```
+    pub fn from_compressed(codec: ByteCodec, data: Vec<u8>, original_size: usize) -> Self {
+        let original_size = match codec {
+            ByteCodec::None => data.len(),
+            _ => original_size,
+        };
+        Self {
+            data,
+            original_size,
+            codec,
+        }
+    }
+
     /// The compressed (or verbatim) payload.
     pub fn data(&self) -> &[u8] {
         &self.data

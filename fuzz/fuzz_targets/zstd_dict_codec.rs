@@ -31,12 +31,8 @@ fuzz_target!(|data: &[u8]| {
     let compressor = SecureCompressor::with_default_security(codec.clone());
 
     if selector & 1 == 0 {
-        let compressed = SecureCompressedData {
-            data: payload.to_vec(),
-            original_size: payload.len(),
-            compression_ratio: 1.0,
-            codec,
-        };
+        let compressed =
+            SecureCompressedData::from_compressed(codec, payload.to_vec(), payload.len());
         assert_decode_error(compressor.decompress_protected(&compressed));
         assert_decode_error(compressor.decompress_nested(&compressed, usize::from(selector >> 1)));
         assert_decode_error(ZstdDictCompressor::decompress(payload, dict, DECODE_CAP));
@@ -45,12 +41,7 @@ fuzz_target!(|data: &[u8]| {
         let Ok(packed) = ZstdDictCompressor::compress_with_level(payload, dict, level) else {
             return;
         };
-        let compressed = SecureCompressedData {
-            compression_ratio: payload.len() as f64 / packed.len().max(1) as f64,
-            data: packed,
-            original_size: payload.len(),
-            codec,
-        };
+        let compressed = SecureCompressedData::from_compressed(codec, packed, payload.len());
         match compressor.decompress_protected(&compressed) {
             Ok(out) => assert_eq!(out, payload),
             error => assert_decode_error(error),
