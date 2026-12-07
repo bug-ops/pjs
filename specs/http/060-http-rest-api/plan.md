@@ -37,7 +37,7 @@ flowchart LR
 ## Design decisions
 
 - Router split into `public_routes` (health, metrics) and `protected_routes` so auth wraps only the latter with no path-string comparison in the auth layer (`create_pjs_router_with_auth`).
-- Handlers split by resource under `handlers/` (issue #316); parse helpers `parse_session_id`, `parse_session_and_stream_id`, `parse_session_state`, `parse_sort_field`, `parse_sort_order` are `pub(crate)` in `axum_adapter.rs` (issue #320).
+- Handlers split by resource under `handlers/` (issue #316); parse helpers `parse_session_id`, `parse_session_state`, `parse_sort_field`, `parse_sort_order` are `pub(crate)` in `axum_adapter.rs` (issue #320).
 - Query enums are parsed from raw strings through serde so errors use the JSON envelope.
 - `HttpServerConfig` is `#[non_exhaustive]` to add fields without breaking callers.
 - Default `F = InMemoryFrameStore` keeps `PjsAppState<R, P, S>` the common type.

@@ -55,6 +55,8 @@ cargo build
 cargo nextest run --workspace
 ```
 
+`.cargo/config.toml` denies build warnings and compiles for the host CPU (`target-cpu=native`) on x86_64 and aarch64.
+
 ### Install Development Tools
 
 ```bash
@@ -126,10 +128,10 @@ Closes #123
 ```
 
 ```
-fix(metrics): prevent Windows Instant overflow in time series
+fix(security): prevent Windows Instant underflow in rate limiter
 
 Use checked_sub() to handle duration calculation when cutoff exceeds
-program uptime. Fixes panic on Windows in metrics collector.
+program uptime. Fixes a panic on Windows.
 
 Fixes #456
 ```
@@ -162,6 +164,24 @@ cargo nextest run --nocapture
 
 # Run doctests
 cargo test --workspace --doc
+```
+
+The default nextest profile skips tests whose names start with `integration_`; `--profile ci` runs them too.
+
+### JavaScript Client
+
+The client in `crates/pjs-js-client` requires Node `^22.20.0 || >=24.5.0`; CI tests Node 22.20.0 and 24. It loads the WASM bindings from `crates/pjs-wasm/pkg`, so build them first:
+
+```bash
+wasm-pack build crates/pjs-wasm --target web --release
+cd crates/pjs-js-client
+npm ci --ignore-scripts
+npm run typecheck && npm run lint && npm test && npm run build
+
+# Cross-stack tests against the Rust fixture server
+cargo build -p pjson-rs --example js_client_ws_fixture
+PJS_WS_FIXTURE_BIN="$PWD/../../target/debug/examples/js_client_ws_fixture" \
+  npx jest --config jest.cross-stack.config.js
 ```
 
 ### Fuzzing
@@ -298,6 +318,21 @@ cargo clippy --workspace --all-features --all-targets -- -D warnings
 
 **Important:** All clippy warnings must be resolved. The CI enforces `-D warnings` (deny warnings).
 
+CI also lints the `wasm32` code of `pjs-wasm`, which the host run does not compile:
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo clippy -p pjs-wasm --target wasm32-unknown-unknown --all-targets -- -D warnings
+```
+
+### Lint Policy
+
+The workspace lints are defined in the root `Cargo.toml` (`[workspace.lints]`):
+
+- `#[allow(...)]` is denied. Use `#[expect(lint, reason = "...")]` on the narrowest item, and remove it when the lint no longer fires.
+- `unwrap()` and `expect()` warn outside tests (`clippy.toml` allows them in tests). Return a `Result` instead.
+- `unsafe_op_in_unsafe_fn` is denied. Every `unsafe` block holds one unsafe operation where possible and has a `SAFETY` comment.
+
 ### Pre-Commit Checklist
 
 Before committing, run:
@@ -395,7 +430,8 @@ Closes #123
 ### Review Process
 
 1. **Automated Checks**: CI must pass before review
-   - Code quality (formatting, clippy)
+   - Code quality (formatting, clippy on the host and on `wasm32` for `pjs-wasm`)
+   - Doc links and doctests
    - Tests (Linux, macOS, Windows; system allocator and `mimalloc`)
    - Feature matrix (`cargo hack --each-feature`)
    - MSRV check (1.89) for `pjson-rs-domain` and `pjs-wasm`; `pjson-rs` 1.100 is covered by the regular jobs on stable 1.100
@@ -404,7 +440,7 @@ Closes #123
    - Coverage upload (informational)
    - Security scanning (OSV, `cargo deny`)
    - WASM builds, bundle size and type drift check (if applicable)
-   - JS client tests on Node 22 and 24 (if applicable)
+   - JS client tests on Node 22.20.0 and 24 (if applicable)
    - Instruction-count benchmarks via gungraun (report-only, never gating)
 
 2. **Code Review**: At least one maintainer approval required

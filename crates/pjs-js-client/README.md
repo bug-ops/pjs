@@ -267,8 +267,8 @@ How it behaves:
   the stream that replaced it.
 - The reconstructed object has the server's **sorted** key order, not the input
   order.
-- It needs `globalThis.WebSocket` (browsers and Node 22.20+; on older Node assign
-  one from the `ws` package) and `globalThis.crypto.randomUUID`; without
+- It needs `globalThis.WebSocket` (browsers and supported Node versions have it;
+  elsewhere assign one from `ws`, an optional peer dependency, `^8.23.0`) and `globalThis.crypto.randomUUID`; without
   `randomUUID`, `stream()` rejects with a `ConfigurationError`.
 - `data` is typed `JsonValue`. A document declared as an `interface` is not
   assignable to it (interfaces lack an index signature); declare it with a
@@ -542,11 +542,7 @@ UI   →  [█]     [██]    [███] [██] ← Immediate rendering
    Critical    High    Medium   Low
 ```
 
-**Results:**
-- ⚡ **70% faster** perceived loading time
-- 🎯 **Critical data** in 50ms vs 2000ms  
-- 📱 **Better UX** on slow connections
-- 💾 **Lower memory** usage during loading
+The timings above are illustrative, not measurements: actual gains depend on the document, the priorities and the network.
 
 ## 🛠️ Development
 

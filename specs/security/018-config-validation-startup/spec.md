@@ -39,6 +39,9 @@ verified: 2026-12-07
 > - `StreamingConfig.default_chunk_size`, `max_bandwidth_bps`, `ParserConfig.simd_min_size`, `SimdConfig.batch_size/initial_capacity/vectorized_chunk_size` are not validated.
 > - FR-005 (all presets valid, enforced by unit test): `PjsConfig::low_latency/high_throughput/mobile` tests assert field values only, not `validate()`. Not enforced.
 
+> [!note] Sync 2026-12-07 (0.9.0)
+> The Evidence and Drift lists above describe the code of 2026-11-15. `PjsConfig` now has only `security` and `compression` (#860), and `test_profiles_validate` validates all three presets. The remaining gap is FR-004.
+
 ## Overview
 
 Invalid config values (`max_frame_size = 0`, `operation_timeout_ms = 0`) were accepted silently. Goal: a synchronous, structured, field-identifying validation step.
@@ -59,7 +62,7 @@ Status: done (`section` + `field` / `message`; `Display` is human-readable).
 Status: open. No entry point consumes `PjsConfig`. [NEEDS CLARIFICATION: is `PjsConfig` meant to be wired into servers, or only a library-user helper?]
 
 ### FR-005: All presets satisfy `validate()` by unit test
-Status: open for `PjsConfig::{low_latency, high_throughput, mobile}`; done for `PjsConfig::default()` and `ValidatedSecurityConfig` presets.
+Status: done (`test_profiles_validate`, `test_pjs_config_default_validates`, `test_validated_presets_and_defaults_are_valid`).
 
 ## Non-Functional Requirements
 
@@ -68,7 +71,7 @@ Status: open for `PjsConfig::{low_latency, high_throughput, mobile}`; done for `
 
 ## Data Model
 
-`PjsConfig { security, compression, parser, streaming, simd }`; `Validated<T>(T)` newtype with private field and `Deref`.
+`PjsConfig { security, compression }`; `Validated<T>(T)` newtype with private field and `Deref`.
 
 ## Edge Cases
 
@@ -92,7 +95,6 @@ Status: open for `PjsConfig::{low_latency, high_throughput, mobile}`; done for `
 
 - `PjsConfig` unused by runtime components (FR-004).
 - `PjsConfig` fields are `pub`, so `Validated<PjsConfig>` is not offered (only security/compression have the proof type); illegal states remain constructible.
-- Preset gap (FR-005).
 
 ## See Also
 

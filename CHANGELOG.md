@@ -9,113 +9,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-07
+
 ### Security
 
-- Bump `serde_json` to 1.0.157 for RUSTSEC-2026-0649 (#898)
+- **Breaking:** HTTP sessions belong to the authenticated principal; other callers get 404 and do not see them in lists or stats (#911)
+- **Breaking:** `JsonWebTokenVerifier` refuses classical RS*, PS*, ES* and EdDSA unless allowed, and rejects short HMAC secrets (#823, #911)
+- **Breaking:** `ApiKeyConfig::new` takes named keys and rejects empty or duplicate ones; JWTs require `sub` (#911)
+- `JwtAuthLayer` no longer panics on Bearer tokens (`aws_lc_rs` backend); `ring` is banned (#819)
+- Depth and size limits for `PriorityStreamer::analyze`, patch application, compression config and JS transports (#819, #823, #911)
+- API key and ML-DSA secrets are zeroized (#897)
+- Advisory fixes: `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650), `ws`, `pin-project-lite`, `metrics` (#819, #898, #911)
 
 ### Added
 
-- `PjsWebSocketClient` connects to `wss://` (TLS 1.3, hybrid `X25519MLKEM768`) with custom trust roots and a connect timeout (#826) (#911)
-- WebSocket upgrade authentication: client bearer and API key credentials, single-use tickets for browsers, JS `webSocketTicket` (#827) (#911)
-- Token verifiers select keys by `kid` and rotate key sets at runtime, including ML-DSA JWK Sets (#834) (#911)
-- `pjson-rs-domain`: `compute_default_root_member_priority` (#878) (#911)
-- `SecureCompressedData::from_compressed` builds a value from received bytes, replacing public field construction (#853) (#897)
-- `POST .../streams/{id}/cancel` and `POST /pjs/sessions/{id}/close` routes (#861) (#897)
-- Apache-2.0 license text; published crates and npm packages ship both license files (#832) (#897)
-- `MlDsaVerifier` and `MlDsaSigningKey` (RFC 9964 `ML-DSA-44/65/87`) verify and issue tokens, with AKP JWK import, behind the new `http-auth-ml-dsa` feature (#811) (#823)
-- `http_stream_duration_seconds{format}` histogram for the frame streaming route; `http_request_duration_seconds` is documented as time to response head (#783) (#823)
-
-### Fixed
-
-- Frames are stored before a stream completes, so a failed append is retryable and a closing session leaves no frames (#888, #889) (#911)
-- `/pjs/stats` totals no longer drop when a session closes (#892) (#911)
-- WebSocket server echoes the client's Close frame (#884) (#911)
-- `SecureCompressor::compress` refuses input its own decompression would reject (#895) (#911)
-- `pjs-js-client`: the WASM transport honours `priorityThreshold` and allows a new stream from a frame callback (#879) (#911)
-- `pjs-wasm` `generateFrames` sends each value once and leaves withheld values out of the skeleton (#885, #886) (#911)
-- `pjs-js-client`: WASM transport and `createPJSClient` work from the built package, including ESM; coverage runs again (#879, #883) (#911)
-- `pjson-rs` builds without default features with no unused `futures` dependency (#882) (#911)
-- `interactive-demo-server` serves the `/pjs` REST routes (#887) (#911)
-- HTTP sessions no longer stop after 10 streams; empty objects are no longer dropped (#861, #862) (#897)
-- Expired sessions report `Expired` and refuse data-producing operations; state conflicts return 409 instead of 500 (#863, #864) (#897)
-- CORS allows `X-PJS-API-Key` and exposes rate limit and count headers; 401 responses carry `WWW-Authenticate` (#867, #868, #869) (#897)
-- Auth router constructors accept `JwtAuthLayer`; Bearer parsing is shared by both auth layers (#849, #870) (#897)
-- ML-DSA JWK import rejects JSON arrays (#876) (#897)
-- `pjs-js-client`: UMD bundle loads, SSE sends headers and runs on Node, truncated streams are rejected, statistics are bounded (#833, #866, #873, #874) (#897)
-- `pjs-js-client`: `priorityThreshold` works over WebSocket; `VERSION` and package contents are correct; docs examples run (#822, #837, #871, #872) (#897)
-- `pjs-wasm` returns plain objects with `JSON.parse` number semantics instead of `Map` (#865) (#897)
-- README package names point at the published npm packages (#831) (#897)
-- `websocket-streaming-server` parses its command line (#877) (#897)
-- WebSocket server waits briefly for the peer's Close after sending 1008 or 1001, so clients receive the close code (#815) (#823)
-- `float_roundtrip` test target compiles without WebSocket features (#816) (#823)
-- `pjs-js-client`: patches whose path plus value nest deeper than 128 levels are rejected instead of overflowing the stack (#817) (#823)
-- `pjs-js-client`: a throwing `Complete` frame listener no longer escapes `onmessage` (#785) (#823)
-- `pjs-js-client`: a server `error` event on the SSE transport no longer completes the stream at once (#817) (#823)
-
-### Performance
-
-- WebSocket planning of object-root documents is 10-12% faster with the default priority heuristic (#878) (#911)
-- Dictionary training skips serialization when the store takes no samples (#855) (#897)
-- Metrics counters and request series reuse cached handles after the recorder is installed; pjs code no longer allocates per request (#788) (#823)
-
-### Tests
-
-- Coverage for the install retry, gauge throttle, `SocketErrorClass::Server`, `BufferPool` races and cleanup boundaries, and the `DomainEvent` kind tag (#786, #818) (#823)
-
-### Security
-
-- **Breaking:** HTTP sessions belong to the authenticated principal; other callers get 404 and do not see them in lists or stats (#824) (#911)
-- **Breaking:** `JsonWebTokenVerifier` refuses RS*, PS*, ES* and EdDSA unless explicitly allowed (#820) (#911)
-- `CompressionBombConfig` rejects a non-finite or below-1 `max_ratio` (#896) (#911)
-- **Breaking:** `ApiKeyConfig::new` rejects empty and duplicate keys with new `AuthConfigError` variants (#824) (#911)
-- `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650) (#911)
-- API key HMAC key is zeroized; ML-DSA seed is a fixed-size zeroizing buffer (#825, #847) (#897)
-- `ws` removed from `pjs-js-client` dependencies (peer `^8.23.0`), `pin-project-lite` 0.2.19, npm overrides for `cross-spawn`, `glob`, `minimatch`, and `typedoc` dropped (#803, #776) (#819)
-- `jsonwebtoken` uses the `aws_lc_rs` backend (it panicked on every Bearer request without one); `ring` banned in `deny.toml` (#804, #805) (#819)
-- `PriorityStreamer::analyze` rejects documents nested deeper than 128 with `PlanRejected(PathTooDeep)` instead of aborting; `JsonReconstructor.applyPatch` skips patch paths longer than 128 segments (#782, #780) (#819)
-- `pjs-js-client` HTTP and SSE transports enforce `maxStreamBytes` like WebSocket (#780) (#819)
+- `wss://` support in `PjsWebSocketClient` (TLS 1.3, `X25519MLKEM768`), custom trust roots, connect timeout (#911)
+- WebSocket upgrade authentication: bearer, API key and single-use browser tickets (#911)
+- ML-DSA token verification and issuing (`http-auth-ml-dsa` feature), key selection by `kid` and runtime rotation (#823, #911)
+- Routes to cancel a stream and close a session (#897)
+- `http_stream_duration_seconds` histogram (#823)
+- `SecureCompressedData::from_compressed`, `compute_default_root_member_priority`, `DomainEvent::kind()` (#819, #897, #911)
+- Apache-2.0 license text; packages ship both license files (#897)
 
 ### Changed
 
-- **Breaking:** `StreamStoreGat`, `GatInMemoryStreamStore`, `StreamFilter` and session health APIs removed; `PjsAppState`, routers and handlers are generic over `<R, P, F>`; `get_session_dictionary` is no longer public (#842) (#911)
-- **Breaking:** `BatchGenerateFramesCommand` removed; `StreamRepositoryGat` delivery and session query methods reshaped (#893, #889, #892) (#911)
-- **Breaking:** `TokenVerifier::verify` returns a `TokenSubject` (`sub` with optional `iss`), JWTs require `sub`, and `ApiKeyConfig::new` takes named keys (#824) (#911)
-- **Breaking:** stream creation rejects unknown body fields; `priority_threshold` and `max_frames` removed (#894) (#911)
-- **Breaking:** `/ws` rejects subprotocol lists without `pjs.v1`; Rust and JS clients require a `pjs.v1` server (#835) (#911)
-- **Breaking:** `PjsWebSocketClient::new` accepts only `ws` and `wss`; `WebSocketClientConfig` gains `connect_timeout` (#826) (#911)
-- **Breaking:** `pjs-js-client` WebSocket transport rejects `headers`; `ResolvedClientConfig` replaces `Required<PJSClientConfig>` in transports (#827) (#911)
-- **Breaking:** `CompressionBombConfig.max_ratio` is a `CompressionRatio`; the bomb error message names the limit (#896, #895) (#911)
-- **Breaking:** `pjs-wasm` removes `extract_prioritized_fields_with_limit` and related items; non-object roots obey the threshold (#885) (#911)
-- **Breaking:** `generate-frames` returns Skeleton, Patch and Complete frames and completes the stream; values below `priority_threshold` are absent from the Skeleton (#829, #861) (#897)
-- **Breaking:** at most 100 finished streams are kept per session; older ones and their frames are evicted (#861) (#897)
-- **Breaking:** finished streams no longer carry `source_data`; sessions serialized by earlier versions no longer decode (#861) (#897)
-- **Breaking:** `JsonData::LargeUnsigned` keeps integers above `i64::MAX` exact; untyped `JsonData::from` literals are ambiguous (#830) (#897)
-- **Breaking:** `SessionState::Expired`, `DomainEvent::StreamEvicted`, and `Duration` timeout fields on domain events (#857, #861, #864) (#897)
-- **Breaking:** `SessionCommandHandler::new` takes the frame store; typed `ClientInfo`; one `SortOrder` in the domain (#844, #845, #858) (#897)
-- **Breaking:** `StreamRepositoryGat` renames atomic generation, requires `stream_exists` and cancel support; `max_frames` is `NonZeroUsize` (#861) (#897)
-- **Breaking:** `StreamSession` single-stream patch methods replaced by `plan_stream_frames` and `commit_stream_frames` (#829) (#897)
-- **Breaking:** auth router constructors gained a generic parameter; `from_seed` takes `&[u8; 32]` (#847, #870) (#897)
-- **Breaking:** `BufferPool`, `AlignedBuffer` and `SecureCompressedData` APIs tightened; alignment is `SimdAlignment` (#850, #851, #853) (#897)
-- **Breaking:** removed `SecureDecompressionContext`, `DepthTracker`, `CompressionBombError::TooManyStreams` and unused config sections and fields (#821, #854, #860) (#897)
-- **Breaking:** `pjs-js-client` event emitter is typed: use `PJSEvent` members, not string literals (#866) (#897)
-- **Breaking:** `pjs-js-client` removed `priorityStrategy`, `bufferSize` and `maxConcurrentStreams`; HTTP streams require a server Complete frame (#872, #874) (#897)
-- WebSocket streams use the shared priority heuristic by default; object-root planning is up to 12% slower (#875) (#897)
-- `LICENSE` renamed to `LICENSE-MIT`; `rayon` dependency removed (#832, #836) (#897)
-- Internal cleanup of query filtering, test mocks, token clock, metrics labels and stale markers (#843, #846, #848, #856, #859) (#897)
-- **BREAKING** `pjson-rs` builds on stable Rust 1.100: GAT ports, `CommandHandlerGat`, `QueryHandlerGat` and `EventSubscriber` use return-position `impl Trait`; implementors replace associated future types with `async fn` (#806) (#819)
-- **BREAKING** `JwtConfig` removed; `JwtAuthLayer::new(JsonWebTokenVerifier::<C>::new(key, validation))` plugs a `TokenVerifier` port, so non-classical signature schemes can be added; `JsonWebTokenVerifier::new` returns `Err(NoCryptoProvider)` when no `jsonwebtoken` provider is available (#804) (#819)
-- **BREAKING** `DomainEvent` drops 9 never-emitted variants, `SessionExpired` merges into `SessionTimedOut` (now critical), `DomainEvent::kind()` and `DomainEventKind` added, `StreamStatus` becomes `StreamState`, session close emits `StreamCancelled`, the unused `serde_support::option_stream_id` helper is removed (#808) (#819)
-- **BREAKING** `AlignedBuffer` is built on `Vec` with a private `SimdAligned` allocator; `parser::aligned_alloc`, `AlignedAllocator` and `aligned_allocator` removed, and `as_mut_capacity_slice` is replaced by `spare_capacity_mut` (it let safe code expose uninitialized bytes) (#790) (#819)
-- Workspace lints deny `allow` attributes and warn on `unwrap`/`expect` and undocumented `unsafe`; `unsafe_code` denied at the `pjson-rs` crate root; cargo build warnings denied; reasonless `#[allow]` replaced with `#[expect(..., reason)]` (#809, #795) (#819)
-- Removed 11 unimplemented GAT ports, `GatStreamingOrchestrator` and `InMemoryMetricsCollector` (**BREAKING**) (#807) (#819)
-- `metrics` 0.25 and `metrics-exporter-prometheus` 0.19; histogram upkeep starts without a Tokio runtime (#810, #784) (#819)
-- `pjs-js-client` transports carry the `@experimental` marker; `SPECIFICATION.md` describes the shipped protocol (#793, #794) (#819)
-- **BREAKING** `JsonWebTokenVerifier::new` returns `JsonWebTokenVerifierError` and rejects HMAC secrets shorter than the algorithm requires; `NoCryptoProvider` is now a variant of it (#817) (#823)
-- **BREAKING** `SessionLimits::max_streams_per_session` removed, it was never enforced (#778) (#823)
-- **BREAKING** `AlignedBuffer` no longer implements `Clone` (#818) (#823)
-- **BREAKING** `pjs-js-client` requires Node `^22.20.0 || >=24.5.0` for hybrid post-quantum TLS; an invalid `maxStreamBytes` throws `ConfigurationError` and an oversized WebSocket message is rejected before parsing; the SSE `error` event counts against `maxStreamBytes` (#812, #781, #817) (#823)
-- CI: `pjs-bench` in the rust path filter, release publish skips already published crates (#779, #787) (#819)
-- Toolchain: `rust-toolchain.toml` selects stable 1.100 and formatting uses plain `cargo fmt`; a dated nightly remains only for the Miri and fuzz jobs (#813) (#819)
+- **Breaking:** `pjson-rs` builds on stable Rust 1.100 (MSRV); GAT port, handler and subscriber implementors use `async fn` instead of associated future types (#819)
+- **Breaking:** `generate-frames` returns Skeleton, Patch and Complete frames and completes the stream; values below `priority_threshold` are absent (#897)
+- **Breaking:** at most 100 finished streams are kept per session, without `source_data`; sessions serialized by 0.8 no longer decode (#897)
+- **Breaking:** stream creation rejects unknown body fields, including `priority_threshold` and `max_frames` (#911)
+- **Breaking:** WebSocket server and clients require the `pjs.v1` subprotocol; `PjsWebSocketClient::new` accepts only `ws`/`wss` (#911)
+- **Breaking:** `TokenVerifier` port replaces `JwtConfig` and returns `TokenSubject`; auth router constructors are generic; `from_seed` takes `&[u8; 32]` (#819, #897, #911)
+- **Breaking:** `PjsAppState`, routers and handlers are generic over `<R, P, F>`; `StreamRepositoryGat`, `SessionCommandHandler::new` and `StreamSession` frame methods are reshaped (#897, #911)
+- **Breaking:** domain types: `StreamState` replaces `StreamStatus`, `SessionTimedOut` replaces `SessionExpired`, new `SessionState::Expired`, `StreamEvicted` and `LargeUnsigned` variants, `Duration` timeouts, typed `ClientInfo` (#819, #897)
+- **Breaking:** `BufferPool`, `AlignedBuffer`, `SecureCompressedData` and `CompressionBombConfig` APIs are tightened (#819, #823, #897, #911)
+- **Breaking:** `pjs-js-client` requires Node `^22.20.0 || >=24.5.0`, takes `ws` only as an optional peer, types events as `PJSEvent`, and rejects WebSocket `headers` (#819, #823, #897, #911)
+- WebSocket streams use the shared priority heuristic by default (#897, #911)
+- Dependency updates, workspace lints and CI on stable toolchain (#796, #797, #798, #799, #800, #801, #802, #819, #898, #899, #900, #901, #902)
+
+### Removed
+
+- **Breaking:** unused GAT ports, `StreamStoreGat`, `GatStreamingOrchestrator`, in-memory metrics and store adapters, the store-level session health snapshot, `BatchGenerateFramesCommand` (#819, #911)
+- **Breaking:** never-emitted `DomainEvent` variants, `SecureDecompressionContext`, `DepthTracker`, `parser::aligned_alloc` and unused config fields (#819, #823, #897)
+- **Breaking:** `pjs-js-client` options `priorityStrategy`, `bufferSize`, `maxConcurrentStreams`; `pjs-wasm` `extract_prioritized_fields_with_limit` (#897, #911)
+
+### Fixed
+
+- HTTP: no 10-stream session limit, empty objects kept, expired sessions refused, 409 on state conflicts (#897)
+- HTTP: failed frame storage is retryable, stats totals survive session close, CORS and `WWW-Authenticate` headers are correct (#897, #911)
+- WebSocket Close handshake delivers close codes to both sides (#823, #911)
+- `SecureCompressor::compress` refuses input it could not decompress (#911)
+- `pjs-wasm` returns plain objects and sends each value once (#897, #911)
+- `pjs-js-client`: WASM, UMD/ESM, SSE and WebSocket transport fixes for loading, priorities, truncation and error handling (#823, #897, #911)
+- Demo servers, ML-DSA JWK import, feature-gated builds and README package names (#823, #897, #911)
+
+### Performance
+
+- Fewer allocations in metrics recording and dictionary training (#823, #897)
 
 ## [0.8.0] - 2026-11-18
 
@@ -1521,7 +1470,8 @@ Licensed under either of
 
 at your option.
 
-[Unreleased]: https://github.com/bug-ops/pjs/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/bug-ops/pjs/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/bug-ops/pjs/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/bug-ops/pjs/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/bug-ops/pjs/compare/v0.6.3...v0.7.0
 [0.6.3]: https://github.com/bug-ops/pjs/compare/v0.6.2...v0.6.3

@@ -41,7 +41,7 @@ A private `run!` macro executes the same read loop for every decoder type so no 
 
 ## Public API surface
 
-`SecureCompressor::{new, with_default_security, with_quality, compress, decompress_protected, decompress_nested}`, `ByteCodec`, `CompressionQuality`, `SecureCompressedData`, `SecureDecompressionContext::{new, start_stream, finish_stream, stats}`, `DecompressionContextStats`; `zstd::{ZstdDictionary, ZstdDictCompressor, MAX_DICT_SIZE, N_TRAIN, DEFAULT_LEVEL}`. Crate root re-exports the `secure` types.
+`SecureCompressor::{new, with_default_security, with_quality, compress, decompress_protected, decompress_nested}`, `ByteCodec`, `CompressionQuality`, `SecureCompressedData`; `zstd::{ZstdDictionary, ZstdDictCompressor, MAX_DICT_SIZE, N_TRAIN, DEFAULT_LEVEL}`. Crate root re-exports the `secure` types.
 
 ## Contracts
 

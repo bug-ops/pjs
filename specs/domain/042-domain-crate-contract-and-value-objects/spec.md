@@ -127,7 +127,7 @@ Status: done.
 ### FR-042-012 `BackpressureSignal`
 
 `BackpressureSignal` shall be a `#[non_exhaustive]` `Copy` enum `Ok` (default), `SlowDown`, `Pause`, serde-derived (variant names), with `should_pause()` (Pause only), `should_throttle()` (SlowDown or Pause), `suggested_delay_ms()` (0, 100, `u64::MAX`) and `Display` (`OK`, `SLOW_DOWN`, `PAUSE`).
-Status: done. Consumed by `DomainEvent::BackpressureReceived` ([[044-domain-entities-events-priority-heuristic/spec|044]]).
+Status: done. No `DomainEvent` carries it since the never-emitted `BackpressureReceived` variant was removed ([[044-domain-entities-events-priority-heuristic/spec|044]]).
 
 ### FR-042-013 `LargeUnsigned`
 

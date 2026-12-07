@@ -65,7 +65,7 @@ Targets; CI reports coverage to Codecov as informational, so reviewers enforce t
 
 ## Lints
 
-CI builds with `RUSTFLAGS="-D warnings"` and clippy `-D warnings`; the workspace sets `unsafe_op_in_unsafe_fn = "deny"`. Do not add blanket `allow` attributes; a targeted `allow` needs a one-line reason.
+CI builds with `RUSTFLAGS="-D warnings"` and clippy `-D warnings`; the workspace denies `unsafe_op_in_unsafe_fn` and `clippy::allow_attributes`. Never use `#[allow]`; use `#[expect(lint, reason = "...")]` on the narrowest item. `unwrap()`/`expect()` warn outside tests.
 
 ## Commit Format
 

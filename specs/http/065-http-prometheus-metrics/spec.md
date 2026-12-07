@@ -89,7 +89,7 @@ On install failure the handler shall respond `500` with the fixed body `metrics 
 
 ### FR-005 Emitted metrics
 
-`SessionCommandHandler` shall increment counter `pjs_frames_total` by the number of frames after publishing events, in the `GenerateFramesCommand` and `BatchGenerateFramesCommand` handlers (`command_handlers.rs`, under `#[cfg(feature = "metrics")]`). The count includes the Skeleton and Complete frames of `generate-frames`. WebSocket frame production does not increment it ("HTTP throughput only", issue #239). Cached and uncached metric paths build labels through shared constructors (#856).
+`SessionCommandHandler` shall increment counter `pjs_frames_total` by the number of frames after publishing events, in the `GenerateFramesCommand` handler (`command_handlers.rs`, under `#[cfg(feature = "metrics")]`). The count includes the Skeleton and Complete frames of `generate-frames`. WebSocket frame production does not increment it ("HTTP throughput only", issue #239). Cached and uncached metric paths build labels through shared constructors (#856).
 
 ## Non-Functional Requirements
 

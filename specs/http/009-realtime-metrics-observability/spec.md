@@ -32,7 +32,7 @@ verified: 2026-11-15
 >
 > Evidence: issues #139 and #142 closed 2026-04-28. Uptime fix: PR #146 (`4093718`), `SystemQueryHandler::{new, with_start_time}` store `Instant` and compute `started_at.elapsed().as_secs().max(1)`. Prometheus: PR #169 (`e5f5fa2`), feature `metrics = ["http-server", "dep:metrics", "dep:metrics-exporter-prometheus"]` (workspace `metrics = "0.24"`, `metrics-exporter-prometheus = "0.18"`); `GET /metrics` mounted in `public_routes` (unauthenticated) in `axum_adapter.rs`; `infrastructure/http/metrics.rs` has `install_global_recorder()` (idempotent `OnceLock`) and `metrics_handler`. `GET /pjs/stats` is routed to `get_system_stats`.
 >
-> Drift from original spec:
+> Drift from original spec (as of 2026-11-15; since then `BatchGenerateFramesCommand` and `metrics_collector.rs` were removed, #893 and #807, and the metric crates are `metrics` 0.25 / `metrics-exporter-prometheus` 0.19):
 > - `frames_per_second`/`bytes_per_second` are lifetime averages (`total / uptime`), not rolling 1-minute rates (FR-2 open).
 > - Only one counter exists: `pjs_frames_total` (no `session_id` label), incremented in `GenerateFramesCommand` and `BatchGenerateFramesCommand` handlers under `cfg(feature = "metrics")`; WebSocket frames are not counted (#239 comment in code). `pjs_bytes_total`, `pjs_active_sessions` (in the `/metrics` registry), `pjs_uptime_seconds`, and `pjs_http_request_duration_seconds` are not emitted by the `metrics` facade. (`infrastructure/adapters/metrics_collector.rs` renders a separate `pjs_active_sessions` text format that is not wired to `/metrics`.)
 > - The global recorder is installed eagerly when a router builder runs (spec 065 FR-002), so request series before the first scrape are counted.

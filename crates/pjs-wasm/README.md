@@ -179,7 +179,7 @@ Get the parser version.
 
 ```javascript
 const v = PjsParser.version();
-console.log(v); // e.g. "0.8.0"
+console.log(v); // e.g. "0.9.0"
 ```
 
 ##### `generateFrames(jsonStr: string, minPriority: number): Frame[]`
@@ -241,7 +241,7 @@ Get the WASM module version.
 
 ```javascript
 import { version } from '@pjson/wasm';
-console.log(version()); // e.g. "0.8.0"
+console.log(version()); // e.g. "0.9.0"
 ```
 
 ## Security Limits
@@ -310,17 +310,13 @@ wasm-pack test --node crates/pjs-wasm
 
 ### Bundle Size
 
-The WASM binary is optimized for size using:
+A release build uses the workspace release profile (`opt-level = 3`, fat LTO) and then shrinks the binary with `wasm-opt -Os`.
 
-- `opt-level = "s"` - Optimize for small binary size
-- `lto = true` - Link-time optimization
-- `wasm-opt = ["-Os"]` - Additional post-processing optimization
+The `.wasm` file of a 0.9.0 `web` release build measures:
 
-Typical bundle sizes:
-
-- **Uncompressed**: ~100-200 KB
-- **Gzip compressed**: ~40-80 KB
-- **Brotli compressed**: ~35-70 KB
+- **Uncompressed**: about 310 KB
+- **Gzip compressed**: about 120 KB
+- **Brotli compressed**: about 97 KB
 
 ### Parser Selection
 
@@ -414,7 +410,7 @@ PriorityConstants.BACKGROUND  // 10  - Analytics, logs
 Customize which fields receive which priorities:
 
 ```javascript
-import { PjsParser, PriorityConfigBuilder } from '@pjson/wasm';
+import { PjsParser, PriorityConfigBuilder, PriorityConstants } from '@pjson/wasm';
 
 const config = new PriorityConfigBuilder()
     .addCriticalField('user_id')

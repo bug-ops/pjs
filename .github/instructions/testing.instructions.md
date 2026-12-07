@@ -50,7 +50,7 @@ Located in `crates/*/tests/`:
 - `websocket_*` - WebSocket server, client, wire level, security and shutdown (need `websocket-server` and `websocket-client`; run with `--all-features`)
 - `buffer_pool_*` - Buffer pool budget and eviction
 
-JS client tests live in `crates/pjs-js-client/tests/` (`npm test`); the cross-stack suite (`jest.cross-stack.config.js`) runs against the `js_client_ws_fixture` example and needs Node 22 or 24.
+JS client tests live in `crates/pjs-js-client/tests/` (`npm test`); the cross-stack suite (`jest.cross-stack.config.js`) runs against the `js_client_ws_fixture` example and needs Node `^22.20.0 || >=24.5.0` (CI: 22.20.0 and 24).
 
 ### Fuzzing
 

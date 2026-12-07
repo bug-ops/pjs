@@ -6,7 +6,7 @@ resolver = "3"
 
 [workspace.package]
 documentation = "https://docs.rs/pjson-rs"
-version = "0.8.0"
+version = "0.9.0"
 authors = ["Andrei G. <k05h31@gmail.com>"]
 readme = "README.md"
 edition = "2024"
@@ -46,8 +46,8 @@ metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
 mimalloc = "0.1"
 parking_lot = "0.13"
-pjson-rs = { version = "0.8.0", path = "crates/pjs-core" }
-pjson-rs-domain = { version = "0.8.0", path = "crates/pjs-domain" }
+pjson-rs = { version = "0.9.0", path = "crates/pjs-core" }
+pjson-rs-domain = { version = "0.9.0", path = "crates/pjs-domain" }
 proptest = "1.11"
 rand = "0.10"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }

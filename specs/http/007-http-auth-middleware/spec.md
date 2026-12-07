@@ -53,7 +53,7 @@ Status: done (`ApiKeyAuthLayer` via `create_pjs_router_with_auth`).
 
 ### FR-002: Static API-key middleware
 The layer shall read `Authorization: Bearer <token>` (first) or `X-PJS-API-Key: <token>`, trim ASCII whitespace, compare in constant time (the HMAC key is held in `Zeroizing<[u8; 32]>`, #825), and answer `401` with JSON `{"error":"Unauthorized"}` on missing or non-matching token.
-Status: done. Tests in `auth.rs`: `valid_bearer_token_returns_200`, `valid_x_pjs_api_key_returns_200`, `wrong_token_returns_401`, `missing_header_returns_401`, `options_bypasses_auth`, `extract_token_bearer_preferred_over_x_pjs`.
+Status: done. Tests in `auth.rs`: `valid_bearer_token_returns_200`, `valid_x_pjs_api_key_returns_200`, `wrong_token_returns_401`, `missing_header_returns_401`, `options_bypasses_auth`, `api_key_token_bearer_preferred_over_x_pjs`.
 
 ### FR-003: Pluggable bearer-token middleware (`JwtAuthLayer<V: TokenVerifier>`)
 `JwtAuthLayer<V: TokenVerifier>` (compiled with `http-server`) shall verify `Authorization: Bearer <token>` through the open `TokenVerifier` trait and reject with 401 and the generic body; `OPTIONS` bypasses it. On success it inserts the caller's `Principal` into the request extensions.

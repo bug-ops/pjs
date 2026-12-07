@@ -19,7 +19,6 @@ code:
   - crates/pjs-core/src/global_alloc.rs
   - crates/pjs-core/src/parser/simd/mod.rs
   - crates/pjs-core/tests/parser_simd_classifier_comprehensive.rs
-  - crates/pjs-core/tests/parser_allocator_comprehensive.rs
 related:
   - "[[001-simd-backend-implementation/spec]]"
   - "[[003-sonic-rs-avx512-feature/spec]]"
@@ -97,7 +96,7 @@ Status: done (#160, #171).
 ### FR-041-007 Allocator diagnostic
 
 `pjson_rs::global_allocator_name() -> &'static str` shall return `"mimalloc"` when FR-041-006 applies and `"system"` otherwise.
-Status: done. Test: `tests/parser_allocator_comprehensive.rs`; doc test in `global_alloc.rs`.
+Status: done. Test: doc test in `global_alloc.rs`.
 
 ### FR-041-008 Mutually exclusive allocators removed
 

@@ -61,20 +61,17 @@ Navigate to: `http://localhost:8000`
 
 ### Priority Assignment
 
-The WASM module automatically assigns priorities based on:
+The WASM module ranks each leaf value. The field name, matched without regard to case, decides first:
 
-| Field Type | Priority | Example |
-|------------|----------|---------|
-| **Critical** | 100 | `id`, `uuid`, `user_id`, `status` |
-| **High** | 80 | `name`, `title`, `email` |
-| **Medium** | 50 | `description`, `bio`, `address` |
-| **Low** | 25 | `metadata`, `tags` |
-| **Background** | 10 | `analytics`, `stats`, `debug` |
+| Level | Priority | Field names |
+|-------|----------|-------------|
+| **Critical** | 100 | `id`, `uuid`, `status`, `state`, `error`, `type`, `kind` |
+| **High** | 80 | `name`, `title`, `label`, `email`, `username`, `description`, `message` |
+| **Medium** | 50 | `content`, `body`, `value`, `data` |
+| **Low** | 25 | `created_at`, `updated_at`, `version`, `metadata` |
+| **Background** | 10 | `analytics`, `debug`, `trace`, `logs`, `history`, `comments`, `reviews` |
 
-**Additional Rules:**
-- Depth penalty: Nested fields get lower priority
-- Size-based: Large arrays (>100 items) → BACKGROUND
-- Large strings (>1000 chars) → LOW
+Any other value starts at 50 and is adjusted by depth (higher near the top) and by size (short strings rank higher; long strings and large arrays and objects rank lower). A name applies to the value stored under it, not to the leaves of an object under that name.
 
 ### Frame Generation
 
@@ -101,14 +98,15 @@ Input JSON:
 With threshold = MEDIUM (50):
 
 ```
-Frame 0: Skeleton (CRITICAL)
-Frame 1: Patch - id (CRITICAL, 100)
-Frame 2: Patch - name, email (HIGH, 80)
-Frame 3: Patch - bio (MEDIUM, 50)
-Frame 4: Complete (CRITICAL)
-
-Note: analytics excluded (BACKGROUND < MEDIUM threshold)
+Frame 0: Skeleton (100)
+Frame 1: Patch - id (100)
+Frame 2: Patch - name, email (80)
+Frame 3: Patch - bio (75)
+Frame 4: Patch - analytics.clicks, analytics.views (60)
+Frame 5: Complete (100)
 ```
+
+`bio` and the two counters are not in the name table, so depth and size rank them. A value below the threshold is absent from the skeleton and from the patches.
 
 ## Use Cases
 
