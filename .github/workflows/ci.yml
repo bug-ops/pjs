@@ -952,17 +952,6 @@ jobs:
           shared-key: "bench-instructions"
           cache-on-failure: true
 
-      - name: Read gungraun-runner version from Cargo.lock
-        id: runner
-        run: |
-          version="$(grep -A1 '^name = "gungraun-runner"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
-          [[ -n "$version" ]] || { echo "::error::gungraun-runner not found in Cargo.lock"; exit 1; }
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
-        with:
-          tool: gungraun-runner@${{ steps.runner.outputs.version }}
-
       - name: Install Valgrind
         run: sudo apt-get update && sudo apt-get install -y valgrind
 
@@ -972,19 +961,35 @@ jobs:
           path: base-src
           persist-credentials: false
 
-      # Clean base tree; only the head bench harness is added when the base
-      # does not have it yet. The baseline lands in the shared target dir.
+      # The runner must match the library version of the tree being benched.
+      - name: Read base gungraun-runner version
+        id: base-runner
+        run: |
+          version="$(grep -A1 '^name = "gungraun-runner"$' base-src/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
+          [[ -n "$version" ]] || { echo "::error::gungraun-runner not found in base-src/Cargo.lock"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: gungraun-runner@${{ steps.base-runner.outputs.version }}
+
+      # The baseline lands in the shared target dir.
       - name: Record base baseline
         working-directory: base-src
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
+        run: cargo bench -p pjs-bench --bench gungraun_parser -- --save-baseline=base
+
+      - name: Read head gungraun-runner version
+        id: head-runner
         run: |
-          if [[ ! -f crates/pjs-bench/benches/gungraun_parser.rs ]]; then
-            cp "$GITHUB_WORKSPACE/crates/pjs-bench/benches/gungraun_parser.rs" crates/pjs-bench/benches/
-            printf '\n[[bench]]\nname = "gungraun_parser"\nharness = false\n' >> crates/pjs-bench/Cargo.toml
-            cargo add --dev -p pjs-bench 'gungraun@=0.20.0' --target 'cfg(target_os = "linux")'
-          fi
-          cargo bench -p pjs-bench --bench gungraun_parser -- --save-baseline=base
+          version="$(grep -A1 '^name = "gungraun-runner"$' Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
+          [[ -n "$version" ]] || { echo "::error::gungraun-runner not found in Cargo.lock"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: gungraun-runner@${{ steps.head-runner.outputs.version }}
 
       - name: Compare head against base
         run: cargo bench -p pjs-bench --bench gungraun_parser -- --baseline=base | tee "$RUNNER_TEMP/gungraun.txt"
