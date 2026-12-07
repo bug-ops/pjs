@@ -1,5 +1,7 @@
 //! Command handlers implementing business use cases
 
+use std::num::NonZeroUsize;
+
 use crate::{
     application::{ApplicationError, ApplicationResult, commands::*, handlers::CommandHandlerGat},
     domain::{
@@ -351,13 +353,16 @@ where
             .map_err(ApplicationError::Domain)?;
 
         // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
+        let max_frames = NonZeroUsize::new(command.max_frames).ok_or_else(|| {
+            ApplicationError::Validation("max_frames must be greater than 0".to_string())
+        })?;
         let (frames, events) = self
             .repository
             .generate_stream_frames_atomic(
                 command.session_id.into(),
                 command.stream_id.into(),
                 priority,
-                command.max_frames,
+                max_frames,
             )
             .await
             .map_err(|e| match e {

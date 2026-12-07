@@ -240,6 +240,13 @@ impl TryFrom<StreamSessionWire> for StreamSession {
             )));
         }
         let finished_streams = decode_finish_order(&wire.finished_streams, &wire.streams)?;
+        let active = wire.streams.iter().filter(|(_, s)| s.is_active()).count();
+        if wire.stats.active_streams != active as u64 {
+            return Err(DomainError::InvalidInput(format!(
+                "stats.active_streams is {} but {active} streams are active",
+                wire.stats.active_streams
+            )));
+        }
         Ok(Self {
             id: wire.id,
             state: wire.state,
@@ -548,11 +555,17 @@ impl StreamSession {
         stream_id: StreamId,
         priority_threshold: Priority,
     ) -> DomainResult<FramePlan> {
+        self.plannable_stream(stream_id)?
+            .plan_frames(priority_threshold)
+    }
+
+    /// The session checks of [`Self::plan_stream_frames`], for a repository
+    /// that copies this one stream out of its lock and plans there.
+    pub(crate) fn plannable_stream(&self, stream_id: StreamId) -> DomainResult<&Stream> {
         self.ensure_active()?;
         self.streams
             .get(stream_id)
-            .ok_or_else(|| DomainError::StreamNotFound(stream_id.to_string()))?
-            .plan_frames(priority_threshold)
+            .ok_or_else(|| DomainError::StreamNotFound(stream_id.to_string()))
     }
 
     /// Commit a plan from [`Self::plan_stream_frames`]: emit the skeleton, at
@@ -577,7 +590,9 @@ impl StreamSession {
     /// session.start_stream(id).unwrap();
     ///
     /// let plan = session.plan_stream_frames(id, Priority::BACKGROUND).unwrap();
-    /// let frames = session.commit_stream_frames(id, plan, 16).unwrap();
+    /// let frames = session
+    ///     .commit_stream_frames(id, plan, std::num::NonZeroUsize::MIN)
+    ///     .unwrap();
     ///
     /// assert_eq!(frames.len(), 3);
     /// assert_eq!(session.stats().active_streams, 0);
@@ -586,7 +601,7 @@ impl StreamSession {
         &mut self,
         stream_id: StreamId,
         plan: FramePlan,
-        max_patch_frames: usize,
+        max_patch_frames: NonZeroUsize,
     ) -> DomainResult<Vec<Frame>> {
         self.ensure_active()?;
         let mut stream = self
@@ -1518,7 +1533,9 @@ mod tests {
         let plan = session
             .plan_stream_frames(stream_id, Priority::BACKGROUND)
             .unwrap();
-        session.commit_stream_frames(stream_id, plan, 16).unwrap()
+        session
+            .commit_stream_frames(stream_id, plan, std::num::NonZeroUsize::new(16).unwrap())
+            .unwrap()
     }
 
     /// The commit runs under a lock the plan did not hold, so it must refuse a
@@ -1537,7 +1554,8 @@ mod tests {
 
         session.complete_stream(stream_id).unwrap();
 
-        let result = session.commit_stream_frames(stream_id, plan, 16);
+        let result =
+            session.commit_stream_frames(stream_id, plan, std::num::NonZeroUsize::new(16).unwrap());
         assert_matches!(result, Err(DomainError::InvalidStreamState(_)));
     }
 
@@ -1553,7 +1571,8 @@ mod tests {
             .plan_stream_frames(first, Priority::BACKGROUND)
             .unwrap();
 
-        let result = session.commit_stream_frames(second, plan, 16);
+        let result =
+            session.commit_stream_frames(second, plan, std::num::NonZeroUsize::new(16).unwrap());
         assert_matches!(result, Err(DomainError::InvariantViolation(_)));
     }
 
@@ -1611,6 +1630,38 @@ mod tests {
             Some(DomainEvent::StreamEvicted { stream_id, .. }) if *stream_id == first
         );
         assert!(session.stream(first).is_none());
+    }
+
+    #[test]
+    fn test_decode_rejects_active_stream_counter_disagreeing_with_streams() {
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        session.create_stream(JsonData::Null).unwrap();
+        let mut value = serde_json::to_value(&session).unwrap();
+        value["stats"]["active_streams"] = serde_json::json!(0);
+
+        assert!(serde_json::from_value::<StreamSession>(value).is_err());
+    }
+
+    #[test]
+    fn test_every_finishing_path_releases_source_data() {
+        let finishes: [fn(&mut StreamSession, StreamId); 5] = [
+            |s, id| s.complete_stream(id).unwrap(),
+            |s, id| s.cancel_stream(id).unwrap(),
+            |s, id| s.fail_stream(id, "boom".to_string()).unwrap(),
+            |s, _| s.close().unwrap(),
+            |s, id| drop(generate(s, id)),
+        ];
+        for finish in finishes {
+            let mut session = StreamSession::new(SessionConfig::default());
+            session.activate().unwrap();
+            let id = session.create_stream(JsonData::Null).unwrap();
+            session.start_stream(id).unwrap();
+
+            finish(&mut session, id);
+
+            assert!(session.stream(id).unwrap().source_data().is_none());
+        }
     }
 
     #[test]

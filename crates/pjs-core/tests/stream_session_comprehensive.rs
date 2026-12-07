@@ -122,7 +122,11 @@ fn generate(
 ) -> Vec<Frame> {
     let plan = session.plan_stream_frames(stream_id, threshold).unwrap();
     session
-        .commit_stream_frames(stream_id, plan, max_patch_frames)
+        .commit_stream_frames(
+            stream_id,
+            plan,
+            std::num::NonZeroUsize::new(max_patch_frames).unwrap(),
+        )
         .unwrap()
 }
 
@@ -906,27 +910,6 @@ fn test_commit_stream_frames_updates_total_bytes() {
     assert!(session.stats().total_bytes > 0);
 }
 
-#[test]
-fn test_commit_stream_frames_zero_max_patch_frames_emits_only_skeleton_and_complete() {
-    let mut session = StreamSession::new(default_config());
-    session.activate().unwrap();
-
-    let stream_id = session
-        .create_stream(json_str(
-            "payload",
-            "hello world payload, quite a few bytes here",
-        ))
-        .unwrap();
-    session.start_stream(stream_id).unwrap();
-
-    let frames = generate(&mut session, stream_id, Priority::LOW, 0);
-
-    assert_eq!(frames.len(), 2);
-    assert_eq!(session.stats().total_frames, 2);
-    let expected_bytes: u64 = frames.iter().map(|f| f.estimated_size() as u64).sum();
-    assert_eq!(session.stats().total_bytes, expected_bytes);
-}
-
 // ============================================================================
 // Priority Frame Creation (Complex Scenario)
 // ============================================================================
@@ -1388,7 +1371,7 @@ proptest! {
                 Op::Start(i) => drop(pick(&ids, i).map(|id| session.start_stream(id))),
                 Op::Generate(i) => drop(pick(&ids, i).map(|id| {
                     let plan = session.plan_stream_frames(id, Priority::BACKGROUND)?;
-                    session.commit_stream_frames(id, plan, 4)
+                    session.commit_stream_frames(id, plan, std::num::NonZeroUsize::MIN)
                 })),
                 Op::Cancel(i) => drop(pick(&ids, i).map(|id| session.cancel_stream(id))),
                 Op::Close => drop(session.close()),
@@ -1405,4 +1388,28 @@ proptest! {
             prop_assert!(serde_json::from_value::<StreamSession>(encoded).is_ok());
         }
     }
+}
+
+#[test]
+fn test_expired_session_refuses_complete_config_update_and_batch_generation() {
+    let clock = Arc::new(ManualTimeProvider::new());
+    let mut session = StreamSession::with_time_provider(default_config(), clock.clone());
+    session.activate().unwrap();
+    let stream_id = session.create_stream(json_int("id", 1)).unwrap();
+    session.start_stream(stream_id).unwrap();
+    clock.advance(jiff::SignedDuration::from_hours(24 * 8));
+
+    assert_matches!(
+        session.complete_stream(stream_id),
+        Err(DomainError::InvalidSessionState(_))
+    );
+    assert_matches!(
+        session.update_stream_config(stream_id, EntityStreamConfig::default()),
+        Err(DomainError::InvalidSessionState(_))
+    );
+    assert_matches!(
+        session.create_priority_frames(Priority::BACKGROUND, 16),
+        Err(DomainError::InvalidSessionState(_))
+    );
+    assert_eq!(session.stats().total_frames, 0);
 }

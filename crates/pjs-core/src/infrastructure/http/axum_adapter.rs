@@ -1285,6 +1285,61 @@ mod tests {
     use crate::domain::value_objects::{SessionId, StreamId};
     use crate::test_support::{MockRepository, NoopEventPublisher, NoopStreamStore};
 
+    #[test]
+    fn domain_errors_map_to_their_status() {
+        use DomainError as E;
+        type Variant = fn(String) -> DomainError;
+        let table: [(StatusCode, &[Variant]); 4] = [
+            (
+                StatusCode::CONFLICT,
+                &[
+                    E::InvalidStateTransition,
+                    E::InvalidStreamState,
+                    E::InvalidSessionState,
+                    E::ConcurrencyConflict,
+                    E::TooManyStreams,
+                ],
+            ),
+            (
+                StatusCode::NOT_FOUND,
+                &[E::SessionNotFound, E::StreamNotFound, E::NotFound],
+            ),
+            (
+                StatusCode::BAD_REQUEST,
+                &[
+                    E::InvalidInput,
+                    E::InvalidPriority,
+                    E::InvalidPath,
+                    E::ValidationError,
+                ],
+            ),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                &[
+                    E::InvalidFrame,
+                    E::InvariantViolation,
+                    E::Logic,
+                    E::Io,
+                    E::CompressionError,
+                    E::InternalError,
+                    E::SecurityViolation,
+                    E::ResourceExhausted,
+                ],
+            ),
+        ];
+
+        for (status, variants) in table {
+            for variant in variants {
+                let error = variant("x".to_owned());
+                let name = format!("{error:?}");
+                let response =
+                    PjsError::Application(crate::application::ApplicationError::Domain(error))
+                        .into_response();
+                assert_eq!(response.status(), status, "{name}");
+            }
+        }
+    }
+
     #[tokio::test]
     async fn test_system_health() {
         let response = system_health().await;

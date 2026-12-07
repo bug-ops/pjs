@@ -754,6 +754,61 @@ async fn test_content_type_json() {
     assert!(content_type.contains("application/json"));
 }
 
+// ===== User-Agent capture (#858) =====
+
+/// Creates a session over HTTP with only a `User-Agent` and returns what was stored.
+async fn stored_user_agent(user_agent: &str) -> Option<String> {
+    use pjson_rs::domain::ports::StreamRepositoryGat;
+
+    let repository = Arc::new(common::MockRepository::new());
+    let state = pjson_rs::infrastructure::http::axum_adapter::PjsAppState::new(
+        repository.clone(),
+        Arc::new(common::MockEventPublisher::new()),
+        Arc::new(common::MockStreamStore::new()),
+    );
+    let request = Request::builder()
+        .uri("/pjs/sessions")
+        .method("POST")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::USER_AGENT, user_agent)
+        .body(Body::from("{}"))
+        .unwrap();
+
+    let response = create_pjs_router()
+        .with_state(state)
+        .oneshot(request)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let created: JsonValue = serde_json::from_slice(&body).unwrap();
+    let session_id = SessionId::from_string(created["session_id"].as_str().unwrap()).unwrap();
+
+    let session = repository.find_session(session_id).await.unwrap().unwrap();
+    session
+        .client()
+        .user_agent
+        .as_ref()
+        .map(|text| text.as_str().to_owned())
+}
+
+#[tokio::test]
+async fn test_create_session_stores_user_agent_without_client_info() {
+    assert_eq!(
+        stored_user_agent("pjs-test/1.0").await.as_deref(),
+        Some("pjs-test/1.0")
+    );
+}
+
+#[tokio::test]
+async fn test_create_session_truncates_a_10_kb_user_agent_to_256_bytes() {
+    let stored = stored_user_agent(&"a".repeat(10 * 1024)).await;
+
+    assert_eq!(stored, Some("a".repeat(256)));
+}
+
 // ===== GET .../frames/stream Endpoint Tests (#511) =====
 
 mod stream_frames_stream {

@@ -109,7 +109,7 @@ impl StreamRepositoryGat for MockRepository {
         session_id: SessionId,
         stream_id: StreamId,
         priority_threshold: Priority,
-        max_frames: usize,
+        max_frames: std::num::NonZeroUsize,
     ) -> DomainResult<(Vec<Frame>, Vec<DomainEvent>)> {
         let mut sessions = self.sessions.lock();
         let session = sessions.get_mut(&session_id).ok_or_else(|| {

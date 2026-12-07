@@ -16,6 +16,9 @@ import { CompleteFrame, Frame, FrameType, JsonValue, PJSError, PJSErrorType } fr
 
 const CLIENT_INFO = 'pjs-js-client';
 
+/** Longest `disconnect()` waits for the server to acknowledge the session close. */
+const CLOSE_TIMEOUT_MS = 5000;
+
 /** Most patch frames one generate request may ask for (`MAX_FRAMES_PER_REQUEST`). */
 const MAX_FRAMES = 1000;
 
@@ -160,7 +163,8 @@ export class HttpTransport extends Transport {
     const sessionId = this.sessionId;
     this.sessionId = undefined;
     if (sessionId !== undefined) {
-      await this.release(`${this.sessionUrl(sessionId)}/close`, this.config.headers);
+      const timeout = Math.min(this.config.timeout, CLOSE_TIMEOUT_MS);
+      await this.release(`${this.sessionUrl(sessionId)}/close`, this.config.headers, timeout);
     }
   }
 
@@ -317,12 +321,12 @@ export class HttpTransport extends Transport {
   }
 
   /** Best-effort `POST` that frees server state; a failure is only logged under `debug`. */
-  private async release(url: string, headers: Record<string, string>): Promise<void> {
+  private async release(url: string, headers: Record<string, string>, timeout = this.config.timeout): Promise<void> {
     try {
       this.ensureOk(await this.makeRequest(url, {
         method: 'POST',
         headers,
-        signal: AbortSignal.timeout(this.config.timeout)
+        signal: AbortSignal.timeout(timeout)
       }));
     } catch (error) {
       if (this.config.debug) console.log('[PJS HTTP] Release failed:', { url, error });

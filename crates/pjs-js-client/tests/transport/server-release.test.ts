@@ -5,7 +5,7 @@
  * fails or is dropped before its frames exist is cancelled on the server.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import { HttpTransport } from '../../src/transport/http.js';
 import { TransportType } from '../../src/types/index.js';
 import {
@@ -41,6 +41,39 @@ describe('server-side release', () => {
     await transport.disconnect();
 
     expect(server.requestsTo('POST', `${SESSION}/close`)).toHaveLength(1);
+  });
+
+  test('disconnect gives up on a close that never answers after at most 5 s', async () => {
+    jest.useFakeTimers();
+    // AbortSignal.timeout runs on a native timer that fake timers cannot advance.
+    const timeout = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+      const controller = new AbortController();
+      setTimeout(() => controller.abort(), ms);
+      return controller.signal;
+    });
+    globalThis.fetch = (_input, init) =>
+      new Promise((_, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+    let resolved = false;
+
+    const disconnected = transport.disconnect().then(() => {
+      resolved = true;
+    });
+    await jest.advanceTimersByTimeAsync(1999);
+    expect(resolved).toBe(false);
+    await jest.advanceTimersByTimeAsync(1);
+    await disconnected;
+
+    expect(timeout).toHaveBeenLastCalledWith(2000);
+    const patient = new HttpTransport({ ...makeConfig(TransportType.HTTP), timeout: 30_000 });
+    server.install();
+    await patient.connect();
+    await patient.disconnect();
+    expect(timeout).toHaveBeenLastCalledWith(5000);
+
+    timeout.mockRestore();
+    jest.useRealTimers();
   });
 
   test('a completed stream is not cancelled', async () => {

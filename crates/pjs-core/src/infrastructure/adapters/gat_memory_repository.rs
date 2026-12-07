@@ -334,7 +334,8 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
     /// only for the commit step (#457).
     ///
     /// Planning traverses the stream's full `source_data`, so doing it inside
-    /// the critical section would block every session on the same shard.
+    /// the critical section would block every session on the same shard. Only
+    /// that one stream is copied out, not the session.
     /// `source_data` never changes after stream creation, and the commit
     /// re-checks the session and stream state.
     async fn generate_stream_frames_atomic(
@@ -342,12 +343,17 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         session_id: SessionId,
         stream_id: StreamId,
         priority_threshold: Priority,
-        max_frames: usize,
+        max_frames: std::num::NonZeroUsize,
     ) -> DomainResult<(Vec<Frame>, Vec<DomainEvent>)> {
-        let session = self.store.get(&session_id).ok_or_else(|| {
-            DomainError::SessionNotFound(format!("Session {session_id} not found"))
-        })?;
-        let plan = session.plan_stream_frames(stream_id, priority_threshold)?;
+        let stream = self
+            .store
+            .read_with(&session_id, |session| {
+                session.plannable_stream(stream_id).cloned()
+            })
+            .ok_or_else(|| {
+                DomainError::SessionNotFound(format!("Session {session_id} not found"))
+            })??;
+        let plan = stream.plan_frames(priority_threshold)?;
 
         let result = self.atomic_session_update(session_id, |session| {
             let frames = session.commit_stream_frames(stream_id, plan, max_frames)?;
@@ -1168,7 +1174,13 @@ mod tests {
         let plan = heavy
             .plan_stream_frames(heavy_stream, Priority::LOW)
             .unwrap();
-        heavy.commit_stream_frames(heavy_stream, plan, 100).unwrap();
+        heavy
+            .commit_stream_frames(
+                heavy_stream,
+                plan,
+                std::num::NonZeroUsize::new(100).unwrap(),
+            )
+            .unwrap();
         let heavy_id = heavy.id();
 
         let mut empty = StreamSession::new(SessionConfig::default());
@@ -1931,7 +1943,12 @@ mod tests {
         let repo = GatInMemoryStreamRepository::new();
 
         let result = repo
-            .generate_stream_frames_atomic(SessionId::new(), StreamId::new(), Priority::HIGH, 10)
+            .generate_stream_frames_atomic(
+                SessionId::new(),
+                StreamId::new(),
+                Priority::HIGH,
+                std::num::NonZeroUsize::new(10).unwrap(),
+            )
             .await;
 
         assert_matches!(result.unwrap_err(), DomainError::SessionNotFound(_));
@@ -1955,7 +1972,12 @@ mod tests {
         repo.save_session(session).await.unwrap();
 
         let (frames, events) = repo
-            .generate_stream_frames_atomic(session_id, stream_id, Priority::BACKGROUND, 16)
+            .generate_stream_frames_atomic(
+                session_id,
+                stream_id,
+                Priority::BACKGROUND,
+                std::num::NonZeroUsize::new(16).unwrap(),
+            )
             .await
             .unwrap();
 

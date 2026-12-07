@@ -139,7 +139,7 @@ gat_port! {
             session_id: SessionId,
             stream_id: StreamId,
             priority_threshold: Priority,
-            max_frames: usize
+            max_frames: std::num::NonZeroUsize
         ) -> (Vec<Frame>, Vec<DomainEvent>);
 
         /// Whether `session_id` currently holds `stream_id`; `false` for an

@@ -13,6 +13,7 @@ use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 /// Stream state in its lifecycle
@@ -108,6 +109,44 @@ pub struct FramePlan {
     stream_id: StreamId,
     skeleton: JsonData,
     patches: Vec<(FramePatch, Priority)>,
+}
+
+/// The skeleton restricted to the paths that `patches` will fill.
+fn planned_skeleton(source: &JsonData, patches: &[(FramePatch, Priority)]) -> JsonData {
+    let full = skeleton(source, MAX_DESERIALIZE_DEPTH);
+    if patches.iter().any(|(patch, _)| patch.path().depth() == 0) {
+        return full;
+    }
+    let mut kept = match full {
+        JsonData::Object(_) => JsonData::Object(HashMap::new()),
+        _ => JsonData::Null,
+    };
+    for (patch, _) in patches {
+        graft(&mut kept, &full, patch.path().segments());
+    }
+    kept
+}
+
+/// Copy the value at `path` from `full` into `kept`, creating parent objects.
+/// Recursion is bounded by the path length.
+fn graft(kept: &mut JsonData, full: &JsonData, path: &[PathSegment]) {
+    let [PathSegment::Key(key), rest @ ..] = path else {
+        return;
+    };
+    let (JsonData::Object(kept), JsonData::Object(full)) = (kept, full) else {
+        return;
+    };
+    let Some(child) = full.get(key) else {
+        return;
+    };
+    if rest.is_empty() {
+        kept.insert(key.clone(), child.clone());
+    } else {
+        let parent = kept
+            .entry(key.clone())
+            .or_insert_with(|| JsonData::Object(HashMap::new()));
+        graft(parent, child, rest);
+    }
 }
 
 /// Priority data stream entity
@@ -211,6 +250,13 @@ impl TryFrom<StreamWire> for Stream {
                 )));
             }
         };
+        if wire.source_data.is_some()
+            && !matches!(lifecycle, Lifecycle::Preparing | Lifecycle::Streaming)
+        {
+            return Err(DomainError::InvalidStreamState(
+                "a finished stream holds no source_data".to_string(),
+            ));
+        }
         if wire.next_sequence == 0 {
             return Err(DomainError::InvalidStreamState(
                 "next_sequence must be at least 1".to_string(),
@@ -360,7 +406,8 @@ impl Stream {
         }
     }
 
-    /// Get source data
+    /// The data still to be delivered; `None` once the stream is finished,
+    /// because every terminal transition releases it.
     pub fn source_data(&self) -> Option<&JsonData> {
         self.source_data.as_ref()
     }
@@ -394,6 +441,7 @@ impl Stream {
             Lifecycle::Streaming => {
                 let at = self.update_timestamp();
                 self.lifecycle = Lifecycle::Completed { at };
+                self.source_data = None;
                 Ok(())
             }
             _ => Err(self.invalid_transition("complete stream")),
@@ -407,6 +455,7 @@ impl Stream {
             Lifecycle::Preparing | Lifecycle::Streaming => {
                 let at = self.update_timestamp();
                 self.lifecycle = Lifecycle::Failed { at, reason: error };
+                self.source_data = None;
                 Ok(())
             }
             _ => Err(self.invalid_transition("fail stream")),
@@ -419,6 +468,7 @@ impl Stream {
             Lifecycle::Preparing | Lifecycle::Streaming => {
                 let at = self.update_timestamp();
                 self.lifecycle = Lifecycle::Cancelled { at };
+                self.source_data = None;
                 Ok(())
             }
             _ => Err(self.invalid_transition("cancel stream")),
@@ -462,8 +512,12 @@ impl Stream {
         Ok(frame)
     }
 
-    /// Plan the complete delivery of this stream: its skeleton and every
-    /// patch at or above `priority_threshold`.
+    /// Plan the complete delivery of this stream: every patch at or above
+    /// `priority_threshold` and a skeleton of exactly those values.
+    ///
+    /// A withheld value is absent from the skeleton, so that no placeholder
+    /// can be mistaken for data; so is an object with nothing left inside. A
+    /// withheld root that is not an object has a `null` skeleton.
     ///
     /// # Errors
     ///
@@ -480,7 +534,9 @@ impl Stream {
     /// stream.start_streaming().unwrap();
     ///
     /// let plan = stream.plan_frames(Priority::BACKGROUND).unwrap();
-    /// let frames = stream.commit_frame_plan(plan, 10).unwrap();
+    /// let frames = stream
+    ///     .commit_frame_plan(plan, std::num::NonZeroUsize::MIN)
+    ///     .unwrap();
     ///
     /// assert_eq!(frames.len(), 3); // skeleton, one patch, completion
     /// assert!(stream.is_finished());
@@ -493,16 +549,13 @@ impl Stream {
 
         Ok(FramePlan {
             stream_id: self.id,
-            skeleton: skeleton(source_data, MAX_DESERIALIZE_DEPTH),
+            skeleton: planned_skeleton(source_data, &patches),
             patches,
         })
     }
 
     /// Turn `plan` into a skeleton frame, at most `max_patch_frames` patch
     /// frames and a completion frame, and complete the stream.
-    ///
-    /// Values below the planned threshold are not sent; their keys remain in
-    /// the skeleton as placeholders.
     ///
     /// # Errors
     ///
@@ -512,7 +565,7 @@ impl Stream {
     pub fn commit_frame_plan(
         &mut self,
         plan: FramePlan,
-        max_patch_frames: usize,
+        max_patch_frames: NonZeroUsize,
     ) -> DomainResult<Vec<Frame>> {
         if plan.stream_id != self.id {
             return Err(DomainError::InvariantViolation(format!(
@@ -527,7 +580,7 @@ impl Stream {
         self.record_frame_created(&skeleton);
 
         let mut frames = vec![skeleton];
-        frames.extend(self.commit_patch_frames(plan.patches, max_patch_frames)?);
+        frames.extend(self.commit_patch_frames(plan.patches, max_patch_frames.get())?);
         frames.push(self.create_completion_frame(None)?);
         self.complete()?;
 
@@ -1196,5 +1249,63 @@ mod tests {
         paths.sort();
 
         assert_eq!(paths, ["$.a", "$.b", "$.c.d"]);
+    }
+
+    #[test]
+    fn planned_skeleton_omits_withheld_values() {
+        let threshold = Priority::new(100).unwrap();
+        let plan_of = |data: serde_json::Value| {
+            let config = StreamConfig {
+                priority_rules: [("keep".to_string(), threshold)].into(),
+            };
+            let mut stream = Stream::new(SessionId::new(), data.into(), config);
+            stream.start_streaming().unwrap();
+            let plan = stream.plan_frames(threshold).unwrap();
+            serde_json::to_value(plan.skeleton).unwrap()
+        };
+
+        let data = serde_json::json!({
+            "keep": 7,
+            "price": 42,
+            "flag": true,
+            "tags": ["t"],
+            "empty": {},
+            "gone": {"ratio": 1.5, "deeper": {"label": "x"}},
+            "nested": {"keep": [1], "ratio": 1.5},
+        });
+        assert_eq!(
+            plan_of(data),
+            serde_json::json!({"keep": 0, "nested": {"keep": []}})
+        );
+        assert_eq!(
+            plan_of(serde_json::json!({"price": 42})),
+            serde_json::json!({})
+        );
+        assert_eq!(plan_of(serde_json::json!([1, 2])), serde_json::Value::Null);
+        assert_eq!(plan_of(serde_json::json!(5)), serde_json::Value::Null);
+    }
+
+    #[test]
+    fn terminal_transitions_release_source_data_and_decode_enforces_it() {
+        let finishes: [fn(&mut Stream) -> DomainResult<()>; 3] = [
+            Stream::complete,
+            |stream| stream.fail("boom".to_string()),
+            Stream::cancel,
+        ];
+        for finish in finishes {
+            let mut stream = Stream::new(SessionId::new(), JsonData::Null, StreamConfig::default());
+            stream.start_streaming().unwrap();
+            finish(&mut stream).unwrap();
+            assert!(stream.source_data().is_none());
+            assert!(matches!(
+                stream.plan_frames(Priority::BACKGROUND),
+                Err(DomainError::InvalidStreamState(_))
+            ));
+
+            let mut value = serde_json::to_value(&stream).unwrap();
+            assert!(serde_json::from_value::<Stream>(value.clone()).is_ok());
+            value["source_data"] = serde_json::json!(1);
+            assert!(serde_json::from_value::<Stream>(value).is_err());
+        }
     }
 }

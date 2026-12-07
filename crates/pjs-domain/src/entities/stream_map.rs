@@ -12,6 +12,7 @@ use serde::{
 };
 use std::collections::HashMap;
 use std::fmt;
+use std::num::NonZeroUsize;
 
 /// Streams indexed by [`StreamId`], where the key is always `stream.id()`.
 ///
@@ -165,7 +166,7 @@ impl StreamMut<'_> {
     pub fn commit_frame_plan(
         &mut self,
         plan: FramePlan,
-        max_frames: usize,
+        max_frames: NonZeroUsize,
     ) -> DomainResult<Vec<Frame>> {
         self.0.commit_frame_plan(plan, max_frames)
     }

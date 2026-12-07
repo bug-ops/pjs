@@ -214,8 +214,50 @@ pub fn compute_priority(
     path: &JsonPath,
     shape: ValueShape,
 ) -> Priority {
-    if let Some(PathSegment::Key(key)) = path.last_segment() {
-        if let Some(p) = config.overrides.get(key.as_str()) {
+    let key = match path.last_segment() {
+        Some(PathSegment::Key(key)) => Some(key.as_str()),
+        _ => None,
+    };
+    rank(config, key, path.depth(), shape)
+}
+
+/// [`compute_priority`] for the root member `key` (the path `$.key`), without
+/// building a [`JsonPath`]: for planners that rank every root entry of a
+/// document on a hot path.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs_domain::services::priority::{
+///     PriorityHeuristicConfig, ValueShape, compute_priority, compute_root_member_priority,
+/// };
+/// use pjson_rs_domain::value_objects::JsonPath;
+///
+/// let config = PriorityHeuristicConfig::default();
+/// let path = JsonPath::root().append_key("id");
+/// assert_eq!(
+///     compute_root_member_priority(&config, "id", ValueShape::Scalar),
+///     compute_priority(&config, &path, ValueShape::Scalar),
+/// );
+/// ```
+pub fn compute_root_member_priority(
+    config: &PriorityHeuristicConfig,
+    key: &str,
+    shape: ValueShape,
+) -> Priority {
+    rank(config, Some(key), 1, shape)
+}
+
+/// The heuristic behind both entry points: `key` is the last segment when it
+/// is an object key, `depth` the segment count.
+fn rank(
+    config: &PriorityHeuristicConfig,
+    key: Option<&str>,
+    depth: usize,
+    shape: ValueShape,
+) -> Priority {
+    if let Some(key) = key {
+        if let Some(p) = config.overrides.get(key) {
             return *p;
         }
         let tiers = [
@@ -233,7 +275,7 @@ pub fn compute_priority(
     }
 
     let mut priority = Priority::MEDIUM;
-    match path.depth() {
+    match depth {
         0 | 1 => priority = priority.increase_by(20),
         2 => priority = priority.increase_by(10),
         d if d > 5 => priority = priority.decrease_by(10),
@@ -312,6 +354,33 @@ mod tests {
                 Priority::CRITICAL,
                 "field `{field}` should be CRITICAL",
             );
+        }
+    }
+
+    #[test]
+    fn root_member_priority_equals_the_path_based_priority() {
+        let mut cfg = PriorityHeuristicConfig::default();
+        cfg.add_override("pinned", Priority::LOW);
+        let keys = [
+            "id", "ID", "name", "content", "version", "logs", "pinned", "other", "", "a.b[0]",
+        ];
+        let shapes = [0, 1, 11, 49, 50, 101, 1001].into_iter().flat_map(|len| {
+            [
+                ValueShape::String { len },
+                ValueShape::Array { len },
+                ValueShape::Object { len },
+                ValueShape::Scalar,
+            ]
+        });
+        for shape in shapes {
+            for key in keys {
+                let path = JsonPath::root().append_key(key);
+                assert_eq!(
+                    compute_root_member_priority(&cfg, key, shape),
+                    compute_priority(&cfg, &path, shape),
+                    "{key:?} {shape:?}"
+                );
+            }
         }
     }
 

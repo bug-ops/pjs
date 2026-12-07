@@ -298,19 +298,24 @@ where
     type Response = FramesResponse;
 
     async fn handle(&self, query: GetStreamFramesQuery) -> ApplicationResult<Self::Response> {
-        let session = self
+        // Validate the stream exists without copying the session.
+        if !self
             .session_repository
-            .find_session(query.session_id.into())
+            .stream_exists(query.session_id.into(), query.stream_id.into())
             .await
             .map_err(ApplicationError::Domain)?
-            .ok_or_else(|| {
-                ApplicationError::NotFound(format!("Session {} not found", query.session_id))
-            })?;
-
-        // Validate stream exists within the session.
-        session.stream(query.stream_id.into()).ok_or_else(|| {
-            ApplicationError::NotFound(format!("Stream {} not found", query.stream_id))
-        })?;
+        {
+            let session_exists = self
+                .session_repository
+                .session_exists(query.session_id.into())
+                .await
+                .map_err(ApplicationError::Domain)?;
+            return Err(ApplicationError::NotFound(if session_exists {
+                format!("Stream {} not found", query.stream_id)
+            } else {
+                format!("Session {} not found", query.session_id)
+            }));
+        }
 
         // Cap requested page size to MAX_FRAMES_PAGE_SIZE so a client cannot
         // ask for an unbounded response. Honor None as "give me everything
@@ -694,7 +699,7 @@ mod tests {
 
         let result: ApplicationResult<FramesResponse> =
             QueryHandlerGat::handle(&handler, query).await;
-        assert_matches!(result, Err(ApplicationError::NotFound(_)));
+        assert_matches!(result, Err(ApplicationError::NotFound(m)) if m.starts_with("Session "));
     }
 
     #[tokio::test]
@@ -721,7 +726,7 @@ mod tests {
 
         let result: ApplicationResult<FramesResponse> =
             QueryHandlerGat::handle(&handler, query).await;
-        assert_matches!(result, Err(ApplicationError::NotFound(_)));
+        assert_matches!(result, Err(ApplicationError::NotFound(m)) if m.starts_with("Stream "));
     }
 
     #[tokio::test]
@@ -1356,7 +1361,13 @@ mod tests {
         let plan = heavy
             .plan_stream_frames(heavy_stream, Priority::LOW)
             .unwrap();
-        heavy.commit_stream_frames(heavy_stream, plan, 100).unwrap();
+        heavy
+            .commit_stream_frames(
+                heavy_stream,
+                plan,
+                std::num::NonZeroUsize::new(100).unwrap(),
+            )
+            .unwrap();
         let heavy_id = heavy.id();
 
         // Session with no streams, so total_bytes stays zero.

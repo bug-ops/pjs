@@ -143,7 +143,7 @@ impl StreamRepositoryGat for MockRepository {
         session_id: SessionId,
         stream_id: StreamId,
         priority_threshold: pjson_rs::domain::value_objects::Priority,
-        max_frames: usize,
+        max_frames: std::num::NonZeroUsize,
     ) -> pjson_rs::domain::DomainResult<(Vec<pjson_rs::domain::entities::Frame>, Vec<DomainEvent>)>
     {
         let mut sessions = self.sessions.lock();
