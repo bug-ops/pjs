@@ -46,8 +46,7 @@ flowchart LR
 | `StreamRepositoryGat::save_session` | none | stored session equals argument | races with concurrent `*_atomic` on same id can drop an update |
 | `create_stream_atomic` | session exists and is active; below `max_concurrent_streams` | new `StreamId`; all pending events drained | errors: `SessionNotFound`, `InvalidSessionState`, `TooManyStreams` |
 | `complete_stream_atomic` | stream is `Streaming` | stats updated, pending events drained | other callers' events may be in the returned vector |
-| `create_stream_patch_frames_atomic` | stream `Streaming` | at most `max_frames` frames, stats and `FramesBatched` event committed | extraction runs on a snapshot; commit re-checks state |
-| `begin_stream_delivery_atomic` / `complete_stream_delivery_atomic` | session active, stream `Streaming` | as [[053-stream-session-aggregate/spec\|053]] FR-005 | none |
+| `begin_stream_delivery_atomic` / `complete_stream_delivery_atomic` | session active, stream `Streaming`; planning runs outside the lock | as [[053-stream-session-aggregate/spec\|053]] FR-005 | none |
 | `FrameStoreGat::get_frames` | none | frames ascending by sequence; `total_matching` is count before `limit` | `limit = None` is unbounded for the port (handler caps it) |
 | `Pagination::new` | none | `Ok` iff limit in 1..=1000, offset <= 1_000_000 | `sort_by`/`sort_order` unchecked by design |
 | `DictionaryStore::train_if_ready` | none (not feature-gated) | corpus grows, trains once at `N_TRAIN` samples | best-effort: oversized or over-budget samples are skipped |

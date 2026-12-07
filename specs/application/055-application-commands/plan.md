@@ -29,17 +29,19 @@ sequenceDiagram
   participant F as FrameStoreGat
   H->>C: GenerateFramesCommand
   C->>C: CommandValidator
-  C->>R: create_stream_patch_frames_atomic
+  C->>R: begin_stream_delivery_atomic
+  R-->>C: StreamDelivery
+  C->>F: append_frames
+  C->>R: complete_stream_delivery_atomic
   R-->>C: frames, drained events
   C->>P: publish_batch(events)
   C->>D: train_if_ready(payload) per frame
-  C->>F: append_frames
   C-->>H: frames
 ```
 
 ## Design decisions
 - Atomic repository calls replaced find-mutate-save to remove lost updates (#457, PR #472, #499).
-- Events are published before frame persistence to avoid losing already-drained events on a later failure.
+- Frames are stored before the delivery is committed, so a failed store is retryable; events are published after the commit (#889).
 - The dictionary store is a `dyn DictionaryStore` (boxed futures); the frame store is a generic type parameter with `InMemoryFrameStore` default.
 - Validation returns `Vec<String>` and is joined once into `ApplicationError::Validation`.
 
@@ -52,8 +54,7 @@ sequenceDiagram
 |---|---|---|---|
 | `handle(CreateSessionCommand)` | limits valid | active session saved, events published once | save OK but publish error leaves the session stored |
 | `handle(CreateStreamCommand)` | non-null data, active session below limit | `StreamId`, events published | errors from domain pass through as `Domain` |
-| `handle(GenerateFramesCommand)` | `1..=1000` frames, stream `Streaming` | frames returned and stored; session stats updated | frame store failure after publish |
-| `handle(BatchGenerateFramesCommand)` | active session | frames sorted by priority desc, stored grouped by stream | no upper bound on `max_frames` |
+| `handle(GenerateFramesCommand)` | `1..=1000` frames, stream `Streaming`, no unexpired claim | frames stored, delivery committed, stream completed | see [[055-application-commands/spec\|spec]] for claim and rejection cases |
 | `handle(CloseSessionCommand)` | session `Active` | session `Completed`, streams cancelled | `Domain(InvalidStateTransition)` otherwise |
 | `CommandValidator::validate_*` | none | `Ok` or all violations | pure |
 

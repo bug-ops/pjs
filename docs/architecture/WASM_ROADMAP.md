@@ -2,17 +2,17 @@
 
 **Status**: Implemented; kept as the original plan and design rationale
 **Version**: 0.1.0-draft
-**Last Updated**: 2026-11
+**Last Updated**: 2026-12
 
-## Current State (0.8)
+## Current State (0.9)
 
 The plan below has been carried out. Where it differs from the plan, the code is authoritative:
 
 - `crates/pjs-domain` is published as `pjson-rs-domain`. It depends on `serde`, `serde_json`, `jiff`, `smallvec`, `uuid` and `thiserror`, requires `std`, and forbids `unsafe`. There is no `no_std` mode.
-- `crates/pjs-wasm` is a workspace crate named `pjs-wasm`; the release workflow publishes the built package to npm as `@pjson/wasm`. The bindings are `wasm-bindgen` with `serde-wasm-bindgen` and `tsify`, optimized with `wasm-opt -Os`.
+- `crates/pjs-wasm` is a workspace crate named `pjs-wasm`; the release workflow publishes the built package to npm as `@pjson/wasm`. The bindings are `wasm-bindgen` with `tsify` (which uses `serde-wasm-bindgen` internally). Release builds use the workspace profile (`opt-level = 3`, fat LTO, not the `opt-level = "s"` of Decision 4) followed by `wasm-opt -Os`; the 0.9.0 `web` binary is about 120 KB gzipped.
 - `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89, checked in CI on the native and `wasm32-unknown-unknown` targets. `pjson-rs` builds on stable Rust 1.100 or newer (async ports use return-position `impl Trait`); a dated nightly is used only by the Miri and fuzz jobs.
 - CI builds the WASM package for the `web`, `nodejs` and `bundler` targets, reports bundle sizes, runs a Node.js example, validates the npm package, and type-checks the JS client declarations against the real bindings (`wasm-types-drift`).
-- `crates/pjs-js-client` (`@pjs/client`) loads the `pjs-wasm` bindings through `src/utils/wasm-loader.ts` and `src/parser/wasm-parser.ts`; its HTTP, SSE and WebSocket transports are experimental. It requires Node 22 or newer and is tested on Node 22 and 24, including a cross-stack suite against a Rust WebSocket fixture (`crates/pjs-core/examples/js_client_ws_fixture.rs`).
+- `crates/pjs-js-client` (published to npm as `@pjson/node`) loads the `pjs-wasm` bindings through `src/utils/wasm-loader.ts` and `src/parser/wasm-parser.ts`; its HTTP, SSE and WebSocket transports are experimental. It requires Node `^22.20.0 || >=24.5.0` and is tested on Node 22.20.0 and 24, including a cross-stack suite against a Rust WebSocket fixture (`crates/pjs-core/examples/js_client_ws_fixture.rs`).
 - Patches use the unified `WirePatch` vocabulary (`set`, `merge`, `append`, `append_str`) and `JsonPath` with quoted segments; see `specs/` for the exact contracts.
 
 The sections that follow keep the original plan, phases and timeline for context.
@@ -653,11 +653,11 @@ See `crates/pjs-domain/Cargo.toml`: `jiff`, `serde`, `serde_json`, `smallvec`, `
 
 ### pjs-wasm Dependencies
 
-See `crates/pjs-wasm/Cargo.toml`: `pjson-rs-domain`, `wasm-bindgen`, `js-sys`, `serde`, `serde_json`, `serde-wasm-bindgen`, `tsify` and the optional `console_error_panic_hook`; `wasm-bindgen-test` for tests.
+See `crates/pjs-wasm/Cargo.toml`: `pjson-rs-domain`, `wasm-bindgen`, `js-sys`, `serde`, `serde_json`, `tsify` and the optional `console_error_panic_hook`; `wasm-bindgen-test` for tests.
 
 ### pjs-js-client Updates
 
-The client package is `@pjs/client` (`crates/pjs-js-client/package.json`); it imports the bindings as `pjs-wasm`.
+The client lives in `crates/pjs-js-client`; the release workflow publishes it as `@pjson/node`. It imports the bindings as `pjs-wasm`, which the release maps to `@pjson/wasm`.
 
 ## Appendix B: File Structure
 

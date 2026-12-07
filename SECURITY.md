@@ -6,9 +6,9 @@ We actively support the following versions of PJS with security updates:
 
 | Version | Supported          | Notes                                    |
 | ------- | ------------------ | ---------------------------------------- |
-| 0.8.x   | :white_check_mark: | Current stable release (recommended)     |
-| 0.7.x   | :x:                | Unsupported - upgrade to 0.8.x           |
-| < 0.7   | :x:                | Unsupported - upgrade to 0.8.x           |
+| 0.9.x   | :white_check_mark: | Current stable release (recommended)     |
+| 0.8.x   | :x:                | Unsupported - upgrade to 0.9.x           |
+| < 0.8   | :x:                | Unsupported - upgrade to 0.9.x           |
 
 **Recommendation:** Always use the latest patch version within the supported major.minor release.
 
@@ -100,12 +100,9 @@ Stay informed about security updates:
 
 **Subscribe to Updates:**
 ```bash
-# Add PJS to your dependency audit
+# Check your project's dependencies, PJS included, for advisories
 cargo install cargo-audit
 cargo audit
-
-# Check for advisories specifically for PJS
-cargo audit --db cargo-advisory-db
 ```
 
 ## Scope
@@ -375,7 +372,7 @@ We maintain a history of security issues in our changelog. See `CHANGELOG.md` fo
 Our CI pipeline includes:
 
 - **OSV Scanner**: Vulnerability scanning on pull requests and merge groups, plus weekly on Saturdays at 17:39 UTC
-- **Cargo Deny**: Advisory, license and source checks for the workspace and the fuzz crate
+- **Cargo Deny**: Advisory, license, source and ban checks (`ring` is banned: it has no post-quantum support) for the workspace and the fuzz crate
 - **Clippy**: Static analysis with warnings denied
 - **Miri**: Memory-safety checks of the `unsafe` buffer pool code
 - **Fuzzing**: Committed seeds replayed on every relevant change; each target explored for 60 seconds weekly

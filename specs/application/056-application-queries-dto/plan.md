@@ -46,11 +46,11 @@ flowchart LR
 | `handle(GetActiveSessionsQuery)` | limit >= 1 when `Some` | page of sessions in any state | order unspecified without sort |
 | `handle(SearchSessionsQuery)` | none | page, default scope active and not expired | `total_count` capped by adapter result limit |
 | `handle(GetStreamFramesQuery)` | session and stream exist | at most 1000 frames ascending by sequence | `priority_filter` must be non-zero |
-| `handle(GetSystemStatsQuery)` | none | sums over at most 10 000 active sessions | `include_historical` ignored |
+| `handle(GetSystemStatsQuery)` | none | sums over at most 10 000 active sessions | counts only the requested `StatsScope` |
 | `PriorityDto::new` | none | `Ok` iff value is non-zero | deserialization bypasses |
 
 ## Testing strategy
-- 43 unit tests in `query_handlers.rs` (mocks `MockStreamStore`, `FixedTimeProvider`, `crate::test_support::MockRepository`).
+- 43 unit tests in `query_handlers.rs` (mocks `FixedTimeProvider`, `crate::test_support::MockRepository`).
 - 60 tests in `schema_dto.rs`; unit tests in `id_dto.rs` and `priority_dto.rs`.
 - Integration: `tests/http_dto_serialization.rs`, `tests/http_axum_endpoints.rs`.
 - Bench: `crates/pjs-bench/benches/gat_query_benchmarks.rs`.

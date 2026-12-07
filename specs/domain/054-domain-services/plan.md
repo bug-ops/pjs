@@ -11,7 +11,6 @@ related:
   - "[[054-domain-services/spec|spec]]"
 code:
   - crates/pjs-core/src/domain/services/validation_service.rs
-  - crates/pjs-core/src/domain/services/gat_orchestrator.rs
 verified: 2026-11-15
 ---
 
@@ -39,12 +38,9 @@ flowchart LR
 |---|---|---|---|
 | `ValidationService::validate` | none | `Ok` iff data satisfies schema within depth limit | pattern ignored without feature `schema-validation` |
 | `with_max_pattern_length(n)` | feature on | stored `min(n, 8 KiB)` | none |
-| `stream_with_priority` | session exists | one `StreamCompleted` event published, stats returned | frames not delivered anywhere |
-| `process_concurrent_streams` | none | results for first `max_concurrent_streams` inputs | rest dropped; first error aborts all |
-| `health_check` | none | probe event published | pollutes event stream |
 
 ## Testing strategy
-- Unit: 28 tests in `validation_service.rs` (each schema kind, depth, pattern limits, cache bound, realistic pattern corpus); 4 tests in `gat_orchestrator.rs` including `test_gat_orchestrator_concurrent_streams_overlap_in_time`.
+- Unit: 28 tests in `validation_service.rs` (each schema kind, depth, pattern limits, cache bound, realistic pattern corpus).
 - Integration: `tests/schema_validation_integration.rs`; example `examples/schema_validation_demo.rs`.
 - No fuzz target for `ValidationService`.
 

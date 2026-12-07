@@ -22,7 +22,7 @@ related:
 # Architecture Baseline
 
 > [!info] Verification (2026-11-15)
-> Migrated from an earlier untracked draft (originally verified 2026-05-01 at HEAD e996ad9, v0.5.2). Every pattern claim, drift item and file reference was re-checked against HEAD dcf9b11 (workspace v0.7.0 at verification; since bumped to 0.8.0, see the 2026-11-18 deltas). Statuses below are current; file references are by path and symbol, not line number.
+> Migrated from an earlier untracked draft (originally verified 2026-05-01 at HEAD e996ad9, v0.5.2). Every pattern claim, drift item and file reference was re-checked against HEAD dcf9b11 (workspace v0.7.0 at verification; since bumped to 0.8.0, see the 2026-11-18 deltas, and to 0.9.0 for the 2026-12-07 release). Statuses below are current; file references are by path and symbol, not line number.
 >
 > **Drift of the original baseline from the code (what changed since 2026-05-01):**
 > - Resolved: D1 (`tokio` in domain, `ConnectionManager` deleted, #254), D2/D3 (`get_stream_mut` removed, #259; `streams()` now returns the invariant-keeping `StreamMap`, #577), D5 (`Parser { use_sonic }` and `hybrid.rs` gone, #126/#495), D6 (single `JsonPath`), D9 (doc-link CI gate exists), D14 (`cargo deny` + OSV run in CI).
@@ -107,7 +107,7 @@ All `Stream` fields are private. `StreamMap::get_mut` is `pub` and can in princi
 
 - All fields private; children held in `streams: StreamMap`; `pending_events: VecDeque<DomainEvent>`; injectable `TimeProvider` (`with_time_provider`, port `TimeProvider` in `domain/ports/mod.rs`).
 - Invariants enforced in the root: `create_stream` checks `is_active()` and `SessionConfig::max_concurrent_streams`; `activate`, `close`, `force_close_expired`, `extend_timeout` enforce the session state machine `Initializing -> Active -> Closing -> Completed | Failed`; `SessionStats` updated inside aggregate methods.
-- Child mutation goes through the root: `update_stream_config`, `create_stream_with_config`, `create_stream_patch_frames`, `commit_patch_frames_for_stream`, `create_priority_frames`, `commit_priority_frames`, `start_stream`, `complete_stream`, `fail_stream`. Each bumps `updated_at` and raises events.
+- Child mutation goes through the root: `update_stream_config`, `create_stream_with_config`, `commit_stream_frames`, `claim_delivery`, `complete_delivery`, `abandon_delivery`, `start_stream`, `complete_stream`, `fail_stream`, `cancel_stream`. Each bumps `updated_at` and raises events.
 - Reads: `streams() -> &StreamMap`, `stream(id) -> Option<&Stream>`. The former `get_stream_mut` was removed (#259).
 - Events are raised only via private `add_event`, drained by `take_events()`.
 
@@ -229,7 +229,7 @@ Other enforced patterns: sealed `PartialJsonParser` (`parser/partial.rs`, featur
 3. `InMemoryDictionaryStore` runs the bomb-detector size gate on `register()` and again after training inside the `spawn_blocking` closure (`infrastructure/repositories/dictionary_store.rs`), deliberately symmetric.
 4. API-key comparison uses `subtle::ConstantTimeEq` over the full key list with no early return (`infrastructure/http/auth.rs`; HMAC-SHA256 tags; `http-auth-jwt` adds `JwtAuthLayer`).
 5. `create_pjs_router_with_rate_limit_and_auth` places rate limiting outside auth, so unauthenticated requests still consume budget; `/pjs/health` stays unauthenticated.
-6. Depth/size bounds: `SecurityConfig` (`config/security.rs`, `MAX_SAFE_JSON_DEPTH` ceiling), `SecurityValidator::validate_json_depth_bytes` (string-aware), `DepthTracker`, schema/DTO recursion guards, `serve_with_limits` connection limits (`infrastructure/http/serve.rs`), WebSocket origin allow-list and rate limits (`infrastructure/websocket/security.rs`).
+6. Depth/size bounds: `SecurityConfig` (`config/security.rs`, `MAX_SAFE_JSON_DEPTH` ceiling), `SecurityValidator::validate_json_depth_bytes` (string-aware), schema/DTO recursion guards, `serve_with_limits` connection limits (`infrastructure/http/serve.rs`), WebSocket origin allow-list and rate limits (`infrastructure/websocket/security.rs`).
 7. CORS origins validated at router build time (`build_cors_layer` returns `PjsError::HttpError`).
 
 `ZeroCopyParser` enforces the array, object-key and string limits (#613) and `ConnectionLimits.max_header_bytes` caps request headers (#618); several other `SecurityConfig` fields remain unread.
@@ -275,7 +275,7 @@ Other enforced patterns: sealed `PartialJsonParser` (`parser/partial.rs`, featur
 
 ## 12. Configuration and feature flags
 
-**Status:** Partial. `PjsConfig` and `StreamingConfig`/`ParserConfig`/`SimdConfig` expose `validate() -> Result<(), ConfigError>` (`config.rs`); `SecurityConfig` and `CompressionConfig` implement the sealed `Validate` trait and can be wrapped in `Validated<T>`. `HttpServerConfig` has **no** `validate()`; its CORS origins are checked when the router is built. `SecurityConfig::validate` is too permissive (#614).
+**Status:** Partial. `PjsConfig` (security and compression sections) exposes `validate() -> Result<(), ConfigError>` (`config.rs`); `SecurityConfig` and `CompressionConfig` implement the sealed `Validate` trait and can be wrapped in `Validated<T>`. `HttpServerConfig` has **no** `validate()`; its CORS origins are checked when the router is built. `SecurityConfig::validate` is too permissive (#614).
 
 Features of `pjson-rs` (`crates/pjs-core/Cargo.toml`): default = `simd-auto`, `schema-validation`, `compression`, `http-server`, `websocket-server`, `websocket-client`. Optional: `simd-avx512` (enables `sonic-rs/avx512`), `mimalloc`, `partial-parse` (`jiter`), `http-auth-jwt`, `metrics`. `jemalloc` was removed ([[decisions/adr-001-allocator-decision]]). `mimalloc` and the system allocator are not mutually exclusive features: `mimalloc` is opt-in. The `websocket-client` feature does not compile alone (open #598); there is no per-feature CI matrix (open #615).
 
@@ -302,7 +302,7 @@ Gating idiom: `#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
 
 **Status:** Compliant.
 
-- Single version source `[workspace.package].version` (0.8.0); crates inherit it.
+- Single version source `[workspace.package].version` (0.9.0); crates inherit it.
 - Workspace: `members = ["crates/*"]`, `default-members = [pjs-core, pjs-domain, pjs-wasm]`, `exclude = ["crates/pjs-js-client", "fuzz"]`. `pjs-demo` and `pjs-bench` are members (not default); `fuzz/` is its own workspace.
 - Published to crates.io: `pjson-rs`, `pjson-rs-domain` (`publish = true`, trusted publishing). `pjs-wasm` is `publish = false` on crates.io and ships to npm as `@pjson/wasm`; `pjs-js-client` ships as `@pjson/node` (`.github/workflows/release.yml`).
 - `CHANGELOG.md` is Keep-a-Changelog; pre-1.0 breaking changes are allowed without deprecation but must be marked BREAKING and carry `!`/`BREAKING CHANGE:` in the commit.

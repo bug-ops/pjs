@@ -33,7 +33,6 @@ flowchart LR
 - Build: Rollup (`rollup.config.mjs`) emits ESM (`dist/index.esm.js`), CJS (`dist/index.js`), UMD (`dist/index.umd.js`, global `PJS`), with `ws` external.
 - Test: Jest 30 + ts-jest ESM preset, `jsdom` environment, `tests/setup.ts` mocks `WebSocket`/`fetch` and replaces `console.log/warn/error/debug` with mocks.
 - Lint: ESLint (`npm run lint`); not part of CI.
-- Docs: `typedoc src/index.ts` (`npm run docs`).
 
 ## Contracts
 

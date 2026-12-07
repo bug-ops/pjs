@@ -21,7 +21,6 @@ verified: 2026-11-18
 flowchart LR
   RAW[SecurityConfig - deserialised or preset] -->|validated| V[Validated SecurityConfig]
   V --> SV[SecurityValidator]
-  V --> DT[DepthTracker]
   V --> MD[MaxDepth 1..=512]
   SV --> ZC[ZeroCopyParser: input size, depth]
   SV --> BP[BufferPool: buffer size]
@@ -30,7 +29,7 @@ flowchart LR
   MD --> JC[JiterConfig.max_depth]
 ```
 
-`Validate` is sealed; `PjsConfig::validate` chains `streaming`, `parser`, `simd`, `security`, `compression` fail-fast (details in spec 018).
+`Validate` is sealed; `PjsConfig::validate` chains `security`, `compression` fail-fast (details in spec 018).
 
 ## Design decisions
 
@@ -40,7 +39,7 @@ flowchart LR
 
 ## Public API surface
 
-See spec Scope callout; constructors: `SecurityConfig::{default, high_throughput, low_memory, development, validate}`, `Validate::validated`, `Validated::into_inner`, `MaxDepth::{new, get}`, `SecurityValidator::{new, default, validate_*}`, `DepthTracker::{from_config, with_max_depth, enter, exit, current_depth}`.
+See spec Scope callout; constructors: `SecurityConfig::{default, high_throughput, low_memory, development, validate}`, `Validate::validated`, `Validated::into_inner`, `MaxDepth::{new, get}`, `SecurityValidator::{new, default, validate_*}`.
 
 ## Contracts
 
@@ -49,7 +48,6 @@ See spec Scope callout; constructors: `SecurityConfig::{default, high_throughput
 | `SecurityConfig::validate` | none | `Ok` iff depth in 1..=512, session id bounds ordered, ten size fields > 0 | other fields unchecked (#614) |
 | `Validate::validated` | none | `Validated` holds a config that passed `validate` | sealed |
 | `SecurityValidator::validate_json_depth_bytes` | none | `Err` iff structural depth exceeds `max_depth` | O(n) bytes, no allocation |
-| `DepthTracker::enter` | | depth +1 or `Err` without change | |
 | `MaxDepth::new` | | value in 1..=512 | |
 
 ## Testing strategy

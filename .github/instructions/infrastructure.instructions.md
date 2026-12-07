@@ -8,22 +8,20 @@ Concrete implementations of domain ports with thread-safe concurrency.
 
 ## Domain Port Implementation
 
-- ALWAYS implement domain port traits (GATs)
+- ALWAYS implement domain port traits (`StreamRepositoryGat`, `EventPublisherGat`, `FrameStoreGat`)
 - NEVER leak infrastructure concerns into domain layer
 - Use dependency injection for all external dependencies
 
-## GAT Implementation Pattern
+## Port Implementation Pattern
+
+Implement port methods with `async fn`:
 
 ```rust
 impl StreamRepositoryGat for GatInMemoryStreamRepository {
-    type FindFuture<'a> = impl Future<Output = DomainResult<Option<Stream>>> + Send + 'a
-    where Self: 'a;
-
-    fn find(&self, id: &StreamId) -> Self::FindFuture<'_> {
-        async move {
-            // implementation
-        }
+    async fn find_session(&self, session_id: SessionId) -> DomainResult<Option<StreamSession>> {
+        Ok(self.store.get(&session_id))
     }
+    // remaining methods omitted
 }
 ```
 
@@ -51,16 +49,14 @@ some_async_op(&value).await;
 ## Adapters (`infrastructure/adapters/`)
 
 - `GatInMemoryStreamRepository` - implements `StreamRepositoryGat`
-- `GatInMemoryStreamStore` - implements `StreamStoreGat`
-- `InMemoryFrameStore` - frame storage
+- `InMemoryFrameStore` - implements `FrameStoreGat`
 - `InMemoryEventPublisher` - implements `EventPublisherGat`
-- `InMemoryMetricsCollector` - metrics collection
 
 ## HTTP Integration (`infrastructure/http/`)
 
 - Router assembly, shared state, and error mapping in `axum_adapter.rs`
 - Route handlers grouped by domain concept in `handlers/{sessions,streams,health,dictionary}.rs`
-- Middleware in `middleware.rs`; API key and JWT layers in `auth.rs`
+- Middleware in `middleware.rs`; API key and Bearer token layers in `auth.rs`, verifiers in `auth/`
 - Streaming responses (SSE and NDJSON) in `streaming.rs`
 - Connection limits and graceful shutdown in `serve.rs` and `shutdown.rs` (`serve_with_limits`, `ShutdownSignal`)
 - Prometheus `/metrics` in `metrics.rs` (`metrics` feature)
@@ -71,6 +67,7 @@ some_async_op(&value).await;
 - Wire protocol and message types in `protocol.rs`; server, client, controller and planner in their own modules
 - Every inbound limit (frame size, message rate, sessions per connection, write timeout) is explicit and bounded
 - The server drains on the same `ShutdownSignal` as the HTTP listener
+- Upgrade authentication (`upgrade.rs`, `ticket.rs`) and client TLS (`tls.rs`): TLS goes through `rustls` with `aws-lc-rs`; `ring` is banned
 
 ## Testing
 

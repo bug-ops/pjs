@@ -182,7 +182,7 @@ The CJS, ESM and UMD builds of the packed tarball shall load `WasmBackend` and `
 - `calculateHeuristicPriority` in `utils/index.ts` is a third, substring-based priority table that is exported but unused by the client and differs from `compute_priority` in the domain crate.
 - Two frame validators (`FrameProcessor.validateFrame` and `utils.validateFrame`) with different rules (priority range, error reporting).
 - Endpoint compatibility: the real routes are `POST /pjs/sessions`, `/pjs/sessions/{id}/streams/{stream_id}/frames/stream`, and WebSocket `/ws`; the WebSocket transport speaks the shipped protocol, and HTTP and SSE follow the shipped REST routes (FR-011).
-- `ws` is a dependency and optional peer dependency but no source file imports it.
+- `ws` is a development dependency and optional peer dependency, but no source file imports it (Rollup lists it as external).
 - `createTransport` uses `require()` for the WASM branch inside an ESM-first TypeScript module.
 - `PJSClient.stream` timeout uses `||`, so a `0` timeout falls back to the default.
 - `PatchApplied` is emitted only for the first patch of a frame.

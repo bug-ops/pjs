@@ -153,7 +153,6 @@ Specs whose work is not complete (`draft` or `partial`); see each Verification c
 | 051 | [[051-security-limits-and-validated-config/spec\|Security Limits and Validated Configuration]] | partial |
 | 054 | [[054-domain-services/spec\|Domain Services]] | partial |
 | 061 | [[061-http-middleware-stack/spec\|HTTP middleware stack: layers, rate limiting, auth, security headers]] | partial |
-| 064 | [[064-http-axum-extension/spec\|`PjsExtension`: bolt-on PJS routes for existing axum apps]] | obsolete |
 | 065 | [[065-http-prometheus-metrics/spec\|Prometheus `/metrics` endpoint]] | partial |
 | 068 | [[068-websocket-client/spec\|`PjsWebSocketClient`: client sessions, caps and TTL]] | partial |
 | 073 | [[073-js-client-core/spec\|TypeScript client core (client, transports, reconstruction)]] | partial |

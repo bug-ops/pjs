@@ -18,7 +18,7 @@
 
 A large JSON response is all-or-nothing: the client renders only after the last byte arrives. PJS splits one document into a **skeleton** plus prioritized **patches**, so the UI shows meaningful content after the first frames while the heavy tail streams in the background.
 
-It is the same breadth-first idea behind the React Server Components wire format and GraphQL's `@defer`/`@stream` — packaged as a small, framework-agnostic protocol: plain-JSON frames, path-addressed patches, HTTP and WebSocket transports. Rust core, WebAssembly client (~70 KB gzipped).
+It is the same breadth-first idea behind the React Server Components wire format and GraphQL's `@defer`/`@stream` — packaged as a small, framework-agnostic protocol: plain-JSON frames, path-addressed patches, HTTP and WebSocket transports. Rust core, WebAssembly client (about 120 KB gzipped, 97 KB Brotli).
 
 ## How it works
 
@@ -68,7 +68,7 @@ Same bytes, same bandwidth — only the *order* changes. Layout appears with the
 
 ```toml
 [dependencies]
-pjson-rs = "0.8"
+pjson-rs = "0.9"
 ```
 
 ```rust
@@ -226,6 +226,9 @@ With `http-auth-jwt`, `JsonWebTokenVerifier<C>` also requires `sub` and still re
 
 ### Sessions, statistics and frames
 
+- `generate-frames` returns a `Skeleton`, `Patch` frames and a `Complete`, and completes the stream; values below `priority_threshold` are absent.
+- `POST /pjs/sessions/{session_id}/streams/{stream_id}/cancel` cancels a stream, and `POST /pjs/sessions/{session_id}/close` closes a session. All routes are listed in the [specification](docs/architecture/SPECIFICATION.md#64-http-stream-lifecycle).
+- Stream creation accepts only `{"data": ...}` and rejects unknown fields.
 - With an auth layer, a session is visible only to the principal that created it. Without one, all callers share all sessions. See [Session Ownership](SECURITY.md#session-ownership).
 - `/pjs/stats` is a snapshot of the caller's retained sessions, not a set of lifetime counters.
 - Read `GET .../frames` after `generate-frames` returns. While a delivery is in flight its frames can already be visible, and they are removed if it fails.
@@ -249,13 +252,13 @@ fn client(api_key: String) -> Result<PjsWebSocketClient, Box<dyn std::error::Err
 
 ## Status
 
-`0.8.x` — the core protocol works end to end (Rust server, WASM browser client, Node.js), CI on Linux/macOS/Windows.
+`0.9.x` — the core protocol works end to end (Rust server, WASM browser client, Node.js), CI on Linux/macOS/Windows.
 
 > [!IMPORTANT]
 > `pjson-rs` builds on stable Rust 1.100 or newer (MSRV, checked in CI); `pjson-rs-domain` and `pjs-wasm` build on stable Rust 1.89+. `rust-toolchain.toml` selects stable Rust 1.100, so contributors get it automatically. Only the Miri and fuzz jobs in CI install a dated nightly, and users of the crates do not need it.
 
 > [!NOTE]
-> Pre-`1.0`: the wire format may still change. The [specification](docs/architecture/SPECIFICATION.md) describes the shipped protocol (`WsMessage` over WebSocket, NDJSON and SSE over HTTP). Feedback on the frame format is the most valuable contribution right now.
+> Pre-`1.0`: the wire format and the API may still change. 0.9 has breaking changes, listed in the [changelog](CHANGELOG.md). The [specification](docs/architecture/SPECIFICATION.md) describes the shipped protocol (`WsMessage` over WebSocket, NDJSON and SSE over HTTP). Feedback on the frame format is the most valuable contribution right now.
 
 ## Architecture
 

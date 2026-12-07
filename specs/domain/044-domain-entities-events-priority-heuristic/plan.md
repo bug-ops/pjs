@@ -89,4 +89,4 @@ Split of work inside `Stream`: `create_patch_frames` = `extract_prioritized_patc
 
 - No I/O, `unsafe` forbidden, errors are values.
 - Frame/stream sizes are not bounded inside the domain crate; limits belong to `pjs-core` configs ([[051-security-limits-and-validated-config/spec|051]]).
-- The `Stream` walkers (`services::skeleton`, `collect_patches`) are bounded at `MAX_DESERIALIZE_DEPTH` (64): the skeleton nulls an object at that depth and the patch walk emits it whole as one `Set`.
+- The `Stream` walkers (`services::skeleton` and the patch walk) are bounded at `MAX_DESERIALIZE_DEPTH` (64): the skeleton nulls an object at that depth and the patch walk emits it whole as one `Set`.

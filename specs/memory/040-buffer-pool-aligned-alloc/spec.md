@@ -134,7 +134,7 @@ Status: done (#850).
 | `SimdAligned` | `align`; `Debug + Clone + Copy`; `unsafe impl Allocator` over `Global` |
 | `AlignedBuffer` | `bytes: Vec<u8, SimdAligned>`, timestamps; `Send + Sync` derived, no manual impl; not `Clone` (the impl and its panic path were removed in #818, with no `try_clone` replacement) |
 | `BufferPool` | `Arc<DashMap<BufferSize, BufferBucket>>`, `PoolConfig`, `Arc<parking_lot::Mutex<PoolStats>>`, `Arc<MemoryBudget>` (atomic live and peak bytes) |
-| `PooledBuffer` | owns `Option<AlignedBuffer>` plus the pool handle; `buffer()`/`buffer_mut()` return `Option` |
+| `PooledBuffer` | owns `Option<AlignedBuffer>` plus the pool handle; dereferences to `AlignedBuffer` (`Deref`/`DerefMut`) |
 | `PoolConfig` | `max_buffers_per_bucket`, `max_total_memory`, `buffer_ttl`, `track_stats`, `simd_alignment`, `SecurityValidator` |
 | `PoolStats`, `CleanupStats`, `SimdType`, `BufferSize` | as above |
 

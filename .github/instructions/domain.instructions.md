@@ -30,12 +30,13 @@ Pure business logic with zero external dependencies. Entities, value objects and
 
 ## Ports (Traits) (`pjs-core/src/domain/ports/`)
 
-Use Generic Associated Types for zero-cost async:
+Async ports are declared with the `gat_port!` macro, which turns `async fn` into a method returning `impl Future<Output = DomainResult<T>> + Send` (no boxing, no associated future types):
 
 ```rust
-pub trait StreamRepositoryGat {
-    type FindFuture<'a>: Future<Output = DomainResult<Option<Stream>>> + Send + 'a
-    where Self: 'a;
+gat_port! {
+    pub trait StreamRepositoryGat {
+        async fn find_session(&self, session_id: SessionId) -> Option<StreamSession>;
+    }
 }
 ```
 

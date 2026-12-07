@@ -1,15 +1,15 @@
 # Priority JSON Streaming Protocol (PJS)
 
-Version: 0.8 (describes `pjson-rs` 0.8.0 as shipped)  
+Version: 0.9 (describes `pjson-rs` 0.9.0 as shipped)  
 Status: Informative architecture document; the code and the per-capability documents under `specs/` are authoritative
 
 ## Implementation Status
 
-Sections 3 to 8 and 11 describe the protocol as `pjson-rs` 0.8 ships it. The original draft design (`@type` envelopes, JSON Pointer paths, `op: replace`) was never implemented and is no longer described here; it survives in the git history of this file. Sections 1, 2, 9 and 10 are design background. Where this document and the code differ, the code and the documents under `specs/` win (WebSocket: `specs/websocket/067-websocket-wire-protocol/spec.md`; HTTP streaming: `specs/http/063-http-streaming-negotiation/spec.md`).
+Sections 3 to 8 and 11 describe the protocol as `pjson-rs` 0.9 ships it. The original draft design (`@type` envelopes, JSON Pointer paths, `op: replace`) was never implemented and is no longer described here; it survives in the git history of this file. Sections 1, 2, 9 and 10 are design background. Where this document and the code differ, the code and the documents under `specs/` win (WebSocket: `specs/websocket/067-websocket-wire-protocol/spec.md`; HTTP streaming: `specs/http/063-http-streaming-negotiation/spec.md`).
 
 Shipped behavior at a glance:
 
-| Topic | Shipped in 0.8 |
+| Topic | Shipped in 0.9 |
 |-------|----------------|
 | Priority range | 1-255; zero is rejected by the `Priority` type. Named levels: `CRITICAL` 100, `HIGH` 80, `MEDIUM` 50, `LOW` 25, `BACKGROUND` 10 |
 | HTTP generation | `generate-frames` produces a `Skeleton`, `Patch` frames and a `Complete`, and completes the stream (section 6.4) |
@@ -103,7 +103,7 @@ Accept: text/event-stream
 | `application/x-ndjson` | `application/x-ndjson` |
 | anything else, or no header | `application/x-ndjson` |
 
-The route never answers 406. WebSocket clients negotiate nothing: they send `StreamInit` with their options (section 6.3).
+The route never answers 406. WebSocket clients negotiate the `pjs.v1` subprotocol during the upgrade and send their stream options in `StreamInit` (section 6.3).
 
 ## 3. Frame Format
 
@@ -340,7 +340,11 @@ data: {"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Skeleton
 
 ### 6.3 WebSocket
 
-The WebSocket transport is where the priority stream is produced live. Messages are `WsMessage` values: UTF-8 JSON in text frames, shaped `{"type": "<Variant>", "data": {...}}`. Binary frames are not part of the protocol.
+The WebSocket transport is where the priority stream is produced live. `create_websocket_router` serves the upgrade on `/ws`.
+
+**Upgrade.** Clients offer the `pjs.v1` subprotocol. The server answers 400 to an upgrade that offers only other protocols; it serves one without a `Sec-WebSocket-Protocol` header as `pjs.v1`. The Rust and TypeScript clients require the server to select `pjs.v1`. An `Origin` header that is not in the allow-list gets 403, and the default list is empty. Authentication is opt-in: an API key or Bearer header for native clients, or a single-use ticket from `POST /pjs/ws/tickets` (`create_ws_ticket_router`) for browsers (see [WebSocket Authentication](../../SECURITY.md#websocket-authentication)).
+
+**Messages.** Messages are `WsMessage` values: UTF-8 JSON in text frames, shaped `{"type": "<Variant>", "data": {...}}`. Binary frames are not part of the protocol.
 
 | `type` | Direction | `data` fields |
 |--------|-----------|---------------|
@@ -382,11 +386,17 @@ Session ids are chosen by the client and scoped to its connection. Invalid optio
 | `POST /pjs/sessions/{sid}/streams/{stid}/cancel` | Cancels an unfinished stream; 204 |
 | `POST /pjs/sessions/{sid}/close` | Cancels the active streams and completes the session; 204 |
 
+The read routes are `GET /pjs/sessions`, `GET /pjs/sessions/search`, `GET /pjs/sessions/{sid}` with its `/health`, `/stats` and (feature `compression`) `/dictionary` sub-routes, `GET /pjs/sessions/{sid}/streams/{stid}` with `/frames` and `/frames/stream`, `GET /pjs/stats` and `GET /pjs/health`. With the `metrics` feature there is also `GET /metrics`.
+
+The stream creation body holds `data` only. `null` data is answered with 400, and an unknown field is rejected.
+
+**Authentication and ownership.** An auth layer protects every route except `/pjs/health` and `/metrics`. A session belongs to the principal that created it; other callers get 404 and do not see it in lists or stats. Without an auth layer all callers share all sessions (see [Session Ownership](../../SECURITY.md#session-ownership)).
+
 **Frame order.** `generate-frames` accepts `priority_threshold` (default 10) and `max_frames` (1 to 1000, default 16; bounds the patch frames). It returns one `Skeleton`, at most `max_frames` patch frames and one `Complete`, with contiguous sequence numbers. Calling it again answers 409.
 
 **Threshold.** The stream completes even when the threshold withholds values. A withheld value is absent from the skeleton and from the patches, so no placeholder can be mistaken for data. An object with nothing left inside is absent too, and an array is a single value, sent whole or not at all. A withheld root object has the skeleton `{}`; a withheld root array or scalar has the skeleton `null`.
 
-**Limits and retention.** Only unfinished streams count against `max_concurrent_streams` (default 10). A session keeps its 100 most recently finished streams. Older ones are removed with their frames and answer 404, so read the frames before 100 later streams finish.
+**Limits and retention.** Only unfinished streams count against `max_concurrent_streams` (default 10). A session keeps its 100 most recently finished streams, without their source data. Older ones are removed with their frames and answer 404, so read the frames before 100 later streams finish.
 
 **Expiry.** A session past its expiry time reports `"state": "Expired"`, which `GET /pjs/sessions/search?state=Expired` accepts. Creating, starting and generating streams answer 409; `cancel` and `close` still work.
 
@@ -395,6 +405,7 @@ Session ids are chosen by the client and scoped to its connection. Invalid optio
 | Status | Cause |
 |--------|-------|
 | 400 | Invalid input, priority or path |
+| 401 | Missing or invalid credentials (with an auth layer) |
 | 404 | Unknown or removed session or stream |
 | 409 | Operation not allowed in the current session or stream state, expired session, stream limit reached, concurrent modification |
 | 500 | Internal failure |
@@ -514,7 +525,7 @@ PJS frames should be authenticated using standard transport security:
 
 - HTTPS for HTTP transport
 - WSS for WebSocket transport
-- Include authentication tokens in initial handshake
+- Include authentication tokens in initial handshake (sections 6.3 and 6.4)
 
 ## 11. Examples
 
@@ -576,7 +587,7 @@ Reference implementations are available at:
 
 ### Appendix A: Media Types
 
-`pjson-rs` 0.8 registers no PJS-specific media type. HTTP responses use `application/x-ndjson` and `text/event-stream`; WebSocket messages are JSON text frames. A dedicated `application/pjs+json` type was part of the original draft and is not implemented.
+`pjson-rs` 0.9 registers no PJS-specific media type. HTTP responses use `application/x-ndjson` and `text/event-stream`; WebSocket messages are JSON text frames. A dedicated `application/pjs+json` type was part of the original draft and is not implemented.
 
 ### Appendix B: Related Standards
 
@@ -590,3 +601,4 @@ Reference implementations are available at:
 - 2026-11: Added the Implementation Status section describing where `pjson-rs` 0.8 differs from this draft
 - 2026-12: Rewrote sections 3 to 8 and 11 to the shipped protocol (`WsMessage`, `WirePatch`, `JsonPath`, HTTP NDJSON and SSE framing); the draft design is no longer described (#794)
 - 2026-12: Added the HTTP stream lifecycle (skeleton and completion frames, retention, expiry, status codes) and the shared priority heuristic
+- 2026-12: Updated for 0.9.0: WebSocket upgrade (`pjs.v1`, authentication), HTTP routes and session ownership

@@ -21,8 +21,8 @@ Use case orchestration with CQRS pattern.
 ## Commands (`application/commands/`)
 
 - `CreateSessionCommand`, `CloseSessionCommand`
-- `CreateStreamCommand`, `StartStreamCommand`, `CompleteStreamCommand`
-- `GenerateFramesCommand`, `BatchGenerateFramesCommand`
+- `CreateStreamCommand`, `StartStreamCommand`, `CompleteStreamCommand`, `CancelStreamCommand`
+- `GenerateFramesCommand`
 
 Commands are intent to change state. Validation happens in domain.
 
@@ -31,6 +31,7 @@ Commands are intent to change state. Validation happens in domain.
 - `GetSessionQuery`, `GetActiveSessionsQuery`, `SearchSessionsQuery`
 - `GetStreamQuery`, `GetStreamsForSessionQuery`, `GetStreamFramesQuery`
 - `GetSessionHealthQuery`, `GetSessionStatsQuery`, `GetSystemStatsQuery`
+- `AuthorizeSessionAccessQuery` (session ownership check)
 
 Queries read state without side effects.
 

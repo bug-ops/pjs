@@ -1,5 +1,5 @@
 name: Bug Report
-description: Report a bug in PJS (Protocol for JSON Streaming Protocol)
+description: Report a bug in PJS (Priority JSON Streaming Protocol)
 title: "[Bug]: "
 labels: ["bug", "triage"]
 assignees: []
@@ -13,9 +13,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: SJSP Version
-      description: What version of SJSP are you using?
-      placeholder: "e.g., 0.3.0"
+      label: PJS Version
+      description: What version of PJS are you using?
+      placeholder: "e.g., 0.9.0"
     validations:
       required: true
 
@@ -26,6 +26,7 @@ body:
       description: Which component is affected?
       options:
         - pjs-core (Core library)
+        - pjs-wasm (WebAssembly bindings)
         - pjs-js-client (JavaScript client)
         - pjs-demo (Demo applications)
         - pjs-bench (Benchmarking)
@@ -110,7 +111,7 @@ body:
     attributes:
       label: Rust Version
       description: What version of Rust are you using?
-      placeholder: "e.g., 1.75.0"
+      placeholder: "e.g., 1.100.0"
     validations:
       required: false
 

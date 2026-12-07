@@ -31,13 +31,13 @@ verified: 2026-12-07
 [[constitution]] | [[MOC-specs]]
 
 > [!info] Scope
-> `pjson_rs::security::{SecurityValidator, DepthTracker}`, `pjson_rs::config::{SecurityConfig, JsonLimits, BufferLimits, NetworkLimits, RateLimitingConfig, SessionLimits, MaxDepth, MAX_SAFE_JSON_DEPTH, Validate, Validated, ValidatedSecurityConfig, ValidatedCompressionConfig, ConfigError}`. Startup validation of the whole `PjsConfig` is [[018-config-validation-startup/spec|spec 018]]. Rate limiting and bomb limits: [[050-compression-bomb-and-rate-limiting/spec|spec 050]]. Status is `partial`: the validated-config typing and depth guards are enforced, but most of the numeric limits are defined and never enforced (#613) and the validator accepts degenerate values (#614).
+> `pjson_rs::security::SecurityValidator`, `pjson_rs::config::{SecurityConfig, JsonLimits, BufferLimits, NetworkLimits, RateLimitingConfig, SessionLimits, MaxDepth, MAX_SAFE_JSON_DEPTH, Validate, Validated, ValidatedSecurityConfig, ValidatedCompressionConfig, ConfigError}`. Startup validation of the whole `PjsConfig` is [[018-config-validation-startup/spec|spec 018]]. Rate limiting and bomb limits: [[050-compression-bomb-and-rate-limiting/spec|spec 050]]. Status is `partial`: the validated-config typing and depth guards are enforced, but most of the numeric limits are defined and never enforced (#613) and the validator accepts degenerate values (#614).
 
 ## Overview
 
 **Problem.** Untrusted JSON, buffers and sessions need bounded resource use, and a misconfigured limit (for example an unbounded depth with a recursion-limit-free parser) must be impossible to construct.
 
-**Goal (as built).** One serde-friendly `SecurityConfig` tree, a validation step that yields a proof type `Validated<T>`, and consumers (`SecurityValidator`, `DepthTracker`, `ZeroCopyParser`, `BufferPool`, `SchemaAnalyzer`/`SchemaCompressor`) that accept only the proof type.
+**Goal (as built).** One serde-friendly `SecurityConfig` tree, a validation step that yields a proof type `Validated<T>`, and consumers (`SecurityValidator`, `ZeroCopyParser`, `BufferPool`, `SchemaAnalyzer`/`SchemaCompressor`) that accept only the proof type.
 
 **Out of scope.** `pjs-wasm` has its own `SecurityConfig` ([[033-wasm-security-config-shared-reuse/spec|spec 033]]); API-key handling ([[026-apikey-config-debug-redaction/spec|spec 026]]).
 
@@ -97,7 +97,7 @@ Status: done.
 
 ## Data Model
 
-Types listed in the Scope callout; `ConfigError { MustBePositive{section, field}, InconsistentBounds{section, message} }` (both `&'static str`); `SecurityValidator { config: SecurityConfig }`; `DepthTracker { current_depth, max_depth: MaxDepth }`.
+Types listed in the Scope callout; `ConfigError { MustBePositive{section, field}, InconsistentBounds{section, message} }` (both `&'static str`); `SecurityValidator { config: SecurityConfig }`.
 
 ## Edge Cases and Errors
 
