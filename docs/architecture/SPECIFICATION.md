@@ -118,7 +118,7 @@ A frame encodes as a JSON object with these fields, shown here as returned by th
   "stream_id": "0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11",
   "frame_type": "Skeleton",
   "priority": 100,
-  "sequence": 0,
+  "sequence": 1,
   "timestamp": "2026-11-18T10:15:30.123456Z",
   "payload": {},
   "metadata": {}
@@ -146,9 +146,9 @@ The initial document structure. The `payload` is the skeleton document itself. O
   "stream_id": "0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11",
   "frame_type": "Skeleton",
   "priority": 100,
-  "sequence": 0,
+  "sequence": 1,
   "timestamp": "2026-11-18T10:15:30.123456Z",
-  "payload": {"user": {"id": null, "name": "", "posts": []}},
+  "payload": {"user": {"id": 0, "name": null}},
   "metadata": {}
 }
 ```
@@ -162,7 +162,7 @@ Updates paths in the document. The `payload` holds a non-empty `patches` array; 
   "stream_id": "0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11",
   "frame_type": "Patch",
   "priority": 80,
-  "sequence": 1,
+  "sequence": 2,
   "timestamp": "2026-11-18T10:15:30.125000Z",
   "payload": {
     "patches": [
@@ -315,13 +315,14 @@ A path has at most 128 segments (`MAX_PATCH_PATH_DEPTH`). Decoding does not chec
 HTTP/1.1 200 OK
 Content-Type: application/x-ndjson
 Cache-Control: no-cache
-X-Total-Count: 2
+X-Total-Count: 3
 
-{"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Skeleton","priority":100,"sequence":0,"timestamp":"2026-11-18T10:15:30.123456Z","payload":{"user":{"id":null}},"metadata":{}}
-{"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Patch","priority":80,"sequence":1,"timestamp":"2026-11-18T10:15:30.125000Z","payload":{"patches":[{"path":"$.user.id","operation":"set","value":12345}]},"metadata":{}}
+{"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Skeleton","priority":100,"sequence":1,"timestamp":"2026-11-18T10:15:30.123456Z","payload":{"user":{"id":0}},"metadata":{}}
+{"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Patch","priority":80,"sequence":2,"timestamp":"2026-11-18T10:15:30.125000Z","payload":{"patches":[{"path":"$.user.id","operation":"set","value":12345}]},"metadata":{}}
+{"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Complete","priority":100,"sequence":3,"timestamp":"2026-11-18T10:15:30.200000Z","payload":{},"metadata":{}}
 ```
 
-The route accepts the same query parameters as `GET .../frames` (`since_sequence`, `priority`, `limit`). It serializes one already-materialised page of at most 1002 frames (1000 patch frames, the skeleton and the completion), one frame at a time; it is not a live subscription. `Skeleton` and `Complete` frames are critical, so a `priority` filter keeps them.
+The route accepts the same query parameters as `GET .../frames` (`since_sequence`, `priority`, `limit`). It serializes one already-materialised page of at most 1002 frames (1000 patch frames, the skeleton and the completion), one frame at a time; it is not a live subscription. `Skeleton` and `Complete` frames are critical, so a `priority` filter of 100 or lower keeps them.
 
 ### 6.2 HTTP: Server-Sent Events
 
@@ -333,7 +334,7 @@ Content-Type: text/event-stream
 Cache-Control: no-cache
 X-Accel-Buffering: no
 
-data: {"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Skeleton","priority":100,"sequence":0,"timestamp":"2026-11-18T10:15:30.123456Z","payload":{},"metadata":{}}
+data: {"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Skeleton","priority":100,"sequence":1,"timestamp":"2026-11-18T10:15:30.123456Z","payload":{},"metadata":{}}
 
 ```
 

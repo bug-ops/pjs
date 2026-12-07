@@ -13,9 +13,6 @@ use crate::{
 };
 use std::{marker::PhantomData, sync::Arc, time::Instant};
 
-/// Hard cap on frames returned by `GET /streams/{id}/frames`, matching the
-/// shared pagination ceiling. Defends the HTTP layer against a client that
-/// passes an oversized `limit`.
 use crate::domain::config::MAX_FRAMES_PAGE_SIZE;
 
 /// Handler for session-related queries

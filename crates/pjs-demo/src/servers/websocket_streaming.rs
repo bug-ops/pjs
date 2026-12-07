@@ -10,7 +10,7 @@ use axum::{
         Path, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
-    http::StatusCode,
+    http::{HeaderMap, StatusCode, header},
     response::{Html, Response},
     routing::{get, post},
 };
@@ -309,6 +309,7 @@ async fn index_page() -> Html<&'static str> {
 /// Create new streaming session
 async fn create_stream(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(request): Json<StreamRequest>,
 ) -> Result<Json<StreamResponse>, StatusCode> {
     let session_id = SessionId::new();
@@ -323,11 +324,29 @@ async fn create_stream(
 
     let response = StreamResponse {
         session_id: session_id.to_string(),
-        websocket_url: format!("ws://{}/ws/{session_id}", state.public_addr),
+        websocket_url: format!(
+            "ws://{}/ws/{session_id}",
+            websocket_authority(state.public_addr, &headers)
+        ),
         config,
     };
 
     Ok(Json(response))
+}
+
+/// The `host:port` a client can connect to: a wildcard bind address is not one,
+/// so the host the client used for this request replaces it.
+fn websocket_authority(public_addr: SocketAddr, headers: &HeaderMap) -> String {
+    if !public_addr.ip().is_unspecified() {
+        return public_addr.to_string();
+    }
+    headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .map_or_else(
+            || SocketAddr::from((Ipv4Addr::LOCALHOST, public_addr.port())).to_string(),
+            str::to_owned,
+        )
 }
 
 /// Validate and atomically claim the path-bound session, then upgrade the connection.
@@ -662,4 +681,22 @@ async fn metrics(State(state): State<AppState>) -> Json<serde_json::Value> {
         "server_uptime_seconds": state.server_started_at.elapsed().as_secs(),
         "timestamp": jiff::Timestamp::now()
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wildcard_bind_address_is_not_advertised() {
+        let wildcard = SocketAddr::from((Ipv4Addr::UNSPECIFIED, 3001));
+        let mut headers = HeaderMap::new();
+        assert_eq!(websocket_authority(wildcard, &headers), "127.0.0.1:3001");
+
+        headers.insert(header::HOST, "demo.local:3001".parse().unwrap());
+        assert_eq!(websocket_authority(wildcard, &headers), "demo.local:3001");
+
+        let concrete = SocketAddr::from((Ipv4Addr::LOCALHOST, 4000));
+        assert_eq!(websocket_authority(concrete, &headers), "127.0.0.1:4000");
+    }
 }

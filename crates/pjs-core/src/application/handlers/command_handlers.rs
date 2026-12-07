@@ -761,8 +761,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_generate_frames_survives_a_publish_failure() {
-        use crate::infrastructure::adapters::InMemoryFrameStore;
-
         struct FailingPublisher;
         impl EventPublisherGat for FailingPublisher {
             async fn publish(&self, _: DomainEvent) -> crate::domain::DomainResult<()> {
@@ -797,8 +795,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_close_session_deletes_frames_of_retained_streams() {
-        use crate::infrastructure::adapters::InMemoryFrameStore;
-
         let repository = Arc::new(MockRepository::new());
         let (session_id, stream_id) = session_with_streaming_stream(&repository);
         let frame_store = Arc::new(InMemoryFrameStore::new());
@@ -841,8 +837,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_frames_appended_for_an_evicted_stream_are_deleted_again() {
-        use crate::infrastructure::adapters::InMemoryFrameStore;
-
         let repository = Arc::new(MockRepository::new());
         let session = StreamSession::new(SessionConfig::default());
         let session_id = session.id();
@@ -1487,8 +1481,6 @@ mod tests {
     #[tokio::test]
     async fn test_generate_frames_persists_into_frame_store() {
         use crate::domain::ports::FrameStoreGat;
-        use crate::infrastructure::adapters::InMemoryFrameStore;
-
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
         let frame_store = Arc::new(InMemoryFrameStore::new());
@@ -1676,8 +1668,6 @@ mod tests {
     #[tokio::test]
     async fn test_batch_generate_frames_persists_into_frame_store() {
         use crate::domain::ports::FrameStoreGat;
-        use crate::infrastructure::adapters::InMemoryFrameStore;
-
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
         let frame_store = Arc::new(InMemoryFrameStore::new());

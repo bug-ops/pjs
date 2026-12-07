@@ -394,8 +394,9 @@ pub struct StreamParams {
 /// Both fields are optional; defaults match the lowest-cost configuration that
 /// still drives the priority pipeline:
 /// - `priority_threshold` defaults to [`crate::domain::value_objects::Priority::BACKGROUND`] (10) — accepts every frame.
-/// - `max_frames` defaults to 16 — bounded so a single request cannot emit an
-///   unbounded number of frames.
+/// - `max_frames` defaults to 16 — bounds the patch frames, so a single request
+///   cannot emit an unbounded number of frames. The response also holds the
+///   skeleton and completion frames.
 ///
 /// An explicit `max_frames` of `0` or above
 /// [`crate::domain::config::limits::MAX_FRAMES_PER_REQUEST`] (1000) is
@@ -404,7 +405,7 @@ pub struct StreamParams {
 pub struct GenerateFramesRequest {
     /// Minimum frame priority to emit; lower-priority frames are dropped.
     pub priority_threshold: Option<u8>,
-    /// Maximum number of frames to emit in this request.
+    /// Maximum number of patch frames; the response holds two more frames.
     pub max_frames: Option<usize>,
 }
 

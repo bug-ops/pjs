@@ -203,12 +203,9 @@ impl GatInMemoryStreamRepository {
             return cached.get_total_frames();
         }
 
-        // Compute total frames by iterating streams
-        let total_frames: u64 = session
-            .streams()
-            .values()
-            .map(|s| s.stats().total_frames)
-            .sum();
+        // The session counter, not a sum over streams: evicted streams would
+        // make a sum decrease.
+        let total_frames = session.stats().total_frames;
 
         // Update or insert cache entry atomically using DashMap's entry API
         self.stats_cache
@@ -2010,6 +2007,32 @@ mod tests {
         assert!(repo.stream_exists(session_id, kept).await.unwrap());
         assert!(!repo.stream_exists(session_id, evicted).await.unwrap());
         assert!(!repo.stream_exists(SessionId::new(), kept).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn test_health_total_frames_survives_stream_eviction() {
+        let repo = GatInMemoryStreamRepository::new();
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        let session_id = session.id();
+        let first = session.create_stream(JsonData::Bool(true)).unwrap();
+        session.start_stream(first).unwrap();
+        let plan = session
+            .plan_stream_frames(first, Priority::BACKGROUND)
+            .unwrap();
+        let frames = session
+            .commit_stream_frames(first, plan, std::num::NonZeroUsize::MIN)
+            .unwrap();
+        for _ in 0..crate::domain::config::MAX_FINISHED_STREAMS_PER_SESSION {
+            let id = session.create_stream(JsonData::Null).unwrap();
+            session.cancel_stream(id).unwrap();
+        }
+        assert!(session.stream(first).is_none());
+        repo.save_session(session).await.unwrap();
+
+        let health = repo.get_session_health(session_id).await.unwrap();
+
+        assert_eq!(health.total_frames, frames.len() as u64);
     }
 
     // ===== batch_generate_frames_atomic tests (#477) =====

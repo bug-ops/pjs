@@ -46,7 +46,8 @@ pub struct GenerateFramesCommand {
     pub stream_id: StreamIdDto,
     /// Minimum priority frames must satisfy to be emitted.
     pub priority_threshold: PriorityDto,
-    /// Maximum number of frames to emit in this batch.
+    /// Maximum number of patch frames; the result also holds the skeleton and
+    /// completion frames.
     pub max_frames: std::num::NonZeroUsize,
 }
 
