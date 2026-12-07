@@ -35,6 +35,8 @@ interface ActiveStream {
   patchFrames: number;
   readonly budget: StreamByteBudget;
   skeletonSent: boolean;
+  /** An array or scalar root fell below `priorityThreshold`; the document is then `null`, as over HTTP. */
+  rootWithheld: boolean;
   readonly resolve: () => void;
   readonly reject: (error: PJSError) => void;
 }
@@ -239,6 +241,7 @@ export class WebSocketTransport extends Transport {
         patchFrames: 0,
         budget: new StreamByteBudget(this.config.maxStreamBytes),
         skeletonSent: false,
+        rootWithheld: false,
         resolve,
         reject
       };
@@ -342,7 +345,12 @@ export class WebSocketTransport extends Transport {
     }
     stream.nextFrameId++;
     const threshold: number = this.config.priorityThreshold;
-    if (parsed.patches.length === 0 || parsed.priority < threshold) return;
+    if (parsed.priority < threshold) {
+      // The server sets an array or scalar root at `$`; an object root only ever merges there.
+      stream.rootWithheld ||= parsed.patches.some((patch) => patch.operation === 'set' && patch.path === '$');
+      return;
+    }
+    if (parsed.patches.length === 0) return;
 
     this.emitSkeletonOnce(stream);
     // A listener may have stopped, superseded or disconnected this stream while the skeleton was emitted.
@@ -418,7 +426,7 @@ export class WebSocketTransport extends Transport {
     this.emitGuarded(stream, {
       frame_type: FrameType.Skeleton,
       priority: Priority.Critical,
-      payload: {},
+      payload: stream.rootWithheld ? null : {},
       complete: false,
       stream_id: stream.sessionId
     });

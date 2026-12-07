@@ -46,6 +46,8 @@ export class PJSClient extends Emitter<ClientEvents> {
   private frameProcessor: FrameProcessor;
   private sessionId?: string;
   private isConnected = false;
+  /** The `disconnect()` still waiting for the transport, if any. */
+  private closing?: Promise<void>;
   private streams = new Map<string, StreamStats>();
   /** Ids of finished streams in `streams`, oldest first. */
   private finishedStreams: string[] = [];
@@ -77,6 +79,9 @@ export class PJSClient extends Emitter<ClientEvents> {
    * Connect to PJS server and establish session
    */
   async connect(): Promise<string> {
+    // A failed disconnect() has already rejected its own caller; connecting again is still allowed.
+    // Awaited only when pending, so an ordinary connect() still opens the transport synchronously.
+    if (this.closing) await this.closing.catch(() => undefined);
     try {
       if (this.isConnected) {
         throw new PJSError(
@@ -112,19 +117,26 @@ export class PJSClient extends Emitter<ClientEvents> {
   }
 
   /**
-   * Disconnect from server
+   * Disconnect from server. The client reports itself disconnected at once;
+   * the promise settles when the transport has released the server session,
+   * and `connect()`, `stream()` and further `disconnect()` calls wait for it.
    */
-  async disconnect(): Promise<void> {
-    try {
-      if (!this.isConnected) {
-        return;
-      }
+  disconnect(): Promise<void> {
+    if (this.closing) return this.closing;
+    if (!this.isConnected) return Promise.resolve();
+    this.closing = this.closeTransport().finally(() => {
+      this.closing = undefined;
+    });
+    return this.closing;
+  }
 
+  private async closeTransport(): Promise<void> {
+    this.isConnected = false;
+    this.sessionId = undefined;
+    this.streams.clear();
+    this.finishedStreams = [];
+    try {
       await this.transport.disconnect();
-      this.isConnected = false;
-      this.sessionId = undefined;
-      this.streams.clear();
-      this.finishedStreams = [];
 
       this.emit(PJSEvent.Disconnected, {});
       
