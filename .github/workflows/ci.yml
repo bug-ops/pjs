@@ -115,6 +115,7 @@ jobs:
       - uses: ./.github/actions/setup-rust
         with:
           components: rustfmt, clippy
+          targets: wasm32-unknown-unknown
 
       - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
@@ -138,6 +139,13 @@ jobs:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
         run: cargo clippy --workspace --all-features --all-targets -- -D warnings
+
+      # The host run above compiles the wasm32-only tests of pjs-wasm out (#881).
+      - name: Run clippy on pjs-wasm for wasm32
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo clippy -p pjs-wasm --target wasm32-unknown-unknown --all-targets -- -D warnings
 
       - name: Print sccache stats
         run: sccache --show-stats
@@ -501,6 +509,40 @@ jobs:
 
       - name: Print sccache stats
         run: sccache --show-stats
+
+  # The #[wasm_bindgen_test] tests only run through wasm-pack (#880).
+  wasm-bindgen-tests:
+    name: WASM Bindgen Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [changes, quality]
+    if: |
+      needs.changes.outputs.wasm == 'true' ||
+      github.event_name == 'push' ||
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "wasm-bindgen-tests"
+          cache-on-failure: true
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+        with:
+          tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
+
+      - name: Run wasm-bindgen tests
+        run: wasm-pack test --node crates/pjs-wasm
 
   # Coverage runs on ubuntu only; does not wait for the cross-platform matrix.
   # Skipped when only JS files changed.
@@ -1114,6 +1156,7 @@ jobs:
       - doctest
       - docs
       - wasm-native-tests
+      - wasm-bindgen-tests
       - coverage
       - wasm-build
       - wasm-bundle-size
@@ -1145,6 +1188,7 @@ jobs:
           check doctest                   "${{ needs.doctest.result }}"
           check docs                      "${{ needs.docs.result }}"
           check wasm-native-tests         "${{ needs.wasm-native-tests.result }}"
+          check wasm-bindgen-tests        "${{ needs.wasm-bindgen-tests.result }}"
           check coverage                  "${{ needs.coverage.result }}"
           check wasm-build                "${{ needs.wasm-build.result }}"
           check wasm-bundle-size          "${{ needs.wasm-bundle-size.result }}"

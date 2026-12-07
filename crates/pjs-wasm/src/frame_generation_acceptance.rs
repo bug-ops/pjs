@@ -168,7 +168,7 @@ fn test_generate_frames_unchanged_for_documents_without_unencodable_keys() {
 
     assert_eq!(
         payload_data(&frames[0]),
-        data(json!({"id": 0, "name": null, "meta": {"n": 0}, "logs": []}))
+        data(json!({"id": 0, "name": null, "meta": {"n": 0}}))
     );
     let summary: Vec<(u64, u8, String, String, JsonData)> = patch_frames(&frames)
         .flat_map(|f| {
@@ -187,8 +187,7 @@ fn test_generate_frames_unchanged_for_documents_without_unencodable_keys() {
     let expected = vec![
         (1, 100, "$.id", "set", data(json!(1))),
         (2, 80, "$.name", "set", data(json!("Alice"))),
-        (3, 70, "$.meta", "set", data(json!({"n": 2}))),
-        (4, 60, "$.meta.n", "set", data(json!(2))),
+        (3, 60, "$.meta.n", "set", data(json!(2))),
     ];
     assert_eq!(
         summary,
@@ -197,7 +196,7 @@ fn test_generate_frames_unchanged_for_documents_without_unencodable_keys() {
             .map(|(s, p, path, op, v)| (s, p, path.to_owned(), op.to_owned(), v))
             .collect::<Vec<_>>()
     );
-    assert_eq!(frames.len(), 6, "skeleton, four patch frames, completion");
+    assert_eq!(frames.len(), 5, "skeleton, three patch frames, completion");
 }
 
 #[test]

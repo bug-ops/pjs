@@ -5,6 +5,7 @@
 //!
 //! Addresses TEST-001 from security review.
 
+use pjson_rs::domain::ports::OwnerFilter;
 use pjson_rs::domain::{
     DomainError,
     config::limits::{MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET},
@@ -59,7 +60,7 @@ mod entry_validation_tests {
 
     #[test]
     fn test_criteria_validation_rejects_invalid_range() {
-        let result = SessionQueryCriteria::builder()
+        let result = SessionQueryCriteria::builder(OwnerFilter::Any)
             .min_stream_count(100)
             .max_stream_count(10) // Invalid: min > max
             .build();
@@ -68,7 +69,7 @@ mod entry_validation_tests {
 
     #[test]
     fn test_criteria_validation_rejects_empty_states() {
-        let result = SessionQueryCriteria::builder()
+        let result = SessionQueryCriteria::builder(OwnerFilter::Any)
             .states(vec![]) // Invalid: empty vec
             .build();
         assert_matches!(result, Err(DomainError::InvalidInput(_)));

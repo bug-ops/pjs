@@ -5,15 +5,18 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
+mod websocket_support;
+
 use core::assert_matches;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use websocket_support::accept_pjs;
 
 use futures::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 
 use pjson_rs::Error as PjsError;
 use pjson_rs::infrastructure::websocket::PjsWebSocketClient;
@@ -28,7 +31,7 @@ async fn spawn_closing_server(connections: usize, hold: Duration) -> SocketAddr 
             let Ok((stream, _)) = listener.accept().await else {
                 return;
             };
-            let Ok(mut ws) = accept_async(stream).await else {
+            let Ok(mut ws) = accept_pjs(stream).await else {
                 continue;
             };
             tokio::time::sleep(hold).await;

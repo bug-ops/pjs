@@ -38,11 +38,19 @@
 //! - **HS256/HS384/HS512 with a secret of at least 256, 384 or 512 bits**: symmetric,
 //!   post-quantum safe. A shorter secret is refused at construction.
 //! - **RS\*, PS\*, ES\*, EdDSA**: classical-only, so a cryptographically relevant quantum
-//!   computer could recover the issuer key and forge tokens.
+//!   computer could recover the issuer key and forge tokens. Refused unless opted in
+//!   with `AlgorithmPolicy::AllowClassical`.
 //!
 //! With feature `http-auth-ml-dsa`, `MlDsaVerifier` verifies ML-DSA (FIPS 204, RFC 9964)
 //! tokens and `MlDsaSigningKey` issues them. This is the post-quantum choice when
 //! asymmetric key distribution is required.
+//!
+//! ## Identity and ownership
+//!
+//! Both layers insert the caller's [`Principal`](crate::domain::principal::Principal)
+//! into the request extensions, and the REST adapter grants access to a session only
+//! to the principal that created it. Without a PJS auth layer every caller is
+//! `Anonymous` and shares one trust domain.
 //!
 //! # Feature gates
 //!
@@ -59,16 +67,20 @@ mod inner {
     use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
     use std::{
+        collections::HashSet,
         fmt,
         future::Future,
         pin::Pin,
         sync::Arc,
         task::{Context, Poll},
     };
-    use subtle::ConstantTimeEq;
+    use subtle::{Choice, ConditionallySelectable, ConstantTimeEq};
     use tower::{Layer, Service};
     use zeroize::Zeroizing;
 
+    use crate::domain::principal::{
+        AuthenticatedPrincipal, Principal, PrincipalName, TokenSubject,
+    };
     use crate::infrastructure::http::headers;
 
     type HmacSha256 = Hmac<Sha256>;
@@ -81,6 +93,9 @@ mod inner {
         /// Returned when the key list passed to the constructor is empty.
         #[error("API key list must not be empty")]
         EmptyKeyList,
+        /// Returned when a key is an empty string.
+        #[error("API key must not be empty")]
+        EmptyKey,
         /// Returned when any key contains ASCII whitespace characters.
         ///
         /// Keys with leading or trailing whitespace are almost always a configuration
@@ -88,6 +103,10 @@ mod inner {
         /// at construction time prevents silent authentication failures later.
         #[error("API key must not contain whitespace")]
         WhitespaceInKey,
+        /// Returned when the same secret is configured twice, which would make the
+        /// caller's identity ambiguous.
+        #[error("API key is configured more than once")]
+        DuplicateKey,
         /// Returned when the system RNG fails to seed the per-process HMAC key.
         #[error("failed to seed HMAC key from system RNG: {0}")]
         RngFailure(getrandom::Error),
@@ -104,6 +123,8 @@ mod inner {
         /// Fixed width regardless of original key length, so comparison cannot leak
         /// length classes.
         tags: Vec<[u8; 32]>,
+        /// Owner of the key at the same index of `tags`.
+        names: Vec<PrincipalName>,
     }
 
     // ── ApiKeyConfig (held by callers, consumed by ApiKeyAuthLayer::new) ────────
@@ -115,46 +136,65 @@ mod inner {
     ///
     /// # Examples
     ///
-    /// ```rust,ignore
-    /// use pjson_rs::infrastructure::http::auth::ApiKeyConfig;
+    /// ```
+    /// use pjson_rs::domain::principal::PrincipalName;
+    /// use pjson_rs::infrastructure::http::auth::{ApiKeyAuthLayer, ApiKeyConfig};
     ///
-    /// let config = ApiKeyConfig::new(&["secret-key-1", "secret-key-2"])?;
-    /// let layer = ApiKeyAuthLayer::new(config);
+    /// let alice = PrincipalName::new("alice")?;
+    /// // Two keys of one principal allow rotation without losing its sessions.
+    /// let config = ApiKeyConfig::new([(alice.clone(), "key-old"), (alice, "key-new")])?;
+    /// let _layer = ApiKeyAuthLayer::new(config);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub struct ApiKeyConfig {
         /// HMAC-SHA256 tags of all configured API keys.
         pub(crate) keys: Vec<[u8; 32]>,
         /// Per-process seed used to derive tags. Never exported.
         pub(crate) hmac_key: Zeroizing<[u8; 32]>,
+        names: Vec<PrincipalName>,
     }
 
     impl ApiKeyConfig {
-        /// Construct from a slice of raw API key strings.
+        /// Construct from `(owner, key)` pairs. One owner may hold several keys.
         ///
         /// # Errors
         ///
-        /// - [`AuthConfigError::EmptyKeyList`] — `raw_keys` is empty.
+        /// - [`AuthConfigError::EmptyKeyList`] — no pair was supplied.
+        /// - [`AuthConfigError::EmptyKey`] — any key is empty.
         /// - [`AuthConfigError::WhitespaceInKey`] — any key contains ASCII whitespace.
+        /// - [`AuthConfigError::DuplicateKey`] — two pairs share one key.
         /// - [`AuthConfigError::RngFailure`] — the system RNG could not generate the HMAC seed.
-        pub fn new(raw_keys: &[&str]) -> Result<Self, AuthConfigError> {
-            if raw_keys.is_empty() {
-                return Err(AuthConfigError::EmptyKeyList);
-            }
-            if raw_keys
-                .iter()
-                .any(|k| k.bytes().any(|b| b.is_ascii_whitespace()))
-            {
-                return Err(AuthConfigError::WhitespaceInKey);
-            }
-
+        pub fn new<'a>(
+            entries: impl IntoIterator<Item = (PrincipalName, &'a str)>,
+        ) -> Result<Self, AuthConfigError> {
             let mut hmac_key = Zeroizing::new([0u8; 32]);
             getrandom::fill(hmac_key.as_mut_slice()).map_err(AuthConfigError::RngFailure)?;
 
-            let keys = raw_keys
-                .iter()
-                .map(|k| hmac_tag(&hmac_key, k.as_bytes()))
-                .collect();
-            Ok(Self { keys, hmac_key })
+            let mut keys = Vec::new();
+            let mut names = Vec::new();
+            let mut seen = HashSet::new();
+            for (name, key) in entries {
+                if key.is_empty() {
+                    return Err(AuthConfigError::EmptyKey);
+                }
+                if key.bytes().any(|b| b.is_ascii_whitespace()) {
+                    return Err(AuthConfigError::WhitespaceInKey);
+                }
+                let tag = hmac_tag(&hmac_key, key.as_bytes());
+                if !seen.insert(tag) {
+                    return Err(AuthConfigError::DuplicateKey);
+                }
+                keys.push(tag);
+                names.push(name);
+            }
+            if keys.is_empty() {
+                return Err(AuthConfigError::EmptyKeyList);
+            }
+            Ok(Self {
+                keys,
+                hmac_key,
+                names,
+            })
         }
     }
 
@@ -200,6 +240,7 @@ mod inner {
                 inner: Arc::new(ApiKeyState {
                     hmac_key: config.hmac_key,
                     tags: config.keys,
+                    names: config.names,
                 }),
             }
         }
@@ -220,13 +261,16 @@ mod inner {
 
     /// The credential check of one auth layer; sealed because this module is private.
     pub trait Authenticate: Send + Sync + 'static {
-        /// Whether the request headers carry an acceptable credential.
-        fn authenticate(&self, headers: &HeaderMap) -> bool;
+        /// The caller identified by an acceptable credential in the request headers.
+        fn authenticate(&self, headers: &HeaderMap) -> Option<Principal>;
     }
 
     impl Authenticate for ApiKeyState {
-        fn authenticate(&self, headers: &HeaderMap) -> bool {
-            api_key_token(headers).is_some_and(|candidate| matches_any(self, candidate))
+        fn authenticate(&self, headers: &HeaderMap) -> Option<Principal> {
+            let name = matching_owner(self, api_key_token(headers)?)?;
+            Some(Principal::Authenticated(AuthenticatedPrincipal::api_key(
+                name.clone(),
+            )))
         }
     }
 
@@ -262,7 +306,7 @@ mod inner {
             self.inner.poll_ready(cx)
         }
 
-        fn call(&mut self, req: Request<Body>) -> Self::Future {
+        fn call(&mut self, mut req: Request<Body>) -> Self::Future {
             // CORS preflight bypass: browsers do not send Authorization on OPTIONS
             // (Fetch spec §3.7). Even with CORS layered outside auth, this is a
             // defensive bypass for direct OPTIONS hits and non-browser preflight.
@@ -274,10 +318,12 @@ mod inner {
             let mut inner = self.inner.clone();
 
             Box::pin(async move {
-                if auth.authenticate(req.headers()) {
-                    inner.call(req).await
-                } else {
-                    Ok(unauthorized_response())
+                match auth.authenticate(req.headers()) {
+                    Some(principal) => {
+                        req.extensions_mut().insert(principal);
+                        inner.call(req).await
+                    }
+                    None => Ok(unauthorized_response()),
                 }
             })
         }
@@ -296,22 +342,27 @@ mod inner {
         mac.finalize().into_bytes().into()
     }
 
-    /// Constant-time membership test.
+    /// Constant-time key lookup.
     ///
     /// Tags the candidate with the stored HMAC key and compares against every stored tag
     /// using `ConstantTimeEq`. The full list is always iterated — no early return —
-    /// and results are accumulated with bitwise OR to prevent timing-based key-index
-    /// discovery.
-    fn matches_any(state: &ApiKeyState, candidate: &[u8]) -> bool {
+    /// and the matching index is selected without branching, to prevent timing-based
+    /// key-index discovery.
+    fn matching_owner<'a>(state: &'a ApiKeyState, candidate: &[u8]) -> Option<&'a PrincipalName> {
         let candidate_tag = hmac_tag(&state.hmac_key, candidate);
-        let mut acc: u8 = 0;
-        for tag in &state.tags {
-            // Both sides are 32-byte arrays; no length branch, no length leakage.
-            acc |= tag.ct_eq(&candidate_tag).unwrap_u8();
+        let mut found = Choice::from(0);
+        let mut index = 0u32;
+        for (position, tag) in (0u32..).zip(&state.tags) {
+            let hit = tag.ct_eq(&candidate_tag);
+            index.conditional_assign(&position, hit);
+            found |= hit;
         }
         // Single branch on the aggregate result — leaks only the unavoidable
         // "any match vs. no match" bit, which is inherent to the 200/401 response split.
-        acc == 1
+        if !bool::from(found) {
+            return None;
+        }
+        state.names.get(usize::try_from(index).ok()?)
     }
 
     /// Extract the token of an `Authorization: Bearer <token>` header.
@@ -336,7 +387,7 @@ mod inner {
     }
 
     /// Build a `401 Unauthorized` response with a JSON body.
-    fn unauthorized_response() -> Response<Body> {
+    pub(crate) fn unauthorized_response() -> Response<Body> {
         let body = serde_json::json!({ "error": "Unauthorized" }).to_string();
         let mut response = Response::new(Body::from(body));
         *response.status_mut() = StatusCode::UNAUTHORIZED;
@@ -372,30 +423,41 @@ mod inner {
     ///
     /// - `token` is the whitespace-trimmed value after the `Bearer` scheme, validated
     ///   as UTF-8 by the caller.
-    /// - Return `Ok(())` only for a token that is authentic and currently valid.
+    /// - Return `Ok(subject)` only for a token that is authentic and currently valid,
+    ///   naming the caller; sessions are owned by that [`TokenSubject`].
+    /// - The returned subject must be unique per issuer. A deployment that accepts
+    ///   tokens of several issuers must require `iss`. Every key of a
+    ///   [`KeySet`](super::KeySet) is trusted to assert any issuer, so issuers that
+    ///   distrust each other need separate verifiers.
     /// - Verification runs on the request path: it must be synchronous, bounded in
     ///   time, and must not panic on attacker-controlled input.
     ///
     /// # Examples
     ///
     /// ```
+    /// use pjson_rs::domain::principal::{PrincipalName, TokenSubject};
     /// use pjson_rs::infrastructure::http::auth::{TokenRejected, TokenVerifier};
     ///
     /// struct StaticToken(&'static str);
     ///
     /// impl TokenVerifier for StaticToken {
-    ///     fn verify(&self, token: &str) -> Result<(), TokenRejected> {
-    ///         if token == self.0 { Ok(()) } else { Err(TokenRejected) }
+    ///     fn verify(&self, token: &str) -> Result<TokenSubject, TokenRejected> {
+    ///         if token != self.0 {
+    ///             return Err(TokenRejected);
+    ///         }
+    ///         PrincipalName::new("service")
+    ///             .map(Into::into)
+    ///             .map_err(|_| TokenRejected)
     ///     }
     /// }
     ///
     /// let verifier = StaticToken("opaque-token");
-    /// assert_eq!(verifier.verify("opaque-token"), Ok(()));
-    /// assert_eq!(verifier.verify("other"), Err(TokenRejected));
+    /// assert!(verifier.verify("opaque-token").is_ok());
+    /// assert!(verifier.verify("other").is_err());
     /// ```
     pub trait TokenVerifier: Send + Sync + 'static {
         /// Verify `token`, returning [`TokenRejected`] when it must not be accepted.
-        fn verify(&self, token: &str) -> Result<(), TokenRejected>;
+        fn verify(&self, token: &str) -> Result<TokenSubject, TokenRejected>;
     }
 
     // ── JWT layer ─────────────────────────────────────────────────────────────────
@@ -413,13 +475,16 @@ mod inner {
     /// # Examples
     ///
     /// ```
+    /// use pjson_rs::domain::principal::{PrincipalName, TokenSubject};
     /// use pjson_rs::infrastructure::http::auth::{JwtAuthLayer, TokenRejected, TokenVerifier};
     ///
     /// struct AllowAll;
     ///
     /// impl TokenVerifier for AllowAll {
-    ///     fn verify(&self, _token: &str) -> Result<(), TokenRejected> {
-    ///         Ok(())
+    ///     fn verify(&self, _token: &str) -> Result<TokenSubject, TokenRejected> {
+    ///         PrincipalName::new("anyone")
+    ///             .map(Into::into)
+    ///             .map_err(|_| TokenRejected)
     ///     }
     /// }
     ///
@@ -461,10 +526,12 @@ mod inner {
     pub struct BearerVerifier<V>(V);
 
     impl<V: TokenVerifier> Authenticate for BearerVerifier<V> {
-        fn authenticate(&self, headers: &HeaderMap) -> bool {
-            bearer_token(headers)
-                .and_then(|token| std::str::from_utf8(token).ok())
-                .is_some_and(|token| self.0.verify(token).is_ok())
+        fn authenticate(&self, headers: &HeaderMap) -> Option<Principal> {
+            let token = std::str::from_utf8(bearer_token(headers)?).ok()?;
+            let subject = self.0.verify(token).ok()?;
+            Some(Principal::Authenticated(AuthenticatedPrincipal::bearer(
+                subject,
+            )))
         }
     }
 
@@ -474,15 +541,19 @@ mod inner {
     // ── jsonwebtoken adapter (feature-gated) ──────────────────────────────────────
 
     #[cfg(feature = "http-auth-jwt")]
-    pub use jsonwebtoken_adapter::{JsonWebTokenVerifier, JsonWebTokenVerifierError};
+    pub use jsonwebtoken_adapter::{
+        AlgorithmPolicy, JsonWebTokenVerifier, JsonWebTokenVerifierError,
+    };
 
     #[cfg(feature = "http-auth-jwt")]
     mod jsonwebtoken_adapter {
-        use super::{TokenRejected, TokenVerifier};
+        use super::{PrincipalName, TokenRejected, TokenSubject, TokenVerifier};
+        use crate::infrastructure::http::auth::{KeyRotation, KeySet};
         use jsonwebtoken::{
             Algorithm, AlgorithmFamily, DecodingKey, Validation, crypto::CryptoProvider,
         };
-        use serde::de::DeserializeOwned;
+        use serde::{Deserialize, Deserializer, de, de::DeserializeOwned};
+        use serde_json::{Map, Value};
         use std::{fmt, marker::PhantomData};
 
         /// Failure to construct a [`JsonWebTokenVerifier`].
@@ -503,13 +574,72 @@ mod inner {
                 /// Length of the supplied secret.
                 actual_bytes: usize,
             },
+            /// `validation.algorithms` lists a quantum-vulnerable signature scheme and
+            /// the policy does not allow it.
+            #[error(
+                "{0:?} is a classical algorithm; use MlDsaVerifier or opt in with \
+                 AlgorithmPolicy::AllowClassical"
+            )]
+            ClassicalAlgorithm(Algorithm),
+            /// The key set serves another algorithm family than `validation.algorithms`.
+            #[error("key set does not match the family of the allowed algorithms")]
+            KeyFamilyMismatch,
+        }
+
+        /// Whether a [`JsonWebTokenVerifier`] may accept quantum-vulnerable signatures.
+        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+        pub enum AlgorithmPolicy {
+            /// Only HMAC algorithms, which are post-quantum safe.
+            #[default]
+            PostQuantumOnly,
+            /// Also RS\*, PS\*, ES\* and EdDSA. A cryptographically relevant quantum
+            /// computer can forge such tokens.
+            AllowClassical,
+        }
+
+        /// The caller's `sub` decoded next to the caller-defined claims.
+        struct SubjectAndClaims<C> {
+            subject: TokenSubject,
+            _claims: C,
+        }
+
+        impl<'de, C: DeserializeOwned> Deserialize<'de> for SubjectAndClaims<C> {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let claims = Map::<String, Value>::deserialize(deserializer)?;
+                let subject = claims
+                    .get("sub")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| de::Error::missing_field("sub"))?;
+                let subject = PrincipalName::new(subject).map_err(de::Error::custom)?;
+                let issuer = claims
+                    .get("iss")
+                    .map(|issuer| {
+                        issuer
+                            .as_str()
+                            .ok_or_else(|| de::Error::custom("iss is not a string"))
+                            .and_then(|issuer| {
+                                PrincipalName::new(issuer).map_err(de::Error::custom)
+                            })
+                    })
+                    .transpose()?;
+                let subject = TokenSubject::new(issuer, subject);
+                let claims = C::deserialize(Value::Object(claims)).map_err(de::Error::custom)?;
+                Ok(Self {
+                    subject,
+                    _claims: claims,
+                })
+            }
         }
 
         /// [`TokenVerifier`] adapter over the `jsonwebtoken` crate.
         ///
-        /// Claims type `C` must be [`DeserializeOwned`]; decoded claims are
-        /// **discarded** — the adapter only validates the token. Callers configure the
-        /// [`Validation`] (algorithm, issuer, audience, expiry) before passing it in.
+        /// The token subject (`sub`, required) and issuer (`iss`, optional) become
+        /// the caller's principal; see the [`TokenVerifier`] contract, and require
+        /// the issuer with [`Validation::set_issuer`] when several are accepted.
+        /// Claims
+        /// type `C` must be [`DeserializeOwned`] and decode from the same claims; its
+        /// value is discarded. Callers configure the [`Validation`] (algorithm, issuer,
+        /// audience, expiry) before passing it in.
         ///
         /// # Algorithm choice and post-quantum status
         ///
@@ -518,7 +648,8 @@ mod inner {
         ///   verify than RS256 — at 1 000 req/s or more RS256 saturates a CPU core.
         /// - `RS*`, `PS*`, `ES*` and `EdDSA` are classical-only: a cryptographically
         ///   relevant quantum computer can recover the issuer key from its public key
-        ///   and forge tokens. Use them only when asymmetric key distribution is a hard
+        ///   and forge tokens. They are refused unless
+        ///   [`AlgorithmPolicy::AllowClassical`] is given. Use them only when asymmetric key distribution is a hard
         ///   requirement, and prefer the post-quantum `MlDsaVerifier` (feature
         ///   `http-auth-ml-dsa`, RFC 9964) when the issuer can sign with ML-DSA.
         ///
@@ -546,15 +677,19 @@ mod inner {
         /// # Ok::<(), Box<dyn std::error::Error>>(())
         /// ```
         pub struct JsonWebTokenVerifier<C> {
-            decoding_key: DecodingKey,
+            keys: KeyRotation<DecodingKey>,
             validation: Validation,
             _claims: PhantomData<fn() -> C>,
         }
 
         impl<C> JsonWebTokenVerifier<C> {
-            /// Construct from a decoding key and validation parameters.
+            /// Construct from a decoding key and validation parameters, refusing
+            /// classical signature algorithms.
             ///
             /// # Errors
+            ///
+            /// [`JsonWebTokenVerifierError::ClassicalAlgorithm`] when
+            /// `validation.algorithms` lists RS\*, PS\*, ES\* or EdDSA.
             ///
             /// Returns [`JsonWebTokenVerifierError::NoCryptoProvider`] when `jsonwebtoken` has no process-default
             /// crypto provider. That happens when a downstream crate enables a second
@@ -575,26 +710,137 @@ mod inner {
                 decoding_key: DecodingKey,
                 validation: Validation,
             ) -> Result<Self, JsonWebTokenVerifierError> {
+                Self::new_with_policy(decoding_key, validation, AlgorithmPolicy::PostQuantumOnly)
+            }
+
+            /// Like [`new`](Self::new) with an explicit [`AlgorithmPolicy`].
+            ///
+            /// # Errors
+            ///
+            /// As [`new`](Self::new); classical algorithms are refused only under
+            /// [`AlgorithmPolicy::PostQuantumOnly`].
+            pub fn new_with_policy(
+                decoding_key: DecodingKey,
+                validation: Validation,
+                policy: AlgorithmPolicy,
+            ) -> Result<Self, JsonWebTokenVerifierError> {
+                let keys = KeyRotation::new(KeySet::single(decoding_key));
+                Self::checked(keys, validation, policy)
+            }
+
+            /// Verify against a key set selected by the token header `kid` and
+            /// replaceable at runtime, refusing classical algorithms.
+            ///
+            /// # Errors
+            ///
+            /// As [`new`](Self::new), plus
+            /// [`JsonWebTokenVerifierError::KeyFamilyMismatch`] when the keys do not
+            /// serve every algorithm of `validation`. A key swapped in later that is
+            /// too short for HMAC rejects its tokens.
+            ///
+            /// # Examples
+            ///
+            /// ```
+            /// use jsonwebtoken::{Algorithm, DecodingKey, Validation};
+            /// use pjson_rs::infrastructure::http::auth::{
+            ///     JsonWebTokenVerifier, KeyId, KeyRotation, KeySet,
+            /// };
+            ///
+            /// let old = DecodingKey::from_secret(&[1; 32])?;
+            /// let new = DecodingKey::from_secret(&[2; 32])?;
+            /// let rotation = KeyRotation::new(KeySet::with_ids([(KeyId::new("old")?, old)])?);
+            /// let _verifier = JsonWebTokenVerifier::<serde_json::Value>::with_rotating_keys(
+            ///     rotation.clone(),
+            ///     Validation::new(Algorithm::HS256),
+            /// )?;
+            /// rotation.replace(KeySet::with_ids([(KeyId::new("new")?, new)])?)?;
+            /// # Ok::<(), Box<dyn std::error::Error>>(())
+            /// ```
+            pub fn with_rotating_keys(
+                keys: KeyRotation<DecodingKey>,
+                validation: Validation,
+            ) -> Result<Self, JsonWebTokenVerifierError> {
+                Self::with_rotating_keys_and_policy(
+                    keys,
+                    validation,
+                    AlgorithmPolicy::PostQuantumOnly,
+                )
+            }
+
+            /// Like [`with_rotating_keys`](Self::with_rotating_keys) with an explicit
+            /// [`AlgorithmPolicy`].
+            ///
+            /// # Errors
+            ///
+            /// As [`with_rotating_keys`](Self::with_rotating_keys).
+            pub fn with_rotating_keys_and_policy(
+                keys: KeyRotation<DecodingKey>,
+                validation: Validation,
+                policy: AlgorithmPolicy,
+            ) -> Result<Self, JsonWebTokenVerifierError> {
+                let family = keys.current().family();
+                if validation
+                    .algorithms
+                    .iter()
+                    .any(|algorithm| algorithm.family() != family)
+                {
+                    return Err(JsonWebTokenVerifierError::KeyFamilyMismatch);
+                }
+                Self::checked(keys, validation, policy)
+            }
+
+            fn checked(
+                keys: KeyRotation<DecodingKey>,
+                validation: Validation,
+                policy: AlgorithmPolicy,
+            ) -> Result<Self, JsonWebTokenVerifierError> {
                 if CryptoProvider::try_get_default().is_none() {
                     return Err(JsonWebTokenVerifierError::NoCryptoProvider);
                 }
-                if decoding_key.family() == AlgorithmFamily::Hmac
-                    && let Ok(secret) = decoding_key.try_get_as_bytes()
-                {
-                    let required_bytes = hmac_minimum_bytes(&validation.algorithms);
-                    if secret.len() < required_bytes {
-                        return Err(JsonWebTokenVerifierError::HmacSecretTooShort {
-                            required_bytes,
-                            actual_bytes: secret.len(),
-                        });
+                let classical = validation.algorithms.iter().copied().find(|algorithm| {
+                    !matches!(
+                        algorithm,
+                        Algorithm::HS256 | Algorithm::HS384 | Algorithm::HS512
+                    )
+                });
+                if let Some(algorithm) = classical {
+                    match policy {
+                        AlgorithmPolicy::PostQuantumOnly => {
+                            return Err(JsonWebTokenVerifierError::ClassicalAlgorithm(algorithm));
+                        }
+                        AlgorithmPolicy::AllowClassical => tracing::warn!(
+                            ?algorithm,
+                            "accepting quantum-vulnerable token signatures; prefer MlDsaVerifier"
+                        ),
                     }
                 }
+                for key in keys.current().keys() {
+                    check_hmac_floor(key, &validation)?;
+                }
                 Ok(Self {
-                    decoding_key,
+                    keys,
                     validation,
                     _claims: PhantomData,
                 })
             }
+        }
+
+        fn check_hmac_floor(
+            key: &DecodingKey,
+            validation: &Validation,
+        ) -> Result<(), JsonWebTokenVerifierError> {
+            if key.family() == AlgorithmFamily::Hmac
+                && let Ok(secret) = key.try_get_as_bytes()
+            {
+                let required_bytes = hmac_minimum_bytes(&validation.algorithms);
+                if secret.len() < required_bytes {
+                    return Err(JsonWebTokenVerifierError::HmacSecretTooShort {
+                        required_bytes,
+                        actual_bytes: secret.len(),
+                    });
+                }
+            }
+            Ok(())
         }
 
         /// Strongest minimum over the allowed HMAC algorithms; 32 bytes when none is listed.
@@ -614,15 +860,25 @@ mod inner {
         impl<C> fmt::Debug for JsonWebTokenVerifier<C> {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.debug_struct("JsonWebTokenVerifier")
-                    .field("decoding_key", &"[redacted]")
+                    .field("keys", &self.keys)
                     .finish_non_exhaustive()
             }
         }
 
         impl<C: DeserializeOwned + 'static> TokenVerifier for JsonWebTokenVerifier<C> {
-            fn verify(&self, token: &str) -> Result<(), TokenRejected> {
-                jsonwebtoken::decode::<C>(token, &self.decoding_key, &self.validation)
-                    .map(drop)
+            fn verify(&self, token: &str) -> Result<TokenSubject, TokenRejected> {
+                let keys = self.keys.current();
+                let header = keys
+                    .is_named()
+                    .then(|| jsonwebtoken::decode_header(token))
+                    .transpose()
+                    .map_err(|_| TokenRejected)?;
+                let key = keys
+                    .select(|| header.as_ref()?.kid.as_deref())
+                    .ok_or(TokenRejected)?;
+                check_hmac_floor(key, &self.validation).map_err(|_| TokenRejected)?;
+                jsonwebtoken::decode::<SubjectAndClaims<C>>(token, key, &self.validation)
+                    .map(|data| data.claims.subject)
                     .map_err(|_| TokenRejected)
             }
         }
@@ -640,11 +896,38 @@ mod inner {
         use core::assert_matches;
         use tower::{Service, ServiceExt};
 
+        fn name(text: &str) -> PrincipalName {
+            PrincipalName::new(text).unwrap()
+        }
+
+        fn config(keys: &[&str]) -> Result<ApiKeyConfig, AuthConfigError> {
+            ApiKeyConfig::new(
+                keys.iter()
+                    .enumerate()
+                    .map(|(i, key)| (name(&format!("owner-{i}")), *key)),
+            )
+        }
+
         // ── ApiKeyConfig construction ────────────────────────────────────────────
 
         #[test]
+        fn api_key_config_rejects_an_empty_key() {
+            let name = PrincipalName::new("alice").expect("name");
+            let result = ApiKeyConfig::new([(name, "")]);
+            std::assert_matches!(result, Err(AuthConfigError::EmptyKey));
+        }
+
+        #[test]
+        fn duplicate_secret_is_rejected() {
+            assert_matches!(
+                config(&["same", "same"]).unwrap_err(),
+                AuthConfigError::DuplicateKey
+            );
+        }
+
+        #[test]
         fn api_key_config_debug_redacts_key_material() {
-            let config = ApiKeyConfig::new(&["test-key-one"]).unwrap();
+            let config = config(&["test-key-one"]).unwrap();
             let debug = format!("{config:?}");
             assert!(
                 debug.contains("redacted"),
@@ -658,36 +941,36 @@ mod inner {
 
         #[test]
         fn empty_key_list_is_rejected() {
-            let err = ApiKeyConfig::new(&[]).unwrap_err();
+            let err = config(&[]).unwrap_err();
             assert_matches!(err, AuthConfigError::EmptyKeyList);
         }
 
         #[test]
         fn key_with_whitespace_is_rejected() {
-            let err = ApiKeyConfig::new(&["valid-key", "bad key"]).unwrap_err();
+            let err = config(&["valid-key", "bad key"]).unwrap_err();
             assert_matches!(err, AuthConfigError::WhitespaceInKey);
         }
 
         #[test]
         fn key_with_leading_whitespace_is_rejected() {
-            let err = ApiKeyConfig::new(&[" leading"]).unwrap_err();
+            let err = config(&[" leading"]).unwrap_err();
             assert_matches!(err, AuthConfigError::WhitespaceInKey);
         }
 
         #[test]
         fn key_with_trailing_whitespace_is_rejected() {
-            let err = ApiKeyConfig::new(&["trailing "]).unwrap_err();
+            let err = config(&["trailing "]).unwrap_err();
             assert_matches!(err, AuthConfigError::WhitespaceInKey);
         }
 
         #[test]
         fn valid_single_key_is_accepted() {
-            assert!(ApiKeyConfig::new(&["valid-key"]).is_ok());
+            assert!(config(&["valid-key"]).is_ok());
         }
 
         #[test]
         fn valid_multiple_keys_are_accepted() {
-            assert!(ApiKeyConfig::new(&["key-one", "key-two", "key-three"]).is_ok());
+            assert!(config(&["key-one", "key-two", "key-three"]).is_ok());
         }
 
         // ── Token verifier layer ─────────────────────────────────────────────────
@@ -695,9 +978,9 @@ mod inner {
         struct ExactToken(&'static str);
 
         impl TokenVerifier for ExactToken {
-            fn verify(&self, token: &str) -> Result<(), TokenRejected> {
+            fn verify(&self, token: &str) -> Result<TokenSubject, TokenRejected> {
                 if token == self.0 {
-                    Ok(())
+                    Ok(name("exact").into())
                 } else {
                     Err(TokenRejected)
                 }
@@ -753,7 +1036,7 @@ mod inner {
         async fn verifier_not_called_for_options() {
             struct Panics;
             impl TokenVerifier for Panics {
-                fn verify(&self, _token: &str) -> Result<(), TokenRejected> {
+                fn verify(&self, _token: &str) -> Result<TokenSubject, TokenRejected> {
                     panic!("verifier must not run for OPTIONS");
                 }
             }
@@ -789,6 +1072,8 @@ mod inner {
             #[derive(Serialize, Deserialize)]
             struct Claims {
                 exp: u64,
+                #[serde(default)]
+                sub: String,
             }
 
             fn verifier(secret: &[u8]) -> JsonWebTokenVerifier<Claims> {
@@ -802,7 +1087,10 @@ mod inner {
             fn token(secret: &[u8], exp: u64) -> String {
                 jsonwebtoken::encode(
                     &Header::new(Algorithm::HS256),
-                    &Claims { exp },
+                    &Claims {
+                        exp,
+                        sub: "alice".to_owned(),
+                    },
                     &EncodingKey::from_secret(secret).unwrap(),
                 )
                 .unwrap()
@@ -832,9 +1120,10 @@ mod inner {
             #[test]
             fn hmac_key_with_only_asymmetric_algorithms_uses_the_32_byte_floor() {
                 let new = |len: usize| {
-                    JsonWebTokenVerifier::<Claims>::new(
+                    JsonWebTokenVerifier::<Claims>::new_with_policy(
                         DecodingKey::from_secret(&vec![b'k'; len]).unwrap(),
                         Validation::new(Algorithm::RS256),
+                        AlgorithmPolicy::AllowClassical,
                     )
                 };
 
@@ -892,7 +1181,7 @@ mod inner {
         type TestSvc = ApiKeyAuthService<tower::util::ServiceFn<OkFn>>;
 
         fn make_service(key: &str) -> TestSvc {
-            let config = ApiKeyConfig::new(&[key]).expect("valid key");
+            let config = config(&[key]).expect("valid key");
             let layer = ApiKeyAuthLayer::new(config);
             layer.layer(tower::service_fn(|_req: Request<Body>| {
                 std::future::ready(Ok::<_, std::convert::Infallible>(
@@ -966,30 +1255,23 @@ mod inner {
             assert_eq!(resp.status(), StatusCode::OK);
         }
 
-        // ── matches_any timing correctness (structural, not wall-clock) ──────────
+        // ── matching_owner correctness (structural, not wall-clock) ─────────────
 
         #[test]
-        fn matches_any_correct_single_key() {
-            let config = ApiKeyConfig::new(&["secret"]).unwrap();
+        fn matching_owner_returns_the_owner_of_the_matched_key() {
+            let config = config(&["key-a", "key-b", "key-c"]).unwrap();
             let state = ApiKeyState {
                 hmac_key: config.hmac_key,
                 tags: config.keys,
+                names: config.names,
             };
-            assert!(matches_any(&state, b"secret"));
-            assert!(!matches_any(&state, b"wrong"));
-        }
-
-        #[test]
-        fn matches_any_correct_multiple_keys() {
-            let config = ApiKeyConfig::new(&["key-a", "key-b", "key-c"]).unwrap();
-            let state = ApiKeyState {
-                hmac_key: config.hmac_key,
-                tags: config.keys,
-            };
-            assert!(matches_any(&state, b"key-a"));
-            assert!(matches_any(&state, b"key-b"));
-            assert!(matches_any(&state, b"key-c"));
-            assert!(!matches_any(&state, b"key-d"));
+            for (index, key) in ["key-a", "key-b", "key-c"].iter().enumerate() {
+                assert_eq!(
+                    matching_owner(&state, key.as_bytes()),
+                    Some(&name(&format!("owner-{index}")))
+                );
+            }
+            assert_eq!(matching_owner(&state, b"key-d"), None);
         }
 
         // ── api_key_token ────────────────────────────────────────────────────────
@@ -1031,6 +1313,8 @@ mod inner {
 }
 
 // Re-export everything from the inner module under the feature gate.
+#[cfg(feature = "websocket-server")]
+pub(crate) use inner::unauthorized_response;
 #[cfg(feature = "http-server")]
 pub use inner::{
     ApiKeyAuthLayer, ApiKeyAuthService, ApiKeyConfig, AuthConfigError, JwtAuthLayer,
@@ -1038,13 +1322,21 @@ pub use inner::{
 };
 
 #[cfg(all(feature = "http-server", feature = "http-auth-jwt"))]
-pub use inner::{JsonWebTokenVerifier, JsonWebTokenVerifierError};
+pub use inner::{AlgorithmPolicy, JsonWebTokenVerifier, JsonWebTokenVerifierError};
+
+#[cfg(feature = "http-server")]
+mod key_set;
+
+#[cfg(feature = "http-server")]
+pub use key_set::{
+    InvalidKeyId, KeyFamilyMismatch, KeyId, KeyRotation, KeySet, KeySetError, VerificationKey,
+};
 
 #[cfg(all(feature = "http-server", feature = "http-auth-ml-dsa"))]
 mod ml_dsa;
 
 #[cfg(all(feature = "http-server", feature = "http-auth-ml-dsa"))]
 pub use ml_dsa::{
-    JwkProblem, MlDsaAlgorithm, MlDsaKeyError, MlDsaPublicKey, MlDsaSignError, MlDsaSigningKey,
-    MlDsaVerifier,
+    JwkProblem, JwksError, MlDsaAlgorithm, MlDsaKeyError, MlDsaPublicKey, MlDsaSignError,
+    MlDsaSigningKey, MlDsaVerifier,
 };

@@ -2,6 +2,7 @@
 //! checks, and AKP JWK parsing.
 
 use super::{JwkProblem, MlDsaAlgorithm, MlDsaKeyError};
+use crate::domain::principal::{PrincipalName, TokenSubject};
 use base64::{DecodeSliceError, Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Deserializer, de};
 use serde_json::{Map, Value};
@@ -54,13 +55,63 @@ pub(super) fn header_json(algorithm: MlDsaAlgorithm) -> String {
     format!(r#"{{"alg":"{}","typ":"JWT"}}"#, algorithm.jose_name())
 }
 
-/// The header must name exactly `algorithm` and carry no `crit` member.
-pub(super) fn header_matches(header_json: &[u8], algorithm: MlDsaAlgorithm) -> bool {
-    let Ok(header) = serde_json::from_slice::<Map<String, Value>>(header_json) else {
-        return false;
+/// The header members that select and check the verification key.
+pub(super) struct JwsHeader {
+    pub(super) alg: String,
+    pub(super) kid: Option<String>,
+}
+
+/// A header object with a string `alg` and no `crit` member.
+pub(super) fn parse_header(header_json: &[u8]) -> Option<JwsHeader> {
+    let mut header = serde_json::from_slice::<Map<String, Value>>(header_json).ok()?;
+    if header.contains_key("crit") {
+        return None;
+    }
+    let mut take = |member: &str| match header.remove(member) {
+        Some(Value::String(text)) => Some(text),
+        _ => None,
     };
-    !header.contains_key("crit")
-        && header.get("alg").and_then(Value::as_str) == Some(algorithm.jose_name())
+    Some(JwsHeader {
+        alg: take("alg")?,
+        kid: take("kid"),
+    })
+}
+
+/// The `sub` claim and the optional `iss` claim, when both are valid principal
+/// names.
+pub(super) fn subject(payload_json: &[u8]) -> Option<TokenSubject> {
+    #[derive(Deserialize)]
+    struct Claims {
+        #[serde(default, deserialize_with = "present")]
+        iss: Option<PrincipalName>,
+        sub: PrincipalName,
+    }
+
+    /// Rejects `null`, which `Option` would read as absent.
+    fn present<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<PrincipalName>, D::Error> {
+        PrincipalName::deserialize(deserializer).map(Some)
+    }
+
+    serde_json::from_slice::<Claims>(payload_json)
+        .ok()
+        .map(|claims| TokenSubject::new(claims.iss, claims.sub))
+}
+
+/// Upper bound on a JWK Set; 32 ML-DSA-87 keys are about 120 KiB.
+const MAX_JWK_SET_BYTES: usize = 256 * 1024;
+
+/// The `keys` array of a JWK Set object.
+pub(super) fn parse_jwk_set(jwks: &str) -> Option<Vec<Value>> {
+    if jwks.len() > MAX_JWK_SET_BYTES {
+        return None;
+    }
+    let mut set = serde_json::from_str::<Map<String, Value>>(jwks).ok()?;
+    match set.remove("keys")? {
+        Value::Array(keys) => Some(keys),
+        _ => None,
+    }
 }
 
 /// A JWT `NumericDate` in whole seconds; fractional values are floored.
@@ -292,13 +343,13 @@ mod tests {
     }
 
     #[test]
-    fn header_matches_requires_exact_alg_and_no_crit() {
-        let alg = MlDsaAlgorithm::MlDsa44;
+    fn parse_header_requires_a_string_alg_and_no_crit() {
+        let header = parse_header(header_json(MlDsaAlgorithm::MlDsa44).as_bytes()).expect("header");
 
-        assert!(header_matches(header_json(alg).as_bytes(), alg));
-        assert!(!header_matches(br#"{"alg":"ML-DSA-44","crit":null}"#, alg));
-        assert!(!header_matches(br#"{"alg":"ML-DSA-65"}"#, alg));
-        assert!(!header_matches(b"[]", alg));
+        assert_eq!((header.alg.as_str(), header.kid), ("ML-DSA-44", None));
+        assert!(parse_header(br#"{"alg":"ML-DSA-44","crit":null}"#).is_none());
+        assert!(parse_header(br#"{"alg":5}"#).is_none());
+        assert!(parse_header(b"[]").is_none());
     }
 
     const NOW: i64 = 1_700_000_000;

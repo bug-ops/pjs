@@ -106,7 +106,8 @@ interface PJSClientConfig {
   baseUrl: string                    // PJS server URL
   transport?: TransportType          // 'http' (default) | 'websocket' | 'sse' | 'wasm'
   sessionId?: string                 // Existing session ID
-  headers?: Record<string, string>   // Custom headers
+  headers?: Record<string, string>   // HTTP and SSE only
+  webSocketTicket?: () => Promise<string> // WebSocket authentication
   timeout?: number                   // Request timeout (default: 30000)
   debug?: boolean                    // Enable debug logging
   priorityThreshold?: Priority       // Minimum priority to receive (default: Background)
@@ -124,7 +125,7 @@ interface StreamOptions {
   timeout?: number                    // Stream timeout
   data?: JsonValue                    // Document to stream (required by HTTP, SSE and WebSocket)
   queryParams?: Record<string, string>
-  headers?: Record<string, string>
+  headers?: Record<string, string>    // HTTP and SSE only
 }
 ```
 
@@ -207,6 +208,9 @@ not replaced by a placeholder. An object with nothing left inside is absent
 too, and an array is sent whole or not at all. A withheld root object resolves
 as `{}`, a withheld root array or scalar as `null`.
 
+The WASM transport applies `priorityThreshold` too, as the minimum priority of
+the local module.
+
 Limits: one stream at a time (a second `stream()` rejects the first with
 `STREAM_ERROR`); the frames are generated once, not a live tail; at most 1000
 patch frames per stream; no automatic reconnection.
@@ -274,7 +278,41 @@ How it behaves:
   const payload: JsonValue = { id: 1, tags: ['a'] };
   ```
 
+**Authentication.** The browser WebSocket API cannot send headers, so a non-empty
+`headers` in the client config (on `connect()`) or in `StreamOptions` (on
+`stream()`) throws a `ConfigurationError`. Supply a single-use ticket instead:
+
+```typescript
+import { PJSClient, TransportType } from '@pjson/node';
+
+declare const apiKey: string; // your application's credential
+
+const client = new PJSClient({
+  baseUrl: 'wss://api.example.com',
+  transport: TransportType.WebSocket,
+  webSocketTicket: async () => {
+    const response = await fetch('https://api.example.com/pjs/ws/tickets', {
+      method: 'POST',
+      headers: { 'X-PJS-API-Key': apiKey }
+    });
+    if (!response.ok) throw new Error(`Ticket request failed: ${response.status}`);
+    const { ticket } = (await response.json()) as { ticket: string };
+    return ticket;
+  }
+});
+```
+
+The callback runs once per `connect()`. If it rejects, or returns something other
+than 1 to 512 characters of `[A-Za-z0-9_-]`, the connect fails.
+
 Server requirements (Rust side):
+
+- The server must select the `pjs.v1` subprotocol, as a `pjs-core` server does.
+- For tickets, mount `create_ws_ticket_router` behind authentication and rate
+  limiting, and put `WsTicketLayer` on the upgrade route. Use
+  `WsTicketLayer::with_header_auth` if native clients that send headers share the
+  route. See
+  [WebSocket Authentication](https://github.com/bug-ops/pjs/blob/main/SECURITY.md#websocket-authentication).
 
 - Serve the router with `into_make_service_with_connect_info::<SocketAddr>()`;
   without connect info every upgrade is answered with 500.
@@ -286,6 +324,8 @@ Server requirements (Rust side):
 
 **Breaking changes (WebSocket):**
 
+- The server must select the `pjs.v1` subprotocol.
+- Non-empty `headers` throw a `ConfigurationError` instead of being ignored.
 - The old `start_stream`/`stop_stream` protocol and the `/pjs/ws` path are gone;
   the transport talks to `/ws`.
 - `StreamOptions.data` is required for the WebSocket transport.
@@ -316,7 +356,7 @@ Server requirements (Rust side):
 - `engines.node` is `^22.20.0 || >=24.5.0` (see Requirements below).
 - An invalid `maxStreamBytes` throws a `ConfigurationError`.
 - Options that had no effect are removed from the configuration and stream
-  options. `priorityThreshold` now also applies to the WebSocket transport.
+  options. `priorityThreshold` now also applies to the WebSocket and WASM transports.
 - `PJSClient` no longer extends Node's `EventEmitter`. It provides `on`, `off`,
   `once`, `emit`, `removeListener`, `removeAllListeners` and `listenerCount`.
 - HTTP and SSE require a server that sends Skeleton and Complete frames.

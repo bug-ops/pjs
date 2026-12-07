@@ -38,7 +38,7 @@ verified: 2026-12-07
 
 **Problem.** Embedders need a ready-made CQRS-backed REST surface for session and stream lifecycle without writing handlers.
 
-**Goal.** `create_pjs_router*` returns an `axum::Router<PjsAppState<R, P, S>>` that exposes the routes below, mapping application errors to a uniform JSON error envelope.
+**Goal.** `create_pjs_router*` returns an `axum::Router<PjsAppState<R, P, F>>` that exposes the routes below, mapping application errors to a uniform JSON error envelope.
 
 **Out of scope.** Live push (see [[066-websocket-server-transport/spec|066]]), the Prometheus endpoint ([[065-http-prometheus-metrics/spec|065]]).
 
@@ -46,7 +46,7 @@ Feature gate: the whole `infrastructure::http` module requires `http-server` (`i
 
 ## User Stories
 
-- As an embedder I mount the router, supply repository/publisher/store implementations, and get sessions and streams over HTTP.
+- As an embedder I mount the router, supply repository, publisher and (optionally) frame-store implementations, and get sessions and streams over HTTP.
 - As an operator I restrict CORS origins and optionally add rate limiting and API-key auth via constructor variants.
 - As a client developer I get a stable JSON error body and 4xx codes for bad ids and parameters.
 
@@ -79,6 +79,8 @@ The router shall expose exactly the routes below. Public routes carry no auth la
 
 Code: `axum_adapter.rs` (`public_routes`, `protected_routes`). Note `/pjs/sessions/search` coexists with `/pjs/sessions/{session_id}`; the static segment wins in axum routing.
 
+Every `{session_id}` route is reachable only by the session's owner: another principal gets the same 404 as for an unknown session and no state changes. List, search and `/pjs/stats` cover only the caller's sessions. Without an auth layer (or behind a foreign one that sets no `Principal`) every caller is `Anonymous`, one trust domain (#824, [[007-http-auth-middleware/spec|007]] FR-012). With feature `websocket-server`, the ticket route is a separate router ([[081-websocket-upgrade-auth-subprotocol/spec|081]]).
+
 ### FR-002 Router constructors
 
 The crate shall provide these constructors; all end in `apply_common_layers` ([[061-http-middleware-stack/spec|061]]).
@@ -104,11 +106,12 @@ When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_stream
 
 ### FR-005 Stream lifecycle
 
-- `POST .../streams` takes `StartStreamRequest { data: JsonData, priority_threshold?, max_frames? }` and creates a stream from `data` only; a `null` payload is rejected with 400 before session lookup.
+- `POST .../streams` takes `StartStreamRequest { data: JsonData }`; unknown fields, including the former `priority_threshold` and `max_frames`, are rejected with 400 and the JSON error envelope (#894). Ownership is checked first, then a `null` payload is rejected with 400.
 - `POST .../start` starts the stream.
-- `POST .../generate-frames` takes an optional body `GenerateFramesRequest { priority_threshold?, max_frames? }`; defaults are `Priority::BACKGROUND` and 16; `max_frames == 0` or `> MAX_FRAMES_PER_REQUEST` (1000) yields 400; an invalid priority yields `PjsError::InvalidPriority` (400). It returns `[Skeleton, Patch x k, Complete]` (`max_frames` bounds `k`) and completes the stream, also when the threshold withheld values, which are then absent from the Skeleton; a repeat is 409. Frames are also fed to the dictionary training corpus when `compression` is enabled and the store wants samples.
+- `POST .../generate-frames` takes an optional body `GenerateFramesRequest { priority_threshold?, max_frames? }`; defaults are `Priority::BACKGROUND` and 16; `max_frames == 0` or `> MAX_FRAMES_PER_REQUEST` (1000) yields 400; an invalid priority yields 400. It returns `[Skeleton, Patch x k, Complete]` and completes the stream, also when the threshold withheld values; a repeat or a concurrent call is 409.
+- Delivery is store-then-commit and survives client disconnect ([[055-application-commands/spec|055]] FR-006): a failed frame store leaves the stream retryable; after a 30 s wall-limit timeout the stream answers 409 until the 35 s lease expires. Frames of an in-flight delivery may be visible to `GET .../frames` and are removed on rollback, so clients read after `generate-frames` returns.
 - `POST .../streams` is 409 when active streams equal the limit. Beyond 100 finished streams per session the earliest finished are evicted with their frames and answer 404. Create, start and generate need an unexpired session (409); cancel and close do not.
-- `GET` stream and session JSON returns `"source_data": null` for finished streams.
+- `GET` stream and session JSON returns `"source_data": null` for finished streams and never includes the session owner.
 - `GET .../frames` returns a `FramesResponse` page; an invalid `priority` yields 400.
 
 ### FR-006 Query parameter validation
@@ -127,7 +130,7 @@ Every `PjsError` shall render as `{"error": "<message>"}` with the status below.
 | `Application(Concurrency)` / `Application(Conflict)` | 409 |
 | `Application(Domain)` | by variant, see [[017-axum-error-http-status-mapping/spec\|017]] FR-006 |
 | `Application(Logic)` | 500 |
-| `InvalidSessionId`, `InvalidStreamId`, `InvalidPriority`, `InvalidSessionState`, `InvalidSortField`, `InvalidSortOrder` | 400 |
+| `InvalidSessionId`, `InvalidStreamId`, `InvalidPriority`, `InvalidSessionState`, `InvalidSortField`, `InvalidSortOrder`, `InvalidBody` | 400 |
 | `HttpError` | 500 |
 
 `PjsError::HttpError` payloads reachable from requests must be generic client-safe text; internal errors are logged server-side (invariant documented on the variant).
@@ -154,11 +157,11 @@ Every `PjsError` shall render as `{"error": "<message>"}` with the status below.
 
 | Type | Role |
 |---|---|
-| `PjsAppState<R, P, S, F = InMemoryFrameStore>` | `Arc`-held `SessionCommandHandler`, `SessionQueryHandler`, `StreamQueryHandler`, `SystemQueryHandler`, `Arc<dyn DictionaryStore>`; constructors `new`, `with_dictionary_store`, `with_stores` |
+| `PjsAppState<R, P, F = InMemoryFrameStore>` | `Arc`-held `SessionCommandHandler`, `SessionQueryHandler`, `StreamQueryHandler`, `SystemQueryHandler`, `Arc<dyn DictionaryStore>`; constructors `new(repository, publisher)`, `with_dictionary_store`, `with_stores`. Router constructors, handlers and extractors are generic over `F` |
 | `HttpServerConfig { allowed_origins }` | CORS allow-list |
 | `CreateSessionRequest`/`Response`, `StartStreamRequest`, `GenerateFramesRequest`/`Response`, `SessionHealthResponse` | JSON DTOs |
 | `PaginationParams`, `SearchSessionsParams`, `FrameQueryParams` | Query DTOs |
-| `PjsError` | `Application`, `InvalidSessionId`, `InvalidStreamId`, `InvalidPriority`, `InvalidSessionState`, `InvalidSortField`, `InvalidSortOrder`, `HttpError` |
+| `PjsError` | `Application`, `InvalidSessionId`, `InvalidStreamId`, `InvalidPriority`, `InvalidSessionState`, `InvalidSortField`, `InvalidSortOrder`, `InvalidBody`, `HttpError` |
 
 ## Edge Cases and Errors
 
@@ -184,10 +187,7 @@ Every `PjsError` shall render as `{"error": "<message>"}` with the status below.
 
 ## Open Questions
 
-- `StartStreamRequest.priority_threshold` and `max_frames` are accepted but ignored by `create_stream` (`CreateStreamCommand` gets `config: None`); `StreamParams` is exported but unused by any handler.
-- `get_stream_frames` doc comment says it "currently returns empty; no persistent frame store exists yet", but `StreamQueryHandler` reads from `FrameStoreGat` (`get_frames`); the comment is stale.
 - `ApplicationError::Authorization` maps to 401 rather than 403.
-- All router constructors and handlers are typed to `PjsAppState<R, P, S>` (default `F = InMemoryFrameStore`), so `PjsAppState::with_stores` with a custom `FrameStoreGat` cannot be mounted through the provided routers.
 - `README.md` and `CLAUDE.md` list an `http-client` feature; no such feature or `reqwest` dependency exists in `crates/pjs-core/Cargo.toml` (see [[069-transport-features-and-limits/spec|069]]).
 - Session-search filters `created_after`, `created_before`, `client_info`, `has_active_streams` exist on `SessionFilters` but the HTTP handler always passes `None`.
 - Cursor pagination is not implemented; offset/limit only ([[008-cursor-pagination-active-sessions/spec|008]]).

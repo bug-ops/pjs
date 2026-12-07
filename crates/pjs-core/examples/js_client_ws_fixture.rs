@@ -17,7 +17,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use pjson_rs::infrastructure::{
-    adapters::{GatInMemoryStreamRepository, GatInMemoryStreamStore, InMemoryEventPublisher},
+    adapters::{GatInMemoryStreamRepository, InMemoryEventPublisher},
     http::axum_adapter::{PjsAppState, create_pjs_router},
     websocket::{AxumWebSocketTransport, server::create_websocket_router},
 };
@@ -35,7 +35,6 @@ async fn main() -> std::io::Result<()> {
     let rest = create_pjs_router().with_state(PjsAppState::new(
         Arc::new(GatInMemoryStreamRepository::new()),
         Arc::new(InMemoryEventPublisher::new()),
-        Arc::new(GatInMemoryStreamStore::new()),
     ));
     let app = ws.merge(rest);
     let listener = TcpListener::bind("127.0.0.1:0").await?;

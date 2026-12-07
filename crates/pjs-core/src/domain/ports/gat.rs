@@ -11,18 +11,18 @@
 //! async fn syntax into trait methods returning `impl Future + Send`.
 
 use crate::domain::{
-    aggregates::StreamSession,
-    entities::{Frame, Stream, stream::StreamConfig},
+    aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
+    entities::{Frame, stream::StreamConfig},
     events::DomainEvent,
+    principal::Principal,
     value_objects::{JsonData, Priority, SessionId, StreamId},
 };
 use crate::gat_port;
 
 // Re-export supporting types for convenience
 pub use super::repositories::{
-    Pagination, PriorityDistribution, SessionHealthSnapshot, SessionPagination,
-    SessionQueryCriteria, SessionQueryResult, SessionSortField, SortOrder, StreamFilter,
-    StreamStatistics, StreamTransition,
+    OwnerFilter, Pagination, PriorityDistribution, SessionPagination, SessionQueryCriteria,
+    SessionQueryResult, SessionSortField, SortOrder,
 };
 
 // ============================================================================
@@ -37,6 +37,10 @@ gat_port! {
         /// Find session by ID
         async fn find_session(&self, session_id: SessionId) -> Option<StreamSession>;
 
+        /// The owner of `session_id`, or `None` for an unknown session. Must not
+        /// copy the session.
+        async fn session_owner(&self, session_id: SessionId) -> Option<Principal>;
+
         /// Save session (insert or update).
         ///
         /// This is a blind overwrite of the entire stored session, not a
@@ -45,8 +49,8 @@ gat_port! {
         /// find-mutate-save cycle. Do not call this concurrently with any of
         /// the `*_atomic` methods (`create_stream_atomic`,
         /// `start_stream_atomic`, `complete_stream_atomic`, `cancel_stream_atomic`,
-        /// `generate_stream_frames_atomic`, `batch_generate_frames_atomic`,
-        /// `close_session_atomic`) for the same `session_id`: those methods
+        /// `begin_stream_delivery_atomic`, `complete_stream_delivery_atomic`,
+        /// `abandon_stream_delivery_atomic`, `close_session_atomic`) for the same `session_id`: those methods
         /// hold a per-session lock for their own mutation, but `save_session`
         /// does not participate in that lock, so a `save_session` call
         /// landing between one of their reads and writes can silently
@@ -124,23 +128,42 @@ gat_port! {
             stream_id: StreamId
         ) -> Vec<DomainEvent>;
 
-        /// Atomically deliver `stream_id` within `session_id`: skeleton,
-        /// patch frames and completion frame, leaving the stream completed.
-        /// Returns the frames and every event currently pending on the
-        /// session.
+        /// Claim the delivery of `stream_id` and prepare its frames, applying
+        /// [`StreamSession::claim_delivery`] atomically and
+        /// `DeliveryClaim::prepare` outside the lock. The claim is released
+        /// when preparing fails.
         ///
-        /// Same atomicity contract as [`Self::create_stream_atomic`], applying
-        /// `StreamSession::plan_stream_frames` and
-        /// `StreamSession::commit_stream_frames`. Returns
-        /// `DomainError::SessionNotFound` if `session_id` does not exist, or
-        /// whatever error those methods return.
-        async fn generate_stream_frames_atomic(
+        /// Returns `DomainError::SessionNotFound` if `session_id` does not
+        /// exist, or whatever error those methods return.
+        async fn begin_stream_delivery_atomic(
             &self,
             session_id: SessionId,
             stream_id: StreamId,
             priority_threshold: Priority,
             max_frames: std::num::NonZeroUsize
-        ) -> (Vec<Frame>, Vec<DomainEvent>);
+        ) -> StreamDelivery;
+
+        /// Atomically apply [`StreamSession::complete_delivery`], returning the
+        /// frames and every event pending on the session.
+        ///
+        /// A rejection, including a session that no longer exists
+        /// (`StreamNotDeliverable`), is reported inside `Ok`. An `Err` means the
+        /// outcome is unknown: the caller keeps the stored frames and lets the
+        /// claim expire.
+        async fn complete_stream_delivery_atomic(
+            &self,
+            session_id: SessionId,
+            delivery: StreamDelivery
+        ) -> Result<(Vec<Frame>, Vec<DomainEvent>), CompleteRejected>;
+
+        /// Atomically apply [`StreamSession::abandon_delivery`]; succeeds for an
+        /// unknown session.
+        async fn abandon_stream_delivery_atomic(
+            &self,
+            session_id: SessionId,
+            stream_id: StreamId,
+            epoch: DeliveryEpoch
+        ) -> ();
 
         /// Whether `session_id` currently holds `stream_id`; `false` for an
         /// unknown session. Must not copy the session.
@@ -148,35 +171,6 @@ gat_port! {
         /// The answer is a snapshot that may be stale as soon as it is
         /// returned; callers may use it only for best-effort cleanup.
         async fn stream_exists(&self, session_id: SessionId, stream_id: StreamId) -> bool;
-
-        /// Atomically generate priority frames across every `Streaming`
-        /// stream in `session_id`, returning the frames and every event
-        /// currently pending on the session.
-        ///
-        /// `priority_threshold` is an inclusive minimum (`>=`): a patch is
-        /// emitted only if its computed [`Priority`] is greater than or
-        /// equal to it (e.g. `Priority::BACKGROUND`, the lowest defined
-        /// value, admits every patch).
-        ///
-        /// Same atomicity contract as [`Self::create_stream_atomic`] for the
-        /// read-modify-write as a whole, but implementations should mirror
-        /// [`Self::generate_stream_frames_atomic`]'s extract-then-commit
-        /// split (via `StreamSession::extract_prioritized_patches_for_active_streams`
-        /// and `StreamSession::commit_priority_frames`) rather than holding
-        /// the lock for the full per-stream traversal: this method iterates
-        /// every `Streaming` stream in the session, so the CPU cost of a
-        /// naive single-phase implementation scales with stream count, not
-        /// just payload size. A stream that transitions out of `Streaming`
-        /// between extraction and commit is skipped rather than failing the
-        /// whole batch. Returns `DomainError::SessionNotFound` if
-        /// `session_id` does not exist, or whatever error
-        /// `StreamSession::commit_priority_frames` returns.
-        async fn batch_generate_frames_atomic(
-            &self,
-            session_id: SessionId,
-            priority_threshold: Priority,
-            max_frames: usize
-        ) -> (Vec<Frame>, Vec<DomainEvent>);
 
         /// Atomically close `session_id`, returning every event currently
         /// pending on the session.
@@ -193,8 +187,9 @@ gat_port! {
         /// Remove session
         async fn remove_session(&self, session_id: SessionId) -> ();
 
-        /// Find all active sessions
-        async fn find_active_sessions(&self) -> Vec<StreamSession>;
+        /// Every session matching `criteria`, unpaginated but bounded by the
+        /// implementation's scan limits.
+        async fn find_sessions(&self, criteria: SessionQueryCriteria) -> Vec<StreamSession>;
 
         /// Find sessions by criteria
         async fn find_sessions_by_criteria(
@@ -202,9 +197,6 @@ gat_port! {
             criteria: SessionQueryCriteria,
             pagination: SessionPagination
         ) -> SessionQueryResult;
-
-        /// Get session health snapshot
-        async fn get_session_health(&self, session_id: SessionId) -> SessionHealthSnapshot;
 
         /// Check if session exists
         async fn session_exists(&self, session_id: SessionId) -> bool;
@@ -223,6 +215,8 @@ gat_port! {
         /// Append frames produced for `stream_id`. Frames are stored in append
         /// order (which equals sequence order, since frames are emitted with
         /// monotonically increasing sequence numbers).
+        ///
+        /// All-or-nothing: on `Err` no frame of the call is stored.
         async fn append_frames(&self, stream_id: StreamId, frames: Vec<Frame>) -> ();
 
         /// Retrieve frames for `stream_id` honoring the optional filters.
@@ -260,37 +254,6 @@ pub struct FrameStorePage {
     pub frames: Vec<Frame>,
     /// Total number of frames that matched the filters before `limit` was applied.
     pub total_matching: usize,
-}
-
-gat_port! {
-    /// Zero-cost stream store with GAT futures
-    ///
-    /// Provides stream-level storage operations.
-    pub trait StreamStoreGat {
-        /// Store a stream
-        async fn store_stream(&self, stream: Stream) -> ();
-
-        /// Retrieve stream by ID
-        async fn get_stream(&self, stream_id: StreamId) -> Option<Stream>;
-
-        /// Delete stream
-        async fn delete_stream(&self, stream_id: StreamId) -> ();
-
-        /// List streams for session
-        async fn list_streams_for_session(&self, session_id: SessionId) -> Vec<Stream>;
-
-        /// Find streams by session with filter
-        async fn find_streams_by_session(&self, session_id: SessionId, filter: StreamFilter) -> Vec<Stream>;
-
-        /// Apply a lifecycle transition to a stream
-        ///
-        /// Returns `StreamNotFound` for an unknown id and
-        /// `InvalidStateTransition` when the stream's current state forbids it.
-        async fn update_stream_status(&self, stream_id: StreamId, transition: StreamTransition) -> ();
-
-        /// Get stream statistics
-        async fn get_stream_statistics(&self, stream_id: StreamId) -> StreamStatistics;
-    }
 }
 
 // ============================================================================

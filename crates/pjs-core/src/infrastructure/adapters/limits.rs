@@ -28,12 +28,6 @@ pub const MAX_RESULTS_LIMIT: usize = 10_000;
 /// so we re-export these constants instead of duplicating them.
 pub use crate::domain::config::limits::{MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET};
 
-/// Maximum number of health metrics per session.
-///
-/// Bounds HashMap allocation in get_session_health to prevent
-/// unbounded growth. Currently 3 metrics; allows room for 13 more.
-pub const MAX_HEALTH_METRICS: usize = 16;
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,11 +51,5 @@ mod tests {
         const { assert!(MAX_PAGINATION_LIMIT > 0) };
         assert_eq!(MAX_PAGINATION_OFFSET, 1_000_000);
         const { assert!(MAX_PAGINATION_OFFSET > 0) };
-    }
-
-    #[test]
-    fn test_max_health_metrics_value() {
-        assert_eq!(MAX_HEALTH_METRICS, 16);
-        const { assert!(MAX_HEALTH_METRICS >= 3) };
     }
 }

@@ -9,10 +9,13 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
+mod websocket_support;
+
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
+use websocket_support::accept_pjs;
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -510,7 +513,7 @@ async fn spawn_spy_server() -> (SocketAddr, mpsc::UnboundedReceiver<String>) {
         while let Ok((tcp, _)) = listener.accept().await {
             let tx = tx.clone();
             tokio::spawn(async move {
-                let Ok(mut ws) = tokio_tungstenite::accept_async(tcp).await else {
+                let Ok(mut ws) = accept_pjs(tcp).await else {
                     return;
                 };
                 while let Some(Ok(message)) = ws.next().await {
@@ -571,9 +574,7 @@ async fn spawn_scripted_server(frames: Vec<(Value, bool)>) -> SocketAddr {
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        let mut ws = tokio_tungstenite::accept_async(tcp)
-            .await
-            .expect("handshake");
+        let mut ws = accept_pjs(tcp).await.expect("handshake");
         let Some(Ok(Message::Text(init))) = ws.next().await else {
             return;
         };

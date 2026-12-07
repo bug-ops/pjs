@@ -3,7 +3,7 @@
 use crate::domain::aggregates::{ClientInfo, ClientText};
 use axum::{
     Json,
-    extract::{Path as AxumPath, Query, State},
+    extract::{Query, State},
     http::{StatusCode, header},
 };
 
@@ -20,26 +20,30 @@ use crate::{
     },
     domain::{
         aggregates::stream_session::{MaxConcurrentStreams, SessionConfig, SessionTimeout},
-        ports::{EventPublisherGat, StreamRepositoryGat, StreamStoreGat},
+        ports::{EventPublisherGat, FrameStoreGat, StreamRepositoryGat},
         value_objects::SessionId,
     },
-    infrastructure::http::axum_adapter::{
-        CreateSessionRequest, CreateSessionResponse, PaginationParams, PjsAppState, PjsError,
-        SearchSessionsParams, SessionHealthResponse, parse_session_id, parse_session_state,
-        parse_sort_field, parse_sort_order,
+    infrastructure::http::{
+        axum_adapter::{
+            CreateSessionRequest, CreateSessionResponse, PaginationParams, PjsAppState, PjsError,
+            SearchSessionsParams, SessionHealthResponse, parse_session_state, parse_sort_field,
+            parse_sort_order,
+        },
+        extract::{AuthorizedSession, RequestPrincipal},
     },
 };
 
 /// Create a new streaming session
-pub(crate) async fn create_session<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
+pub(crate) async fn create_session<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    RequestPrincipal(owner): RequestPrincipal,
     headers: axum::http::HeaderMap,
     Json(request): Json<CreateSessionRequest>,
 ) -> Result<Json<CreateSessionResponse>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
     let session_timeout = request
         .timeout_seconds
@@ -71,6 +75,7 @@ where
             user_agent,
             ip: None,
         },
+        owner,
     };
 
     let session_id: SessionId = CommandHandlerGat::handle(&*state.command_handler, command)
@@ -93,17 +98,15 @@ where
 }
 
 /// Close a session, cancelling its active streams.
-pub(crate) async fn close_session<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
-    AxumPath(session_id): AxumPath<String>,
+pub(crate) async fn close_session<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    AuthorizedSession(session_id): AuthorizedSession,
 ) -> Result<StatusCode, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let session_id = parse_session_id(session_id)?;
-
     let command = CloseSessionCommand {
         session_id: session_id.into(),
     };
@@ -116,17 +119,15 @@ where
 }
 
 /// Get session information
-pub(crate) async fn get_session<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
-    AxumPath(session_id): AxumPath<String>,
+pub(crate) async fn get_session<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    AuthorizedSession(session_id): AuthorizedSession,
 ) -> Result<Json<SessionResponse>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let session_id = parse_session_id(session_id)?;
-
     let query = GetSessionQuery {
         session_id: session_id.into(),
     };
@@ -142,17 +143,15 @@ where
 }
 
 /// Get session health status
-pub(crate) async fn session_health<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
-    AxumPath(session_id): AxumPath<String>,
+pub(crate) async fn session_health<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    AuthorizedSession(session_id): AuthorizedSession,
 ) -> Result<Json<SessionHealthResponse>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let session_id = parse_session_id(session_id)?;
-
     let query = GetSessionHealthQuery {
         session_id: session_id.into(),
     };
@@ -168,16 +167,18 @@ where
 }
 
 /// List active sessions
-pub(crate) async fn list_sessions<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
+pub(crate) async fn list_sessions<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    RequestPrincipal(owner): RequestPrincipal,
     Query(params): Query<PaginationParams>,
 ) -> Result<Json<SessionsResponse>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
     let query = GetActiveSessionsQuery {
+        owner,
         limit: params.limit,
         offset: params.offset,
     };
@@ -193,19 +194,21 @@ where
 }
 
 /// Search sessions with filters and sorting.
-pub(crate) async fn search_sessions<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
+pub(crate) async fn search_sessions<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    RequestPrincipal(owner): RequestPrincipal,
     Query(params): Query<SearchSessionsParams>,
 ) -> Result<Json<SessionsResponse>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
     let sort_by = params.sort_by.map(parse_sort_field).transpose()?;
     let sort_order = params.sort_order.map(parse_sort_order).transpose()?;
     let session_state = params.state.map(parse_session_state).transpose()?;
     let query = SearchSessionsQuery {
+        owner,
         filters: SessionFilters {
             state: session_state,
             created_after: None,
@@ -228,17 +231,15 @@ where
 }
 
 /// Get statistics for a session
-pub(crate) async fn get_session_stats<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
-    AxumPath(session_id): AxumPath<String>,
+pub(crate) async fn get_session_stats<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    AuthorizedSession(session_id): AuthorizedSession,
 ) -> Result<Json<SessionStatsResponse>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let session_id = parse_session_id(session_id)?;
-
     let query = GetSessionStatsQuery {
         session_id: session_id.into(),
     };

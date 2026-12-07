@@ -48,7 +48,7 @@ The crate shall define three binaries (`Cargo.toml`): `interactive-demo-server` 
 Status: done.
 
 ### FR-002 interactive-demo-server
-It shall serve `GET /` (HTML page `static/performance_comparison.html`), `/traditional`, `/pjs-streaming`, `/performance` (query `dataset_type`, `dataset_size`, `network_type`) and `/api/info`, with CLI flags `--port` (default 3000), `--host` (default 127.0.0.1) and `--verbose`, using `serve_with_limits(ConnectionLimits::default(), ShutdownConfig)`. The server binds `(host, port)`, mounts `create_websocket_router()` at `/ws` (allowing its own origins), and `/api/info` lists only routes that exist.
+It shall serve `GET /` (HTML page `static/performance_comparison.html`), `/traditional`, `/pjs-streaming`, `/performance` (query `dataset_type`, `dataset_size`, `network_type`) and `/api/info`, plus the `pjson-rs` REST routes `/pjs/*` backed by in-memory state (#887), with CLI flags `--port` (default 3000), `--host` (default 127.0.0.1) and `--verbose`, using `serve_with_limits(ConnectionLimits::default(), ShutdownConfig)`. The server binds `(host, port)`, mounts `create_websocket_router()` at `/ws` (allowing its own origins), and `/api/info` lists only routes that exist.
 Status: done (#611).
 
 ### FR-010 Graceful shutdown (DV2 of [[037-graceful-shutdown-serve-with-limits/spec|037]])

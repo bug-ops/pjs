@@ -12,15 +12,15 @@
 )]
 
 use pjson_rs::domain::{
-    aggregates::StreamSession,
-    entities::Stream,
+    aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
+    entities::{Frame, Stream},
     events::DomainEvent,
     ports::{
-        EventPublisherGat, PriorityDistribution, SessionHealthSnapshot, SessionPagination,
-        SessionQueryCriteria, SessionQueryResult, StreamFilter, StreamRepositoryGat,
-        StreamStatistics, StreamStoreGat, StreamTransition,
+        EventPublisherGat, SessionPagination, SessionQueryCriteria, SessionQueryResult,
+        StreamRepositoryGat,
     },
-    value_objects::{JsonData, SessionId, StreamId},
+    principal::Principal,
+    value_objects::{JsonData, Priority, SessionId, StreamId},
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -138,23 +138,62 @@ impl StreamRepositoryGat for MockRepository {
         Ok(session.take_events().into_iter().collect())
     }
 
-    async fn generate_stream_frames_atomic(
+    async fn session_owner(
+        &self,
+        session_id: SessionId,
+    ) -> pjson_rs::domain::DomainResult<Option<Principal>> {
+        Ok(self
+            .sessions
+            .lock()
+            .get(&session_id)
+            .map(|session| session.owner().clone()))
+    }
+
+    async fn begin_stream_delivery_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
-        priority_threshold: pjson_rs::domain::value_objects::Priority,
+        priority_threshold: Priority,
         max_frames: std::num::NonZeroUsize,
-    ) -> pjson_rs::domain::DomainResult<(Vec<pjson_rs::domain::entities::Frame>, Vec<DomainEvent>)>
+    ) -> pjson_rs::domain::DomainResult<StreamDelivery> {
+        let claim = self
+            .sessions
+            .lock()
+            .get_mut(&session_id)
+            .ok_or_else(|| {
+                pjson_rs::domain::DomainError::SessionNotFound(format!(
+                    "Session {session_id} not found"
+                ))
+            })?
+            .claim_delivery(stream_id, std::time::Instant::now())?;
+        claim.prepare(priority_threshold, max_frames)
+    }
+
+    async fn complete_stream_delivery_atomic(
+        &self,
+        session_id: SessionId,
+        delivery: StreamDelivery,
+    ) -> pjson_rs::domain::DomainResult<Result<(Vec<Frame>, Vec<DomainEvent>), CompleteRejected>>
     {
         let mut sessions = self.sessions.lock();
-        let session = sessions.get_mut(&session_id).ok_or_else(|| {
-            pjson_rs::domain::DomainError::SessionNotFound(format!(
-                "Session {session_id} not found"
-            ))
-        })?;
-        let plan = session.plan_stream_frames(stream_id, priority_threshold)?;
-        let frames = session.commit_stream_frames(stream_id, plan, max_frames)?;
-        Ok((frames, session.take_events().into_iter().collect()))
+        let Some(session) = sessions.get_mut(&session_id) else {
+            return Ok(Err(CompleteRejected::StreamNotDeliverable));
+        };
+        Ok(session
+            .complete_delivery(delivery)
+            .map(|frames| (frames, session.take_events().into_iter().collect())))
+    }
+
+    async fn abandon_stream_delivery_atomic(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+        epoch: DeliveryEpoch,
+    ) -> pjson_rs::domain::DomainResult<()> {
+        if let Some(session) = self.sessions.lock().get_mut(&session_id) {
+            session.abandon_delivery(stream_id, epoch);
+        }
+        Ok(())
     }
 
     async fn stream_exists(
@@ -167,24 +206,6 @@ impl StreamRepositoryGat for MockRepository {
             .lock()
             .get(&session_id)
             .is_some_and(|session| session.stream(stream_id).is_some()))
-    }
-
-    async fn batch_generate_frames_atomic(
-        &self,
-        session_id: SessionId,
-        priority_threshold: pjson_rs::domain::value_objects::Priority,
-        max_frames: usize,
-    ) -> pjson_rs::domain::DomainResult<(Vec<pjson_rs::domain::entities::Frame>, Vec<DomainEvent>)>
-    {
-        let mut sessions = self.sessions.lock();
-        let session = sessions.get_mut(&session_id).ok_or_else(|| {
-            pjson_rs::domain::DomainError::SessionNotFound(format!(
-                "Session {session_id} not found"
-            ))
-        })?;
-        let extracted = session.extract_prioritized_patches_for_active_streams(priority_threshold);
-        let frames = session.commit_priority_frames(extracted, max_frames)?;
-        Ok((frames, session.take_events().into_iter().collect()))
     }
 
     async fn close_session_atomic(
@@ -206,16 +227,25 @@ impl StreamRepositoryGat for MockRepository {
         Ok(())
     }
 
-    async fn find_active_sessions(&self) -> pjson_rs::domain::DomainResult<Vec<StreamSession>> {
-        Ok(self.sessions.lock().values().cloned().collect())
+    async fn find_sessions(
+        &self,
+        criteria: SessionQueryCriteria,
+    ) -> pjson_rs::domain::DomainResult<Vec<StreamSession>> {
+        Ok(self
+            .sessions
+            .lock()
+            .values()
+            .filter(|session| criteria.matches(session))
+            .cloned()
+            .collect())
     }
 
     async fn find_sessions_by_criteria(
         &self,
-        _criteria: SessionQueryCriteria,
+        criteria: SessionQueryCriteria,
         pagination: SessionPagination,
     ) -> pjson_rs::domain::DomainResult<SessionQueryResult> {
-        let sessions: Vec<_> = self.sessions.lock().values().cloned().collect();
+        let sessions = self.find_sessions(criteria).await?;
         let total_count = sessions.len();
         let paginated: Vec<_> = sessions
             .into_iter()
@@ -229,21 +259,6 @@ impl StreamRepositoryGat for MockRepository {
             has_more,
             query_duration_ms: 0,
             scan_limit_reached: false,
-        })
-    }
-
-    async fn get_session_health(
-        &self,
-        session_id: SessionId,
-    ) -> pjson_rs::domain::DomainResult<SessionHealthSnapshot> {
-        Ok(SessionHealthSnapshot {
-            session_id,
-            is_healthy: true,
-            active_streams: 0,
-            total_frames: 0,
-            last_activity: jiff::Timestamp::now(),
-            error_rate: 0.0,
-            metrics: HashMap::new(),
         })
     }
 
@@ -286,102 +301,6 @@ impl EventPublisherGat for MockEventPublisher {
     async fn publish_batch(&self, events: Vec<DomainEvent>) -> pjson_rs::domain::DomainResult<()> {
         self.events.lock().extend(events);
         Ok(())
-    }
-}
-
-/// Mock stream store for Stream entities
-pub struct MockStreamStore {
-    streams: parking_lot::Mutex<HashMap<StreamId, Stream>>,
-}
-
-impl MockStreamStore {
-    pub fn new() -> Self {
-        Self {
-            streams: parking_lot::Mutex::new(HashMap::new()),
-        }
-    }
-
-    pub fn with_stream(stream: Stream) -> Self {
-        let mut streams = HashMap::new();
-        streams.insert(stream.id(), stream);
-        Self {
-            streams: parking_lot::Mutex::new(streams),
-        }
-    }
-
-    pub fn with_streams(streams_vec: Vec<Stream>) -> Self {
-        let mut streams = HashMap::new();
-        for stream in streams_vec {
-            streams.insert(stream.id(), stream);
-        }
-        Self {
-            streams: parking_lot::Mutex::new(streams),
-        }
-    }
-
-    pub fn stream_count(&self) -> usize {
-        self.streams.lock().len()
-    }
-
-    pub fn clear(&self) {
-        self.streams.lock().clear();
-    }
-}
-
-impl StreamStoreGat for MockStreamStore {
-    async fn store_stream(&self, stream: Stream) -> pjson_rs::domain::DomainResult<()> {
-        self.streams.lock().insert(stream.id(), stream);
-        Ok(())
-    }
-
-    async fn get_stream(
-        &self,
-        stream_id: StreamId,
-    ) -> pjson_rs::domain::DomainResult<Option<Stream>> {
-        Ok(self.streams.lock().get(&stream_id).cloned())
-    }
-
-    async fn delete_stream(&self, stream_id: StreamId) -> pjson_rs::domain::DomainResult<()> {
-        self.streams.lock().remove(&stream_id);
-        Ok(())
-    }
-
-    async fn list_streams_for_session(
-        &self,
-        _session_id: SessionId,
-    ) -> pjson_rs::domain::DomainResult<Vec<Stream>> {
-        Ok(self.streams.lock().values().cloned().collect())
-    }
-
-    async fn find_streams_by_session(
-        &self,
-        _session_id: SessionId,
-        _filter: StreamFilter,
-    ) -> pjson_rs::domain::DomainResult<Vec<Stream>> {
-        Ok(self.streams.lock().values().cloned().collect())
-    }
-
-    async fn update_stream_status(
-        &self,
-        _stream_id: StreamId,
-        _transition: StreamTransition,
-    ) -> pjson_rs::domain::DomainResult<()> {
-        Ok(())
-    }
-
-    async fn get_stream_statistics(
-        &self,
-        _stream_id: StreamId,
-    ) -> pjson_rs::domain::DomainResult<StreamStatistics> {
-        Ok(StreamStatistics {
-            total_frames: 0,
-            total_bytes: 0,
-            priority_distribution: PriorityDistribution::default(),
-            avg_frame_size: 0.0,
-            creation_time: jiff::Timestamp::now(),
-            completion_time: None,
-            processing_duration: None,
-        })
     }
 }
 
@@ -461,36 +380,27 @@ impl StreamBuilder {
 
 /// Creates a test app state with mock dependencies
 #[cfg(feature = "http-server")]
-pub fn create_test_app_state() -> pjson_rs::infrastructure::http::axum_adapter::PjsAppState<
-    MockRepository,
-    MockEventPublisher,
-    MockStreamStore,
-> {
+pub fn create_test_app_state()
+-> pjson_rs::infrastructure::http::axum_adapter::PjsAppState<MockRepository, MockEventPublisher> {
     use pjson_rs::infrastructure::http::axum_adapter::PjsAppState;
 
     let repository = Arc::new(MockRepository::new());
     let event_publisher = Arc::new(MockEventPublisher::new());
-    let stream_store = Arc::new(MockStreamStore::new());
 
-    PjsAppState::new(repository, event_publisher, stream_store)
+    PjsAppState::new(repository, event_publisher)
 }
 
 /// Creates a test app state with pre-populated session
 #[cfg(feature = "http-server")]
 pub fn create_test_app_state_with_session(
     session: StreamSession,
-) -> pjson_rs::infrastructure::http::axum_adapter::PjsAppState<
-    MockRepository,
-    MockEventPublisher,
-    MockStreamStore,
-> {
+) -> pjson_rs::infrastructure::http::axum_adapter::PjsAppState<MockRepository, MockEventPublisher> {
     use pjson_rs::infrastructure::http::axum_adapter::PjsAppState;
 
     let repository = Arc::new(MockRepository::with_session(session));
     let event_publisher = Arc::new(MockEventPublisher::new());
-    let stream_store = Arc::new(MockStreamStore::new());
 
-    PjsAppState::new(repository, event_publisher, stream_store)
+    PjsAppState::new(repository, event_publisher)
 }
 
 #[cfg(test)]

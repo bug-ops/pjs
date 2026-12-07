@@ -13,10 +13,9 @@ pub mod schema_repository;
 pub mod websocket;
 
 pub use adapters::{
-    GatInMemoryStreamRepository, GatInMemoryStreamStore, InMemoryEventPublisher,
-    InMemoryFrameStore, InMemoryStore, MAX_HEALTH_METRICS, MAX_PAGINATION_LIMIT,
-    MAX_PAGINATION_OFFSET, MAX_RESULTS_LIMIT, MAX_SCAN_LIMIT, SessionStore, StoredEvent,
-    StreamStore,
+    GatInMemoryStreamRepository, InMemoryEventPublisher, InMemoryFrameStore, InMemoryStore,
+    MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET, MAX_RESULTS_LIMIT, MAX_SCAN_LIMIT, SessionStore,
+    StoredEvent,
 };
 pub use bounded_channel::{
     ByteBoundedSender, Envelope, SendError, TrySendError, byte_bounded_channel,
@@ -35,9 +34,13 @@ pub use schema_repository::SchemaRepository;
 #[cfg(feature = "websocket-server")]
 pub use websocket::{
     AdaptiveStreamController, AxumWebSocketTransport, ClientMetrics, ConnectionId,
-    CreateSessionError, SecureWebSocketHandler, create_websocket_router,
+    CreateSessionError, SecureWebSocketHandler, TicketQuota, TicketTtl, WsTicketLayer,
+    WsTicketStore, create_websocket_router, create_ws_ticket_router,
 };
 #[cfg(feature = "websocket-client")]
-pub use websocket::{ClosedSession, PjsWebSocketClient, SessionIdleTtl, StreamStats};
+pub use websocket::{
+    ClosedSession, ConnectTimeout, CredentialTransport, CustomRoots, PjsWebSocketClient,
+    SecretToken, SessionIdleTtl, StreamStats, TrustRoots, UpgradeCredential,
+};
 #[cfg(any(feature = "websocket-client", feature = "websocket-server"))]
-pub use websocket::{StreamOptions, WsMessage};
+pub use websocket::{PJS_SUBPROTOCOL_V1, StreamOptions, WsMessage};

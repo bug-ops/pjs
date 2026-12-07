@@ -21,7 +21,7 @@ code:
   - crates/pjs-core/src/domain/ports/repositories.rs
   - crates/pjs-core/src/infrastructure/http/handlers/sessions.rs
   - crates/pjs-core/src/infrastructure/http/axum_adapter.rs
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # Spec 008: Pagination for GetActiveSessionsQuery
@@ -35,7 +35,7 @@ verified: 2026-11-15
 > - No cursor: `GetActiveSessionsQuery` has only `limit`/`offset`; `Pagination<S>` has `offset, limit, sort_by, sort_order`; `SessionsResponse` has no `next_cursor`; `PaginationParams` (HTTP) has only `limit`, `offset`. A follow-up for cursors was not found [NEEDS CLARIFICATION: no open issue located].
 > - Max page size 100 is a hard-coded `const MAX_PAGE_SIZE` in the handler, not configurable via `PjsAppState`.
 > - `GetActiveSessionsQuery` does not clamp `offset` (unlike `SearchSessionsQuery`, which caps at `MAX_PAGINATION_OFFSET`) and uses default criteria (no state/expiry filter), so it is not strictly "active only".
-> - `find_active_sessions` still exists on the port and is used by `SystemQueryHandler` (`GetSystemStatsQuery`) and benches, i.e. the unbounded scan remains for stats.
+> - Statistics use the unpaginated `find_sessions(criteria)` port method, so a capped scan remains for stats (#892).
 > - `MemoryRepository` placeholder (#133) was replaced by `infrastructure/adapters/gat_memory_repository.rs`.
 
 **Type**: enhancement | **Priority**: P3 | **Status**: partial
@@ -44,7 +44,7 @@ verified: 2026-11-15
 
 | FR | Requirement | Status |
 |----|-------------|--------|
-| 1 | `GetActiveSessionsQuery` must not call `find_active_sessions` | done |
+| 1 | `GetActiveSessionsQuery` must not load all sessions unpaginated | done |
 | 2 | Delegate to `find_sessions_by_criteria` with `Pagination` | done |
 | 3 | `SessionsResponse.has_more: bool` | done |
 | 4 | Cursor variant (opaque token of last seen id) stable across inserts | open |

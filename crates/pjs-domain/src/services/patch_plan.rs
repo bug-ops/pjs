@@ -1,0 +1,160 @@
+//! Patch planning shared by `Stream` and the WebAssembly bindings.
+//!
+//! A plan splits a document into the `Set` patches to send, ordered by
+//! priority, and the skeleton those patches fill.
+
+use crate::entities::frame::FramePatch;
+use crate::services::{PriorityHeuristicConfig, ValueShape, compute_priority, skeleton};
+use crate::value_objects::{JsonData, JsonPath, MAX_DESERIALIZE_DEPTH, PathSegment, Priority};
+use std::collections::HashMap;
+
+/// What a document sends at a given priority threshold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PatchPlan {
+    /// The shape to send first; it holds no withheld path.
+    pub skeleton: JsonData,
+    /// One `Set` patch per delivered value, highest priority first.
+    pub patches: Vec<(FramePatch, Priority)>,
+    /// Whether any value ranked below the threshold.
+    pub withheld: bool,
+}
+
+/// Plan the delivery of every value of `data` ranked at or above `threshold`.
+///
+/// Non-empty objects are traversed; primitives, arrays and empty objects are
+/// sent whole, so that each value is delivered exactly once. Traversal stops at
+/// `max_depth` object levels (capped at [`MAX_DESERIALIZE_DEPTH`]): an object
+/// there is sent whole and is `null` in the skeleton.
+///
+/// A withheld value is absent from the skeleton, so that no placeholder can be
+/// mistaken for data; so is an object with nothing left inside. A withheld root
+/// that is not an object has a `null` skeleton.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs_domain::services::{PriorityHeuristicConfig, plan_patches};
+/// use pjson_rs_domain::value_objects::{JsonData, Priority};
+///
+/// let data = JsonData::from(serde_json::json!({"id": 1, "price": 42}));
+/// let plan = plan_patches(
+///     &data,
+///     Priority::CRITICAL,
+///     &PriorityHeuristicConfig::default(),
+///     64,
+/// );
+///
+/// assert!(plan.withheld);
+/// assert_eq!(plan.patches.len(), 1);
+/// assert_eq!(plan.skeleton, JsonData::from(serde_json::json!({"id": 0})));
+/// ```
+pub fn plan_patches(
+    data: &JsonData,
+    threshold: Priority,
+    heuristic: &PriorityHeuristicConfig,
+    max_depth: usize,
+) -> PatchPlan {
+    let max_depth = max_depth.min(MAX_DESERIALIZE_DEPTH);
+    let (patches, withheld) = extract_patches(data, threshold, heuristic, max_depth);
+    let full = skeleton(data, max_depth);
+    PatchPlan {
+        skeleton: if withheld {
+            pruned(&full, &patches)
+        } else {
+            full
+        },
+        patches,
+        withheld,
+    }
+}
+
+/// The patches of [`plan_patches`] without the skeleton, and whether any value
+/// was withheld.
+pub(crate) fn extract_patches(
+    data: &JsonData,
+    threshold: Priority,
+    heuristic: &PriorityHeuristicConfig,
+    max_depth: usize,
+) -> (Vec<(FramePatch, Priority)>, bool) {
+    let mut walk = Walk {
+        threshold,
+        heuristic,
+        max_depth: max_depth.min(MAX_DESERIALIZE_DEPTH),
+        path: JsonPath::root(),
+        patches: Vec::new(),
+    };
+    let withheld = walk.visit(data);
+    let mut patches = walk.patches;
+    patches.sort_by_key(|p| core::cmp::Reverse(p.1));
+    (patches, withheld)
+}
+
+/// State of one traversal: a leaf is priced on the borrowed path buffer, and
+/// the path and value are cloned only when a patch is emitted.
+struct Walk<'a> {
+    threshold: Priority,
+    heuristic: &'a PriorityHeuristicConfig,
+    max_depth: usize,
+    path: JsonPath,
+    patches: Vec<(FramePatch, Priority)>,
+}
+
+impl Walk<'_> {
+    /// Returns whether any value under `data` fell below the threshold.
+    fn visit(&mut self, data: &JsonData) -> bool {
+        if let JsonData::Object(map) = data
+            && self.path.depth() < self.max_depth
+            && !map.is_empty()
+        {
+            let mut withheld = false;
+            for (key, value) in map {
+                self.path.push(PathSegment::Key(key.clone()));
+                withheld |= self.visit(value);
+                self.path.pop();
+            }
+            return withheld;
+        }
+
+        let priority = compute_priority(self.heuristic, &self.path, ValueShape::from(data));
+        let withheld = priority < self.threshold;
+        if !withheld {
+            self.patches
+                .push((FramePatch::set(self.path.clone(), data.clone()), priority));
+        }
+        withheld
+    }
+}
+
+/// The skeleton restricted to the paths that `patches` will fill.
+fn pruned(full: &JsonData, patches: &[(FramePatch, Priority)]) -> JsonData {
+    let mut kept = match full {
+        JsonData::Object(_) => JsonData::Object(HashMap::new()),
+        _ => JsonData::Null,
+    };
+    for (patch, _) in patches {
+        graft(&mut kept, full, patch.path().segments());
+    }
+    kept
+}
+
+/// Copy the value at `path` from `full` into `kept`, creating parent objects.
+/// Recursion is bounded by the path length.
+fn graft(kept: &mut JsonData, full: &JsonData, path: &[PathSegment]) {
+    let [PathSegment::Key(key), rest @ ..] = path else {
+        return;
+    };
+    let (JsonData::Object(kept), JsonData::Object(full)) = (kept, full) else {
+        return;
+    };
+    let Some(child) = full.get(key) else {
+        return;
+    };
+    if rest.is_empty() {
+        kept.insert(key.clone(), child.clone());
+    } else {
+        let parent = kept
+            .entry(key.clone())
+            .or_insert_with(|| JsonData::Object(HashMap::new()));
+        graft(parent, child, rest);
+    }
+}

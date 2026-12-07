@@ -3,14 +3,19 @@
 use crate::{
     application::{ApplicationError, ApplicationResult, commands::*, handlers::CommandHandlerGat},
     domain::{
-        aggregates::StreamSession,
+        DomainError,
+        aggregates::{
+            CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession,
+            delivery::DELIVERY_WALL_LIMIT,
+        },
         config::limits::MAX_FRAMES_PER_REQUEST,
         entities::Frame,
         events::DomainEvent,
         ports::{DictionaryStore, EventPublisherGat, FrameStoreGat, StreamRepositoryGat},
-        value_objects::{SessionId, StreamId},
+        value_objects::{Priority, SessionId, StreamId},
     },
 };
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 /// Handler for session management commands.
@@ -40,6 +45,22 @@ where
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SessionCommandHandler")
             .finish_non_exhaustive()
+    }
+}
+
+impl<R, P, F> Clone for SessionCommandHandler<R, P, F>
+where
+    R: StreamRepositoryGat + 'static,
+    P: EventPublisherGat + 'static,
+    F: FrameStoreGat + 'static,
+{
+    fn clone(&self) -> Self {
+        Self {
+            repository: self.repository.clone(),
+            event_publisher: self.event_publisher.clone(),
+            dictionary_store: self.dictionary_store.clone(),
+            frame_store: self.frame_store.clone(),
+        }
     }
 }
 
@@ -130,28 +151,129 @@ where
         }
     }
 
-    /// Store the frames of one stream. A concurrent command may evict the
-    /// stream between its commit and this append, after its cleanup already
-    /// ran, so a stream that is gone has its frames deleted again.
-    async fn persist_frames(
+    /// Claim the delivery and store its frames. Everything the claimed stream
+    /// has stored so far is left over from an abandoned delivery, so it is
+    /// purged first.
+    async fn stage_delivery(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
-        frames: Vec<Frame>,
-    ) -> ApplicationResult<()> {
-        if frames.is_empty() {
-            return Ok(());
+        priority_threshold: Priority,
+        max_frames: NonZeroUsize,
+    ) -> ApplicationResult<StreamDelivery> {
+        let delivery = self
+            .repository
+            .begin_stream_delivery_atomic(session_id, stream_id, priority_threshold, max_frames)
+            .await
+            .map_err(|e| match e {
+                DomainError::SessionNotFound(_) => {
+                    ApplicationError::NotFound(format!("Session {session_id} not found"))
+                }
+                DomainError::StreamNotFound(_) => {
+                    ApplicationError::NotFound(format!("Stream {stream_id} not found"))
+                }
+                other => ApplicationError::Domain(other),
+            })?;
+
+        let mut stored = self.frame_store.delete_frames_for_stream(stream_id).await;
+        if stored.is_ok() {
+            stored = self
+                .frame_store
+                .append_frames(stream_id, delivery.frames().to_vec())
+                .await;
         }
-        self.frame_store
-            .append_frames(stream_id, frames)
+        if let Err(error) = stored {
+            self.release_claim(session_id, stream_id, delivery.epoch())
+                .await;
+            return Err(ApplicationError::Domain(error));
+        }
+        Ok(delivery)
+    }
+
+    /// Best effort: an unreleased claim expires by itself.
+    async fn release_claim(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+        epoch: DeliveryEpoch,
+    ) {
+        if let Err(error) = self
+            .repository
+            .abandon_stream_delivery_atomic(session_id, stream_id, epoch)
+            .await
+        {
+            tracing::warn!(%stream_id, %error, "failed to release a delivery claim");
+        }
+    }
+
+    /// Store, then commit: the frames are stored before the stream completes.
+    async fn deliver(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+        priority_threshold: Priority,
+        max_frames: NonZeroUsize,
+    ) -> ApplicationResult<Vec<Frame>> {
+        // On expiry the store may or may not hold the frames, so neither delete
+        // nor release: the claim expires and the next delivery purges.
+        let delivery = tokio::time::timeout(
+            DELIVERY_WALL_LIMIT,
+            self.stage_delivery(session_id, stream_id, priority_threshold, max_frames),
+        )
+        .await
+        .map_err(|_| ApplicationError::Logic("frame delivery timed out".to_string()))??;
+
+        let epoch = delivery.epoch();
+        // An `Err` leaves the outcome unknown, so the frames and the claim stay.
+        let outcome = self
+            .repository
+            .complete_stream_delivery_atomic(session_id, delivery)
             .await
             .map_err(ApplicationError::Domain)?;
-        match self.repository.stream_exists(session_id, stream_id).await {
-            Ok(true) => {}
-            Ok(false) => self.delete_frames(stream_id).await,
-            Err(error) => tracing::warn!(%stream_id, %error, "failed to re-check the stream"),
+        let (frames, events) = match outcome {
+            Ok(committed) => committed,
+            Err(rejected) => {
+                if rejected == CompleteRejected::StreamNotDeliverable {
+                    self.discard_delivery(session_id, stream_id, epoch).await;
+                }
+                return Err(ApplicationError::Conflict(format!(
+                    "Stream {stream_id}: {rejected}"
+                )));
+            }
+        };
+
+        if let Err(error) = self.dispatch_events(events).await {
+            tracing::warn!(%stream_id, %error, "failed to publish events");
         }
-        Ok(())
+
+        // WebSocket frame production runs through a disjoint session model
+        // (`infrastructure/websocket`) and does not increment this counter, so
+        // `pjs_frames_total` reflects HTTP throughput only — see #239.
+        #[cfg(feature = "metrics")]
+        metrics::counter!("pjs_frames_total").increment(frames.len() as u64);
+
+        // Feed accepted frame payloads into the per-session training corpus
+        // so the dictionary endpoint becomes reachable end-to-end.
+        #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+        self.train_from_frames(session_id, &frames).await;
+
+        Ok(frames)
+    }
+
+    /// Remove the stored frames of a rejected delivery, releasing its claim only
+    /// once they are gone.
+    async fn discard_delivery(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+        epoch: DeliveryEpoch,
+    ) {
+        match self.frame_store.delete_frames_for_stream(stream_id).await {
+            Ok(()) => self.release_claim(session_id, stream_id, epoch).await,
+            Err(error) => {
+                tracing::warn!(%stream_id, %error, "failed to delete the frames of a delivery");
+            }
+        }
     }
 
     /// Persist a mutated session and publish its accumulated domain events.
@@ -173,30 +295,6 @@ where
             .map_err(ApplicationError::Domain)?;
         self.dispatch_events(events).await
     }
-
-    /// Persist generated frames into the [`FrameStoreGat`], grouping by
-    /// `stream_id` so a single batch may span multiple streams.
-    async fn persist_frames_grouped_by_stream(
-        &self,
-        session_id: SessionId,
-        frames: &[Frame],
-    ) -> ApplicationResult<()> {
-        if frames.is_empty() {
-            return Ok(());
-        }
-        let mut buckets: std::collections::HashMap<StreamId, Vec<Frame>> =
-            std::collections::HashMap::new();
-        for frame in frames {
-            buckets
-                .entry(frame.stream_id())
-                .or_default()
-                .push(frame.clone());
-        }
-        for (stream_id, group) in buckets {
-            self.persist_frames(session_id, stream_id, group).await?;
-        }
-        Ok(())
-    }
 }
 
 impl<R, P, F> CommandHandlerGat<CreateSessionCommand> for SessionCommandHandler<R, P, F>
@@ -209,7 +307,7 @@ where
 
     async fn handle(&self, command: CreateSessionCommand) -> ApplicationResult<Self::Response> {
         // Create new session
-        let mut session = StreamSession::new(command.config);
+        let mut session = StreamSession::new(command.config).with_owner(command.owner);
 
         session.set_client(command.client);
 
@@ -347,6 +445,12 @@ where
     }
 }
 
+/// Delivers a stream's frames: they are stored before the stream completes.
+///
+/// The delivery runs in its own task, so it finishes even when the caller drops
+/// the returned future; handling therefore needs a Tokio runtime and fails with
+/// [`ApplicationError::Logic`] without one. While a delivery is in flight, a
+/// second one for the same stream is a conflict.
 impl<R, P, F> CommandHandlerGat<GenerateFramesCommand> for SessionCommandHandler<R, P, F>
 where
     R: StreamRepositoryGat + Send + Sync,
@@ -359,122 +463,26 @@ where
         CommandValidator::validate_generate_frames(&command)
             .map_err(|errors| ApplicationError::Validation(errors.join("; ")))?;
 
-        // Generate frames through the aggregate root so session-level
-        // stats and events stay consistent with the child stream mutation.
         let priority = command
             .priority_threshold
             .try_into()
             .map_err(ApplicationError::Domain)?;
+        let runtime = tokio::runtime::Handle::try_current()
+            .map_err(|error| ApplicationError::Logic(error.to_string()))?;
 
-        // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
-        let (frames, events) = self
-            .repository
-            .generate_stream_frames_atomic(
-                command.session_id.into(),
-                command.stream_id.into(),
-                priority,
-                command.max_frames,
-            )
-            .await
-            .map_err(|e| match e {
-                crate::domain::DomainError::SessionNotFound(_) => {
-                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
-                }
-                crate::domain::DomainError::StreamNotFound(_) => {
-                    ApplicationError::NotFound(format!("Stream {} not found", command.stream_id))
-                }
-                other => ApplicationError::Domain(other),
-            })?;
-
-        // The commit completed the stream and released its source data, so
-        // these frames are the only copy of the document: store them first,
-        // and let no publish failure keep them from the caller. The events
-        // are already drained from the session, so they are published even
-        // when storing fails.
-        let persisted = self
-            .persist_frames(
-                command.session_id.into(),
-                command.stream_id.into(),
-                frames.clone(),
-            )
-            .await;
-        if let Err(error) = self.dispatch_events(events).await {
-            tracing::warn!(stream_id = %command.stream_id, %error, "failed to publish events");
-        }
-        persisted?;
-
-        // WebSocket frame production runs through a disjoint session model
-        // (`infrastructure/websocket`) and does not increment this counter, so
-        // `pjs_frames_total` reflects HTTP throughput only — see #239.
-        #[cfg(feature = "metrics")]
-        metrics::counter!("pjs_frames_total").increment(frames.len() as u64);
-
-        // Feed accepted frame payloads into the per-session training corpus
-        // so the dictionary endpoint becomes reachable end-to-end.
-        #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
-        self.train_from_frames(command.session_id.into(), &frames)
-            .await;
-
-        Ok(frames)
-    }
-}
-
-impl<R, P, F> CommandHandlerGat<BatchGenerateFramesCommand> for SessionCommandHandler<R, P, F>
-where
-    R: StreamRepositoryGat + Send + Sync,
-    P: EventPublisherGat + Send + Sync,
-    F: FrameStoreGat + Send + Sync,
-{
-    type Response = Vec<Frame>;
-
-    async fn handle(
-        &self,
-        command: BatchGenerateFramesCommand,
-    ) -> ApplicationResult<Self::Response> {
-        // Atomic per-session read-modify-write (#457, #477): see
-        // CreateStreamCommand. Events publish before any fallible step
-        // below, because they cannot be recovered once drained. Trade-off here specifically: if
-        // `persist_frames_grouped_by_stream` fails partway through a
-        // multi-stream batch, `FramesBatched` and session stats are
-        // already committed while `GET .../frames` may return fewer
-        // frames than were reported — accepted as consistent with
-        // GenerateFramesCommand rather than left silently divergent.
-        let priority = command
-            .priority_threshold
-            .try_into()
-            .map_err(ApplicationError::Domain)?;
-
-        let (frames, events) = self
-            .repository
-            .batch_generate_frames_atomic(command.session_id.into(), priority, command.max_frames)
-            .await
-            .map_err(|e| match e {
-                crate::domain::DomainError::SessionNotFound(_) => {
-                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
-                }
-                other => ApplicationError::Domain(other),
-            })?;
-
-        self.dispatch_events(events).await?;
-
-        // WebSocket frame production runs through a disjoint session model
-        // (`infrastructure/websocket`) and does not increment this counter, so
-        // `pjs_frames_total` reflects HTTP throughput only — see #239.
-        #[cfg(feature = "metrics")]
-        metrics::counter!("pjs_frames_total").increment(frames.len() as u64);
-
-        // Feed accepted frame payloads into the per-session training corpus
-        // so the dictionary endpoint becomes reachable end-to-end.
-        #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
-        self.train_from_frames(command.session_id.into(), &frames)
-            .await;
-
-        // Persist generated frames so GET /streams/{id}/frames can return them.
-        // Frames may span multiple streams in a batch; group by stream_id.
-        self.persist_frames_grouped_by_stream(command.session_id.into(), &frames)
-            .await?;
-
-        Ok(frames)
+        let handler = self.clone();
+        let task = runtime.spawn(async move {
+            handler
+                .deliver(
+                    command.session_id.into(),
+                    command.stream_id.into(),
+                    priority,
+                    command.max_frames,
+                )
+                .await
+        });
+        task.await
+            .map_err(|error| ApplicationError::Logic(format!("frame delivery failed: {error}")))?
     }
 }
 
@@ -836,28 +844,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_frames_appended_for_an_evicted_stream_are_deleted_again() {
-        let repository = Arc::new(MockRepository::new());
-        let session = StreamSession::new(SessionConfig::default());
-        let session_id = session.id();
-        repository.add_session(session);
-        let frame_store = Arc::new(InMemoryFrameStore::new());
-        let handler = handler_over(repository, frame_store.clone());
-        let evicted = StreamId::new();
-
-        handler
-            .persist_frames(session_id, evicted, vec![Frame::complete(evicted, 1, None)])
-            .await
-            .unwrap();
-
-        let page = frame_store
-            .get_frames(evicted, None, None, None)
-            .await
-            .unwrap();
-        assert_eq!(page.total_matching, 0);
-    }
-
-    #[tokio::test]
     async fn test_cancel_stream_releases_slot_and_rejects_repeat() {
         let repository = Arc::new(MockRepository::new());
         let mut session = StreamSession::new(SessionConfig::default());
@@ -915,6 +901,7 @@ mod tests {
         );
 
         let command = CreateSessionCommand {
+            owner: Default::default(),
             config: SessionConfig::default(),
             client: ClientInfo {
                 label: Some("test-client".into()),
@@ -966,6 +953,7 @@ mod tests {
         );
 
         let command = CreateSessionCommand {
+            owner: Default::default(),
             config: SessionConfig::default(),
             client: ClientInfo {
                 label: Some("test-client".into()),
@@ -994,6 +982,7 @@ mod tests {
         );
 
         let command = CreateSessionCommand {
+            owner: Default::default(),
             config: SessionConfig::default(),
             client: ClientInfo::default(),
         };
@@ -1015,6 +1004,7 @@ mod tests {
 
         // First create a session
         let create_session_cmd = CreateSessionCommand {
+            owner: Default::default(),
             config: SessionConfig::default(),
             client: ClientInfo::default(),
         };
@@ -1049,6 +1039,7 @@ mod tests {
         // Create session first
         let session_id = handler
             .handle(CreateSessionCommand {
+                owner: Default::default(),
                 config: SessionConfig::default(),
                 client: ClientInfo::default(),
             })
@@ -1104,6 +1095,7 @@ mod tests {
         // Create session and stream first
         let session_id = handler
             .handle(CreateSessionCommand {
+                owner: Default::default(),
                 config: SessionConfig::default(),
                 client: ClientInfo::default(),
             })
@@ -1164,6 +1156,7 @@ mod tests {
         // Create session, stream, and start it
         let session_id = handler
             .handle(CreateSessionCommand {
+                owner: Default::default(),
                 config: SessionConfig::default(),
                 client: ClientInfo::default(),
             })
@@ -1212,6 +1205,7 @@ mod tests {
         // Create and start stream
         let session_id = handler
             .handle(CreateSessionCommand {
+                owner: Default::default(),
                 config: SessionConfig::default(),
                 client: ClientInfo::default(),
             })
@@ -1260,6 +1254,7 @@ mod tests {
         // Create session first
         let session_id = handler
             .handle(CreateSessionCommand {
+                owner: Default::default(),
                 config: SessionConfig::default(),
                 client: ClientInfo::default(),
             })
@@ -1495,6 +1490,7 @@ mod tests {
         // Bring up an active session with one stream.
         let session_id = handler
             .handle(CreateSessionCommand {
+                owner: Default::default(),
                 config: SessionConfig::default(),
                 client: ClientInfo::default(),
             })
@@ -1549,12 +1545,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_generate_frames_publishes_events_before_frame_store_failure() {
-        // Regression test: generate_stream_frames_atomic drains the
-        // session's event buffer inside its lock, so once it returns there
-        // is no buffer left to recover those events from. The handler must
-        // publish them before any later fallible step (append_frames) can
-        // discard them on error.
+    async fn test_generate_frames_commits_nothing_when_the_frame_store_fails() {
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(TrackingEventPublisher::new());
         let frame_store = Arc::new(FailingFrameStore);
@@ -1568,6 +1559,7 @@ mod tests {
 
         let session_id = handler
             .handle(CreateSessionCommand {
+                owner: Default::default(),
                 config: SessionConfig::default(),
                 client: ClientInfo::default(),
             })
@@ -1610,11 +1602,17 @@ mod tests {
             "FailingFrameStore must cause the command to fail"
         );
 
-        let events_after = event_publisher.published_events().len();
+        assert_eq!(
+            event_publisher.published_events().len(),
+            events_before,
+            "nothing is committed, so nothing is published"
+        );
+        let session = repository.find_session(session_id).await.unwrap().unwrap();
         assert!(
-            events_after > events_before,
-            "FramesBatched must be published even though append_frames failed \
-             (was {events_before}, now {events_after})"
+            session
+                .streams()
+                .iter()
+                .all(|(_, stream)| stream.is_active())
         );
     }
 
@@ -1665,426 +1663,6 @@ mod tests {
         assert_matches!(result, Err(ApplicationError::Validation(_)));
     }
 
-    #[tokio::test]
-    async fn test_batch_generate_frames_persists_into_frame_store() {
-        use crate::domain::ports::FrameStoreGat;
-        let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(NoopEventPublisher);
-        let frame_store = Arc::new(InMemoryFrameStore::new());
-
-        let handler = SessionCommandHandler::new(
-            repository.clone(),
-            event_publisher,
-            Arc::new(crate::domain::ports::NoopDictionaryStore),
-            frame_store.clone(),
-        );
-
-        let session_id = handler
-            .handle(CreateSessionCommand {
-                config: SessionConfig::default(),
-                client: ClientInfo::default(),
-            })
-            .await
-            .unwrap();
-
-        let stream_id = handler
-            .handle(CreateStreamCommand {
-                session_id: session_id.into(),
-                source_data: serde_json::json!({"items": [1, 2, 3, 4]}).into(),
-                config: None,
-            })
-            .await
-            .unwrap();
-
-        handler
-            .handle(StartStreamCommand {
-                session_id: session_id.into(),
-                stream_id: stream_id.into(),
-            })
-            .await
-            .unwrap();
-
-        // BatchGenerateFrames must (a) route through the atomic repository
-        // call (#477) and (b) leave the frames in the frame store so the GET
-        // endpoint can find them.
-        let frames = handler
-            .handle(BatchGenerateFramesCommand {
-                session_id: session_id.into(),
-                priority_threshold: crate::application::dto::PriorityDto::new(1).unwrap(),
-                max_frames: 8,
-            })
-            .await
-            .unwrap();
-
-        assert!(
-            !frames.is_empty(),
-            "command must produce at least one frame"
-        );
-
-        let page = frame_store
-            .get_frames(stream_id, None, None, None)
-            .await
-            .unwrap();
-        assert_eq!(
-            page.frames.len(),
-            frames.len(),
-            "every frame returned by the command must be persisted",
-        );
-    }
-
-    #[tokio::test]
-    async fn test_batch_generate_frames_session_not_found() {
-        let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(NoopEventPublisher);
-        let handler = SessionCommandHandler::new(
-            repository,
-            event_publisher,
-            Arc::new(NoopDictionaryStore),
-            Arc::new(InMemoryFrameStore::new()),
-        );
-
-        let result = handler
-            .handle(BatchGenerateFramesCommand {
-                session_id: SessionId::new().into(),
-                priority_threshold: crate::application::dto::PriorityDto::new(1).unwrap(),
-                max_frames: 8,
-            })
-            .await;
-
-        assert_matches!(result, Err(ApplicationError::NotFound(_)));
-    }
-
-    #[tokio::test]
-    async fn test_batch_generate_frames_no_streaming_streams_returns_empty() {
-        let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(NoopEventPublisher);
-        let handler = SessionCommandHandler::new(
-            repository,
-            event_publisher,
-            Arc::new(NoopDictionaryStore),
-            Arc::new(InMemoryFrameStore::new()),
-        );
-
-        let session_id = handler
-            .handle(CreateSessionCommand {
-                config: SessionConfig::default(),
-                client: ClientInfo::default(),
-            })
-            .await
-            .unwrap();
-
-        let stream_id = handler
-            .handle(CreateStreamCommand {
-                session_id: session_id.into(),
-                source_data: serde_json::json!({"a": 1}).into(),
-                config: None,
-            })
-            .await
-            .unwrap();
-        handler
-            .handle(StartStreamCommand {
-                session_id: session_id.into(),
-                stream_id: stream_id.into(),
-            })
-            .await
-            .unwrap();
-        handler
-            .handle(CompleteStreamCommand {
-                session_id: session_id.into(),
-                stream_id: stream_id.into(),
-                checksum: None,
-            })
-            .await
-            .unwrap();
-
-        // No Streaming streams left — the command must succeed with an empty
-        // result, not error.
-        let frames = handler
-            .handle(BatchGenerateFramesCommand {
-                session_id: session_id.into(),
-                priority_threshold: crate::application::dto::PriorityDto::new(1).unwrap(),
-                max_frames: 8,
-            })
-            .await
-            .unwrap();
-
-        assert!(frames.is_empty());
-    }
-
-    /// Regression test for #498: `BatchGenerateFramesCommand::priority_threshold`
-    /// must actually filter which patches are emitted, not be silently
-    /// replaced by a hardcoded `Priority::BACKGROUND` inside
-    /// `batch_generate_frames_atomic`. `"logs"` is heuristically classified
-    /// `BACKGROUND` (see `services::priority`), so a `HIGH` threshold must
-    /// drop it entirely.
-    #[tokio::test]
-    async fn test_batch_generate_frames_priority_threshold_filters_low_priority_patches() {
-        let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(NoopEventPublisher);
-        let handler = SessionCommandHandler::new(
-            repository,
-            event_publisher,
-            Arc::new(NoopDictionaryStore),
-            Arc::new(InMemoryFrameStore::new()),
-        );
-
-        let session_id = handler
-            .handle(CreateSessionCommand {
-                config: SessionConfig::default(),
-                client: ClientInfo::default(),
-            })
-            .await
-            .unwrap();
-
-        let stream_id = handler
-            .handle(CreateStreamCommand {
-                session_id: session_id.into(),
-                source_data: serde_json::json!({"logs": "background noise"}).into(),
-                config: None,
-            })
-            .await
-            .unwrap();
-        handler
-            .handle(StartStreamCommand {
-                session_id: session_id.into(),
-                stream_id: stream_id.into(),
-            })
-            .await
-            .unwrap();
-
-        let frames = handler
-            .handle(BatchGenerateFramesCommand {
-                session_id: session_id.into(),
-                priority_threshold: crate::application::dto::PriorityDto::new(
-                    crate::domain::value_objects::Priority::HIGH.value(),
-                )
-                .unwrap(),
-                max_frames: 8,
-            })
-            .await
-            .unwrap();
-
-        assert!(
-            frames.is_empty(),
-            "a HIGH priority_threshold must filter out the BACKGROUND-priority \
-             `logs` patch instead of falling back to Priority::BACKGROUND"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_batch_generate_frames_max_frames_zero_returns_empty() {
-        let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(NoopEventPublisher);
-        let handler = SessionCommandHandler::new(
-            repository,
-            event_publisher,
-            Arc::new(NoopDictionaryStore),
-            Arc::new(InMemoryFrameStore::new()),
-        );
-
-        let session_id = handler
-            .handle(CreateSessionCommand {
-                config: SessionConfig::default(),
-                client: ClientInfo::default(),
-            })
-            .await
-            .unwrap();
-
-        let stream_id = handler
-            .handle(CreateStreamCommand {
-                session_id: session_id.into(),
-                source_data: serde_json::json!({"a": 1}).into(),
-                config: None,
-            })
-            .await
-            .unwrap();
-        handler
-            .handle(StartStreamCommand {
-                session_id: session_id.into(),
-                stream_id: stream_id.into(),
-            })
-            .await
-            .unwrap();
-
-        // `BatchGenerateFramesCommand::max_frames` is deliberately left
-        // unvalidated (#438) — zero is accepted and truncates to nothing
-        // rather than being rejected.
-        let frames = handler
-            .handle(BatchGenerateFramesCommand {
-                session_id: session_id.into(),
-                priority_threshold: crate::application::dto::PriorityDto::new(1).unwrap(),
-                max_frames: 0,
-            })
-            .await
-            .unwrap();
-
-        assert!(frames.is_empty());
-    }
-
-    /// Regression test: a session already closed by the time
-    /// `BatchGenerateFramesCommand` reaches `batch_generate_frames_atomic`
-    /// must surface as `ApplicationError::Domain(InvalidSessionState)`, not
-    /// `NotFound` — the session still exists, it is just no longer active.
-    /// This is the same outcome a `CloseSessionCommand` racing ahead of a
-    /// concurrent `BatchGenerateFramesCommand` on the same session would
-    /// produce.
-    #[tokio::test]
-    async fn test_batch_generate_frames_closed_session_returns_domain_error() {
-        let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(NoopEventPublisher);
-        let handler = SessionCommandHandler::new(
-            repository,
-            event_publisher,
-            Arc::new(NoopDictionaryStore),
-            Arc::new(InMemoryFrameStore::new()),
-        );
-
-        let session_id = handler
-            .handle(CreateSessionCommand {
-                config: SessionConfig::default(),
-                client: ClientInfo::default(),
-            })
-            .await
-            .unwrap();
-
-        handler
-            .handle(CloseSessionCommand {
-                session_id: session_id.into(),
-            })
-            .await
-            .unwrap();
-
-        let result = handler
-            .handle(BatchGenerateFramesCommand {
-                session_id: session_id.into(),
-                priority_threshold: crate::application::dto::PriorityDto::new(1).unwrap(),
-                max_frames: 8,
-            })
-            .await;
-
-        assert_matches!(
-            result,
-            Err(ApplicationError::Domain(
-                crate::domain::DomainError::InvalidSessionState(_)
-            ))
-        );
-    }
-
-    /// Regression test for #477: `BatchGenerateFramesCommand` must not lose
-    /// `SessionStats` updates to a concurrent atomic command on the same
-    /// session, the way the old `find_session` + mutate + `save_session`
-    /// path could. Routing through `batch_generate_frames_atomic` means both
-    /// commands now share the same per-session lock as every other
-    /// `*_atomic` method.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn test_batch_generate_frames_concurrent_with_complete_stream_loses_no_update() {
-        let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(NoopEventPublisher);
-        let handler = Arc::new(SessionCommandHandler::new(
-            repository,
-            event_publisher,
-            Arc::new(NoopDictionaryStore),
-            Arc::new(InMemoryFrameStore::new()),
-        ));
-
-        let session_id = handler
-            .handle(CreateSessionCommand {
-                config: SessionConfig::default(),
-                client: ClientInfo::default(),
-            })
-            .await
-            .unwrap();
-
-        // `frame_stream_id` stays active for the whole test so every
-        // concurrent batch call has data to draw from, regardless of
-        // ordering relative to `complete_stream_id`'s completion —
-        // `create_priority_frames` skips inactive streams, so completing the
-        // *only* stream mid-race would make batch calls racing after it
-        // legitimately (not due to a lost update) return zero frames.
-        let frame_stream_id = handler
-            .handle(CreateStreamCommand {
-                session_id: session_id.into(),
-                source_data: serde_json::json!({"a": 1, "b": 2}).into(),
-                config: None,
-            })
-            .await
-            .unwrap();
-        handler
-            .handle(StartStreamCommand {
-                session_id: session_id.into(),
-                stream_id: frame_stream_id.into(),
-            })
-            .await
-            .unwrap();
-
-        let complete_stream_id = handler
-            .handle(CreateStreamCommand {
-                session_id: session_id.into(),
-                source_data: serde_json::json!({"c": 3}).into(),
-                config: None,
-            })
-            .await
-            .unwrap();
-        handler
-            .handle(StartStreamCommand {
-                session_id: session_id.into(),
-                stream_id: complete_stream_id.into(),
-            })
-            .await
-            .unwrap();
-
-        const N: usize = 25;
-        let barrier = Arc::new(tokio::sync::Barrier::new(N + 1));
-
-        let mut handles = Vec::with_capacity(N + 1);
-        for _ in 0..N {
-            let handler = Arc::clone(&handler);
-            let barrier = Arc::clone(&barrier);
-            handles.push(tokio::spawn(async move {
-                barrier.wait().await;
-                handler
-                    .handle(BatchGenerateFramesCommand {
-                        session_id: session_id.into(),
-                        priority_threshold: crate::application::dto::PriorityDto::new(1).unwrap(),
-                        max_frames: 2,
-                    })
-                    .await
-                    .unwrap()
-            }));
-        }
-        {
-            let handler = Arc::clone(&handler);
-            let barrier = Arc::clone(&barrier);
-            handles.push(tokio::spawn(async move {
-                barrier.wait().await;
-                handler
-                    .handle(CompleteStreamCommand {
-                        session_id: session_id.into(),
-                        stream_id: complete_stream_id.into(),
-                        checksum: None,
-                    })
-                    .await
-                    .unwrap();
-                vec![]
-            }));
-        }
-
-        let mut total_frames = 0usize;
-        for handle in handles {
-            total_frames += handle.await.unwrap().len();
-        }
-        assert_eq!(total_frames, N * 2);
-
-        let session = handler
-            .repository
-            .find_session(session_id)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(session.stats().total_frames, (N * 2) as u64);
-        assert_eq!(session.stats().completed_streams, 1);
-    }
-
     /// Regression test for #466: `save_and_publish` must drain
     /// `pending_events` before persisting the session, so a later command on
     /// the same session neither finds stale events still queued in the
@@ -2102,6 +1680,7 @@ mod tests {
 
         let session_id = handler
             .handle(CreateSessionCommand {
+                owner: Default::default(),
                 config: SessionConfig::default(),
                 client: ClientInfo::default(),
             })

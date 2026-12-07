@@ -30,7 +30,7 @@ code:
   - fuzz/osv-scanner.toml
   - rust-toolchain.toml
   - .cargo/config.toml
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # Spec 078: CI pipeline and supply-chain gates
@@ -59,7 +59,7 @@ Job `changes` (dorny/paths-filter) shall output `rust` (core, domain, wasm, demo
 Status: done.
 
 ### FR-003 Rust quality gate
-Job `quality` shall run `cargo fmt --all --check` (pinned toolchain) and `cargo clippy --workspace --all-features --all-targets -- -D warnings` (sccache + rust-cache).
+Job `quality` shall run `cargo fmt --all --check` (pinned toolchain) and `cargo clippy --workspace --all-features --all-targets -- -D warnings` (sccache + rust-cache), plus `cargo clippy -p pjs-wasm --target wasm32-unknown-unknown --all-targets -- -D warnings` (#881).
 Status: done.
 
 ### FR-004 Build and test matrix
@@ -71,7 +71,7 @@ Job `doctest` shall run `cargo test --workspace --exclude pjs-wasm --doc` on thr
 Status: done.
 
 ### FR-006 WASM jobs
-Jobs `wasm-native-tests` (`cargo nextest run -p pjs-wasm --tests`), `wasm-build` (matrix web/nodejs/bundler), `wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation` as specified in [[072-wasm-packaging-targets/spec]].
+Jobs `wasm-native-tests` (`cargo nextest run -p pjs-wasm --tests`), `wasm-bindgen-tests` (`wasm-pack test --node crates/pjs-wasm`, #880), `wasm-build` (matrix web/nodejs/bundler), `wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation` as specified in [[072-wasm-packaging-targets/spec]].
 Status: done.
 
 ### FR-007 JS client job
@@ -99,7 +99,7 @@ Job `feature-matrix` (default stable toolchain, `cargo-hack`) shall run `cargo h
 Status: done.
 
 ### FR-011 Required-status aggregator
-Job `ci-success` (`if: always()`) shall fail when any of quality, feature-matrix, msrv, miri, fuzz, build, test, doctest, docs, wasm-native-tests, coverage, wasm-build, wasm-bundle-size, wasm-node-example, wasm-types-drift, wasm-package-validation, security-osv, security-deny, js-client-test finished `failure` or `cancelled`; skipped counts as pass. `fuzz-explore` is not part of it.
+Job `ci-success` (`if: always()`) shall fail when any of quality, feature-matrix, msrv, miri, fuzz, build, test, doctest, docs, wasm-native-tests, wasm-bindgen-tests, coverage, wasm-build, wasm-bundle-size, wasm-node-example, wasm-types-drift, wasm-package-validation, security-osv, security-deny, js-client-test finished `failure` or `cancelled`; skipped counts as pass. `fuzz-explore` is not part of it.
 Status: done.
 
 ### FR-012 Toolchain and compile flags
@@ -132,7 +132,7 @@ Status: done.
 
 ## Data Model
 
-Job graph: `changes` -> {`quality`, `feature-matrix`, `fuzz`, `build`, `doctest`, `docs`, `wasm-native-tests`, `coverage`, `wasm-build`}; `build`+`quality` -> `test`; `wasm-build` -> {`wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation`, `js-client-test`}; `changes` -> `miri`; independent: `msrv`, `security-osv`, `security-deny`, `fuzz-explore`; all required -> `ci-success`.
+Job graph: `changes` -> {`quality`, `feature-matrix`, `fuzz`, `build`, `doctest`, `docs`, `wasm-native-tests`, `wasm-bindgen-tests`, `coverage`, `wasm-build`}; `build`+`quality` -> `test`; `wasm-build` -> {`wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation`, `js-client-test`}; `changes` -> `miri`; independent: `msrv`, `security-osv`, `security-deny`, `fuzz-explore`; all required -> `ci-success`.
 
 ## Edge Cases and Errors
 
@@ -161,7 +161,7 @@ Job graph: `changes` -> {`quality`, `feature-matrix`, `fuzz`, `build`, `doctest`
 - Root `CLAUDE.md` says "Coverage threshold is enforced in CI"; `codecov.yml` is informational and uploads never fail.
 - No benchmark job (see [[075-bench-suite/spec]]); the quiet-machine A/B procedure is documented in `crates/pjs-bench/README.md` (#619); `CLAUDE.md` and `.claude/rules` mention a `jemalloc` feature, but no `Cargo.toml` defines it (the matrix covers `system` and `mimalloc`).
 - Demo integration tests are not exercised in PR CI ([[077-demo-servers/spec]]); the comment near `coverage` ("zero tests") is stale.
-- `wasm-pack test` (documented in `.claude/rules/branching.md`) is not run in CI.
+- Integration tests under `crates/*/tests` run only in the Ubuntu `coverage` job (#908). `feature-matrix` still sets `CARGO_BUILD_WARNINGS=warn` (#906).
 - CI tool pins (`CARGO_FUZZ_VERSION`, `CARGO_HACK_VERSION`, `CARGO_LLVM_COV_VERSION`, `CARGO_NEXTEST_VERSION`, `SCCACHE_VERSION`, `WASM_PACK_VERSION`) live in the workflow `env:` block; Dependabot cannot track them, so refresh them with the Actions bump (#744). Node inputs are not tracked by Dependabot either: review the Node matrix each April and October (#743; Node 26 once `actions/setup-node` supports it).
 - `ci.yml` mentions `main, develop`; there is no `develop` branch convention elsewhere in the repo docs. [NEEDS CLARIFICATION]
 

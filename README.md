@@ -72,16 +72,25 @@ pjson-rs = "0.8"
 ```
 
 ```rust
-use pjson_rs::infrastructure::http::axum_adapter::create_pjs_router;
+use std::sync::Arc;
+
+use pjson_rs::infrastructure::http::{PjsAppState, create_pjs_router};
+use pjson_rs::infrastructure::{GatInMemoryStreamRepository, InMemoryEventPublisher};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let app_state = PjsAppState::new(
+        Arc::new(GatInMemoryStreamRepository::new()),
+        Arc::new(InMemoryEventPublisher::new()),
+    );
     let app = create_pjs_router().with_state(app_state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
     axum::serve(listener, app).await?;
     Ok(())
 }
 ```
+
+This router has no authentication and is for local development. See [SECURITY.md](SECURITY.md#recommended-configuration) before you deploy.
 
 ### Browser (WebAssembly)
 
@@ -177,7 +186,7 @@ Defaults cover the common server + browser path; everything else is opt-in.
 | `compression` | zlib/gzip/brotli/zstd with per-session dictionaries | ✅ |
 | `partial-parse` | Streaming partial JSON parsing (`jiter`) | — |
 | `http-server` | Axum server with the `/pjs/*` REST routes | ✅ |
-| `http-auth-jwt` | JWT middleware (classical algorithms and HMAC via `jsonwebtoken`) | — |
+| `http-auth-jwt` | JWT middleware via `jsonwebtoken` (HMAC; classical signatures by opt-in) | — |
 | `http-auth-ml-dsa` | Post-quantum JWT verifier and issuer (ML-DSA-44/65/87, RFC 9964); independent of `http-auth-jwt` | — |
 | `websocket-server` / `websocket-client` | WebSocket transport | ✅ |
 | `mimalloc` | mimalloc as global allocator | — |
@@ -197,6 +206,7 @@ Defaults cover the common server + browser path; everything else is opt-in.
 With `http-auth-ml-dsa`, `MlDsaSigningKey` issues ML-DSA-signed JWTs and `MlDsaVerifier` checks them. The verifier implements `TokenVerifier`, so it plugs into `JwtAuthLayer`:
 
 ```rust
+use pjson_rs::domain::principal::PrincipalName;
 use pjson_rs::infrastructure::http::auth::{
     MlDsaAlgorithm, MlDsaSigningKey, MlDsaVerifier, TokenVerifier,
 };
@@ -206,13 +216,36 @@ let issuer = MlDsaSigningKey::generate(MlDsaAlgorithm::MlDsa65)?;
 let token = issuer.sign(&json!({ "sub": "alice", "exp": 4_102_444_800_u64 }))?;
 
 let verifier = MlDsaVerifier::new(issuer.public_key());
-assert_eq!(verifier.verify(&token), Ok(()));
+assert_eq!(verifier.verify(&token), Ok(PrincipalName::new("alice")?.into()));
 # Ok::<(), Box<dyn std::error::Error>>(())
 ```
 
-The header `alg` must match the key exactly, `exp` is required, and tokens are capped at 16 KiB. Public keys can also be imported from raw bytes, SPKI DER, or an AKP JWK (`MlDsaPublicKey::new`, JWK import).
+`verify` returns a `TokenSubject`: the required `sub` claim and the `iss` claim, if present. Together they own the caller's sessions, so require `iss` when you accept several issuers (see [Bearer Tokens](SECURITY.md#bearer-tokens)). The header `alg` must match the key exactly, `exp` is required, and tokens are capped at 16 KiB. Public keys can also be imported from raw bytes, SPKI DER, or an AKP JWK (`MlDsaPublicKey::new`, JWK import).
 
-With `http-auth-jwt`, `JsonWebTokenVerifier::new` now returns `JsonWebTokenVerifierError`. It rejects HMAC secrets shorter than RFC 7518 requires: 32 bytes for HS256, 48 for HS384, 64 for HS512 (32 when no algorithm is listed).
+With `http-auth-jwt`, `JsonWebTokenVerifier<C>` also requires `sub` and still rejects tokens that do not decode into your claims type `C`. It accepts HMAC algorithms; RS\*, PS\*, ES\* and EdDSA need an explicit `AlgorithmPolicy::AllowClassical`. It rejects HMAC secrets shorter than RFC 7518 requires: 32 bytes for HS256, 48 for HS384, 64 for HS512 (32 when no algorithm is listed). Both verifiers support key selection by `kid` and runtime rotation.
+
+### Sessions, statistics and frames
+
+- With an auth layer, a session is visible only to the principal that created it. Without one, all callers share all sessions. See [Session Ownership](SECURITY.md#session-ownership).
+- `/pjs/stats` is a snapshot of the caller's retained sessions, not a set of lifetime counters.
+- Read `GET .../frames` after `generate-frames` returns. While a delivery is in flight its frames can already be visible, and they are removed if it fails.
+- `generate-frames` keeps running if the client disconnects. A second call for the same stream gets 409 while a delivery holds it; a delivery that could not clean up holds it for up to 35 seconds.
+
+### WebSocket client
+
+`PjsWebSocketClient` takes a `ws://` or `wss://` URL, requires the server to select the `pjs.v1` subprotocol, and gives up connecting after 30 seconds by default:
+
+```rust
+use pjson_rs::infrastructure::websocket::{PjsWebSocketClient, SecretToken, UpgradeCredential};
+
+fn client(api_key: String) -> Result<PjsWebSocketClient, Box<dyn std::error::Error>> {
+    let key = SecretToken::new(api_key)?;
+    Ok(PjsWebSocketClient::new("wss://api.example.com/ws")?
+        .with_credential(UpgradeCredential::ApiKey(key)))
+}
+```
+
+`wss` verifies the server against the platform root store; pass `with_trust_roots(TrustRoots::Custom(..))` for a private certificate authority. Server-side setup is in [WebSocket Authentication](SECURITY.md#websocket-authentication).
 
 ## Status
 

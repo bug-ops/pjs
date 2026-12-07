@@ -311,8 +311,26 @@ impl SecureCompressor {
 
     /// Compress `data` using the configured codec.
     ///
-    /// Refuses input larger than `max_decompressed_size` and encoded output larger than
-    /// `max_compressed_size`, since the same limits would refuse to decompress it.
+    /// Whatever this returns as `Ok`,
+    /// [`decompress_protected`](Self::decompress_protected) of the same compressor accepts.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::CompressionBomb`] for input above `max_decompressed_size`, encoded output above
+    /// `max_compressed_size`, or a ratio between them above `max_ratio`, since decompression
+    /// would refuse such data. Highly repetitive input is therefore refused rather than stored
+    /// uncompressed; raise `max_ratio` to accept it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs::compression::secure::{ByteCodec, SecureCompressor};
+    ///
+    /// let compressor = SecureCompressor::with_default_security(ByteCodec::None);
+    /// let compressed = compressor.compress(b"hello")?;
+    /// assert_eq!(compressor.decompress_protected(&compressed)?, b"hello");
+    /// # Ok::<(), pjson_rs::Error>(())
+    /// ```
     pub fn compress(&self, data: &[u8]) -> Result<SecureCompressedData> {
         self.detector.check_input_size(data.len())?;
 
@@ -322,6 +340,8 @@ impl SecureCompressor {
             codec: self.codec.clone(),
         };
         self.detector.check_compressed_size(compressed.data.len())?;
+        self.detector
+            .check_ratio(compressed.data.len(), data.len())?;
         info!(
             "Compression completed: {:.2}x ratio",
             compressed.compression_ratio()
@@ -746,7 +766,6 @@ mod tests {
             let config = CompressionBombConfig {
                 max_decompressed_size: 200,  // Only 200 bytes allowed out
                 max_compressed_size: 10_000, // Allow the compressed input
-                max_ratio: 300.0,
                 check_interval_bytes: 64,
                 ..Default::default()
             };
@@ -872,7 +891,6 @@ mod tests {
             let config = CompressionBombConfig {
                 max_decompressed_size: 200,
                 max_compressed_size: 10_000,
-                max_ratio: 300.0,
                 check_interval_bytes: 64,
                 ..Default::default()
             };
@@ -1053,7 +1071,6 @@ mod tests {
             let config = CompressionBombConfig {
                 max_decompressed_size: 200,
                 max_compressed_size: 10_000,
-                max_ratio: 300.0,
                 check_interval_bytes: 64,
                 ..Default::default()
             };
@@ -1077,7 +1094,6 @@ mod tests {
             let config = CompressionBombConfig {
                 max_decompressed_size: 200,
                 max_compressed_size: 10_000,
-                max_ratio: 300.0,
                 check_interval_bytes: 64,
                 ..Default::default()
             };

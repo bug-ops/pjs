@@ -48,7 +48,7 @@ Feature gate: `metrics` = `http-server` + `metrics` + `metrics-exporter-promethe
 
 ### FR-001 Route
 
-When `metrics` is enabled, `public_routes` shall register `GET /metrics` -> `metrics_handler::<R, P, S>` (generic over `PjsAppState`); it is unauthenticated and (when rate limiting is configured) still subject to the common stack.
+When `metrics` is enabled, `public_routes` shall register `GET /metrics` -> `metrics_handler::<R, P, F>` (generic over `PjsAppState`); it is unauthenticated and (when rate limiting is configured) still subject to the common stack.
 
 ### FR-002 Rendering
 
@@ -72,7 +72,7 @@ With `metrics`, the following are emitted:
 
 | Series | Type | Source |
 |---|---|---|
-| `pjs_active_sessions`, `pjs_active_streams` | gauge | set at scrape time from the `GET /pjs/stats` query, refreshed at most once per second per `PjsAppState` (clones share the throttle; a failed refresh releases the slot so the next scrape retries) |
+| `pjs_active_sessions`, `pjs_active_streams` | gauge | set at scrape time from the system stats query over all owners (`StatsScope::All`), refreshed at most once per second per `PjsAppState` (clones share the throttle; a failed refresh releases the slot so the next scrape retries) |
 | `pjs_websocket_connections` | gauge | `websocket-server` only; drop guard around each connection loop |
 | `pjs_rate_limited_total{transport}` | counter | HTTP `429` from the rate-limit middleware (`http`); inbound WebSocket frame rejected by the message budget (`websocket`) |
 | `pjs_bytes_sent_total{transport}` | counter | bytes of each `BatchFrameStream` chunk (`http`, streaming route only, not the JSON frame endpoints); bytes of each WebSocket text message written (`websocket`) |

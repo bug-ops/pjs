@@ -102,7 +102,7 @@ The middleware shall insert `PjsStreamingRequest { enabled: true }` into request
 ## Agent Boundaries
 
 - Always: treat this module as a scaffold; do not rely on it for real data.
-- Ask first: connecting it to `PjsAppState` or a stream store.
+- Ask first: connecting it to `PjsAppState`.
 - Never: reintroduce a hard-coded CORS wildcard.
 
 ## Open Questions

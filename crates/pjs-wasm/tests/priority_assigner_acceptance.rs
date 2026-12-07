@@ -8,7 +8,7 @@
 
 use pjs_wasm::priority_assignment::PriorityAssigner;
 use pjson_rs_domain::services::{PriorityHeuristicConfig, ValueShape, compute_priority};
-use pjson_rs_domain::value_objects::{JsonData, JsonPath, Priority};
+use pjson_rs_domain::value_objects::{JsonData, JsonPath};
 use serde_json::json;
 
 fn custom_config() -> PriorityHeuristicConfig {
@@ -48,31 +48,4 @@ fn calculate_field_priority_equals_compute_priority_over_the_projected_config() 
             "{path}"
         );
     }
-}
-
-#[test]
-fn extract_prioritized_fields_with_limit_prices_each_field_like_compute_priority() {
-    let heuristic = custom_config();
-    let assigner = PriorityAssigner::with_config(custom_config());
-    let data = JsonData::from(json!({
-        "session_id": 1,
-        "nested": {"telemetry": [1, 2, 3, 4], "name": "x"}
-    }));
-
-    let fields = assigner.extract_prioritized_fields_with_limit(&data, 8);
-
-    assert_eq!(fields.len(), 4, "{fields:?}");
-    for field in &fields {
-        assert_eq!(
-            field.priority,
-            compute_priority(&heuristic, &field.path, ValueShape::from(&field.value)),
-            "{}",
-            field.path
-        );
-    }
-    let critical = fields
-        .iter()
-        .find(|f| f.path.to_string() == "$.session_id")
-        .unwrap();
-    assert_eq!(critical.priority, Priority::CRITICAL);
 }

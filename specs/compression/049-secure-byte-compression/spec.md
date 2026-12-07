@@ -62,8 +62,10 @@ Status: done.
 Status: done.
 
 ### FR-003 Compress
-`SecureCompressor::compress(&[u8])` shall first check the input size against `max_decompressed_size`, then encode, reject encoded output larger than `max_compressed_size`, and return `SecureCompressedData`, whose fields are private (`data()`, `original_size()`, `codec()`, computed `compression_ratio()` = original/compressed with a denominator of at least 1) (#853). Besides `compress`, the public `SecureCompressedData::from_compressed(codec, data, original_size)` wraps bytes that `compress` did not produce in this process. It validates nothing, so `data` stays untrusted until `decompress_protected`, which enforces the limits; `original_size` is the producer's declared size, only feeds `compression_ratio()`, and is replaced by `data.len()` for `ByteCodec::None`.
+`SecureCompressor::compress(&[u8])` shall first check the input size against `max_decompressed_size`, then encode, reject encoded output larger than `max_compressed_size`, reject output whose ratio exceeds `max_ratio` with the same error `decompress_protected` would raise (no uncompressed fallback), and return `SecureCompressedData`, whose fields are private (`data()`, `original_size()`, `codec()`, computed `compression_ratio()` = original/compressed with a denominator of at least 1) (#853). Besides `compress`, the public `SecureCompressedData::from_compressed(codec, data, original_size)` wraps bytes that `compress` did not produce in this process. It validates nothing, so `data` stays untrusted until `decompress_protected`, which enforces the limits; `original_size` is the producer's declared size, only feeds `compression_ratio()`, and is replaced by `data.len()` for `ByteCodec::None`.
 Status: done.
+
+Round trip: `Ok` from `compress` implies `decompress_protected` of the same compressor succeeds (#895).
 
 ### FR-004 Protected decompress
 `decompress_protected` shall check the compressed size against `max_compressed_size`, then decode with the codec stored in the `SecureCompressedData` through `CompressionBombDetector::protect_reader` using `read_to_end`, and finally run `validate_result(compressed_len, output_len)`. A bomb or limit failure shall surface as `Error::CompressionBomb(CompressionBombError)`; corrupt codec input shall surface as `Error::Codec { operation: Decompress, .. }` (not a security error).

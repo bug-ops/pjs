@@ -300,10 +300,9 @@ async fn test_start_stream_success() {
 
     let repository = Arc::new(common::MockRepository::with_session(session));
     let event_publisher = Arc::new(common::MockEventPublisher::new());
-    let stream_store = Arc::new(common::MockStreamStore::new());
 
     use pjson_rs::infrastructure::http::axum_adapter::PjsAppState;
-    let state = PjsAppState::new(repository, event_publisher, stream_store);
+    let state = PjsAppState::new(repository, event_publisher);
     let app = create_pjs_router().with_state(state);
 
     let request = Request::builder()
@@ -373,14 +372,11 @@ async fn test_get_stream_success() {
         .create_stream(serde_json::json!({"test": "data"}).into())
         .unwrap();
 
-    let stream = session.stream(stream_id).unwrap().clone();
-
     let repository = Arc::new(common::MockRepository::with_session(session));
     let event_publisher = Arc::new(common::MockEventPublisher::new());
-    let stream_store = Arc::new(common::MockStreamStore::with_stream(stream));
 
     use pjson_rs::infrastructure::http::axum_adapter::PjsAppState;
-    let state = PjsAppState::new(repository, event_publisher, stream_store);
+    let state = PjsAppState::new(repository, event_publisher);
     let app = create_pjs_router().with_state(state);
 
     let request = Request::builder()
@@ -573,10 +569,9 @@ async fn test_get_stream_frames_success() {
 
     let repository = Arc::new(common::MockRepository::with_session(session));
     let event_publisher = Arc::new(common::MockEventPublisher::new());
-    let stream_store = Arc::new(common::MockStreamStore::new());
 
     use pjson_rs::infrastructure::http::axum_adapter::PjsAppState;
-    let state = PjsAppState::new(repository, event_publisher, stream_store);
+    let state = PjsAppState::new(repository, event_publisher);
     let app = create_pjs_router().with_state(state);
 
     let request = Request::builder()
@@ -616,10 +611,9 @@ async fn test_get_stream_frames_returns_persisted_frames() {
 
     let repository = Arc::new(common::MockRepository::with_session(session));
     let event_publisher = Arc::new(common::MockEventPublisher::new());
-    let stream_store = Arc::new(common::MockStreamStore::new());
 
     use pjson_rs::infrastructure::http::axum_adapter::PjsAppState;
-    let state = PjsAppState::new(repository, event_publisher, stream_store);
+    let state = PjsAppState::new(repository, event_publisher);
     let app = create_pjs_router().with_state(state);
 
     // Generate frames via the command endpoint.
@@ -764,7 +758,6 @@ async fn stored_user_agent(user_agent: &str) -> Option<String> {
     let state = pjson_rs::infrastructure::http::axum_adapter::PjsAppState::new(
         repository.clone(),
         Arc::new(common::MockEventPublisher::new()),
-        Arc::new(common::MockStreamStore::new()),
     );
     let request = Request::builder()
         .uri("/pjs/sessions")
@@ -848,10 +841,9 @@ mod stream_frames_stream {
 
         let repository = Arc::new(common::MockRepository::with_session(session));
         let event_publisher = Arc::new(common::MockEventPublisher::new());
-        let stream_store = Arc::new(common::MockStreamStore::new());
 
         use pjson_rs::infrastructure::http::axum_adapter::PjsAppState;
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
         let app = create_pjs_router().with_state(state);
 
         let generate = Request::builder()

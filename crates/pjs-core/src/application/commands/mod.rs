@@ -4,6 +4,7 @@ use crate::application::dto::{PriorityDto, SessionIdDto, StreamIdDto};
 use crate::domain::{
     aggregates::{ClientInfo, stream_session::SessionConfig},
     entities::stream::StreamConfig,
+    principal::Principal,
     value_objects::JsonData,
 };
 use serde::{Deserialize, Serialize};
@@ -15,6 +16,9 @@ pub struct CreateSessionCommand {
     pub config: SessionConfig,
     /// What is known about the requesting client.
     pub client: ClientInfo,
+    /// Who the session belongs to; only this principal may access it.
+    #[serde(default)]
+    pub owner: Principal,
 }
 
 /// Create new stream within a session
@@ -76,15 +80,4 @@ pub struct CancelStreamCommand {
 pub struct CloseSessionCommand {
     /// Identifier of the session to close.
     pub session_id: SessionIdDto,
-}
-
-/// Batch generate frames across multiple streams with priority
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BatchGenerateFramesCommand {
-    /// Identifier of the parent session.
-    pub session_id: SessionIdDto,
-    /// Minimum priority frames must satisfy to be emitted.
-    pub priority_threshold: PriorityDto,
-    /// Maximum total number of frames to emit across all streams.
-    pub max_frames: usize,
 }

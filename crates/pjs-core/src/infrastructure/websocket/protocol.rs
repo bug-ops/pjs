@@ -15,6 +15,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{collections::HashMap, num::NonZeroU32, time::Duration};
 
+/// WebSocket subprotocol naming version 1 of the PJS wire protocol.
+///
+/// First-party clients offer it and require the server to select it.
+pub const PJS_SUBPROTOCOL_V1: &str = "pjs.v1";
+
 /// Maximum number of characters of peer-supplied text written to one log line.
 pub(crate) const MAX_LOGGED_TEXT_CHARS: usize = 256;
 

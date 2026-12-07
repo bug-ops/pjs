@@ -67,18 +67,18 @@ Code: `parser.rs::parse`, `security.rs::validate_input_size`, `validate_json_str
 Status: done.
 
 ### FR-004 PjsParser.generateFrames
-When `generateFrames(json, minPriority)` is called, the system shall run the FR-003 validation steps, build a stream id from the fixed UUID `00000000-0000-0000-0000-000000000001`, convert `minPriority` with `Priority::new` (zero is rejected, `1..=255` accepted), and return an array of serialized domain `Frame`s: one skeleton frame, one patch frame per distinct priority at or above `minPriority` in descending order, and one completion frame.
+When `generateFrames(json, minPriority)` is called, the system shall run the FR-003 validation steps, build a stream id from the fixed UUID `00000000-0000-0000-0000-000000000001`, convert `minPriority` with `Priority::new` (zero is rejected, `1..=255` accepted), and return an array of serialized domain `Frame`s: one skeleton frame, one patch frame per distinct priority level holding values at or above `minPriority` in descending order, and one completion frame.
 Code: `parser.rs::generate_frames`, `frame_generation.rs::generate_frames`.
 Status: done.
 
 ### FR-005 Frame generation algorithm
-The system shall implement frame generation once, in `frame_generation::generate_frames`, shared by `PjsParser` and `PriorityStream`:
-1. Skeleton frame (sequence 0): same shape as the input, leaves replaced by `null` (strings), `0`, `0.0`, `false`; arrays replaced by `[]`; no value is kept verbatim by key: every key recurses and nulls leaves like any other; recursion truncated to `null` at `max_depth` (from `SecurityConfig.maxDepth`). Built by the shared domain function `pjson_rs_domain::services::skeleton`, the same one `Stream` uses (#758).
-2. Fields extracted recursively through objects and arrays up to `max_depth` for every key (`JsonPath` quoted segments address keys with `.`, `[`, `]` or the empty key), each assigned a `Priority` by `PriorityAssigner`; no field is skipped.
-3. Fields grouped by priority, priorities sorted descending; groups below `min_priority` skipped; each remaining group becomes one patch frame of `set` patches.
-3a. A non-object root (array or scalar) skips steps 2-3: after the skeleton (`[]` / `null`) it emits one patch frame at `Priority::CRITICAL` holding a single root `set` (`$`) with the whole value, exempt from `min_priority`, because indexed patches cannot create the array and the skeleton alone loses the value. The value is shipped whole, deeper than `max_depth` included: truncating a root `set` would corrupt the data, and nesting is already bounded by the `serde_json` parse recursion cap (about 128 levels) and `maxJsonSize`. `max_depth` truncation (steps 1-2) applies to object roots only.
+The system shall implement frame generation once, in `frame_generation::generate_frames`, shared by `PjsParser` and `PriorityStream`, on the domain planner `plan_patches` ([[044-domain-entities-events-priority-heuristic/spec|044]] FR-044-025) with the WASM `PriorityAssigner` as heuristic (#885, #886):
+1. Skeleton frame (sequence 0), pruned to delivered paths: a withheld value is absent, not a placeholder.
+2. Patches cover leaves, whole arrays and empty objects, each delivered once; containers are not resent. The walk is bounded by `max_depth` (from `SecurityConfig.maxDepth`).
+3. One patch frame per priority level, descending.
+3a. A non-object root follows domain semantics: it is priced by the heuristic and obeys `minPriority`; an empty-object root is a `$` patch.
 4. Completion frame last. Sequence numbers are contiguous from 0.
-Code: `frame_generation.rs` (`generate_frames`; the skeleton is `pjson_rs_domain::services::skeleton`, #758), `priority_assignment.rs` (`group_by_priority`, `sort_priorities`).
+Code: `frame_generation.rs`, `pjs-domain/src/services/patch_plan.rs`.
 Status: done.
 
 ### FR-006 Priority assignment parity with HTTP
@@ -129,7 +129,7 @@ Status: done.
 | `PjsParser` | `#[wasm_bindgen]` struct | `PriorityAssigner` + `SecurityConfig` |
 | `PriorityStream` | `#[wasm_bindgen]` struct | assigner, `min_priority: u8`, `SecurityConfig`, 3 optional callbacks |
 | `PriorityConfigBuilder` | `#[wasm_bindgen]`, `Clone` | wraps the domain `PriorityHeuristicConfig`; JS exposes tier lists and two thresholds, the other knobs stay defaults |
-| `PriorityAssigner`, `PrioritizedField` | Rust-only | `pub` for tests; `PriorityAssigner` has `new`, `with_config`, `calculate_field_priority` and `extract_prioritized_fields_with_limit` |
+| `PriorityAssigner` | Rust-only | `pub` for tests; `new`, `with_config`, `calculate_field_priority` |
 | `FrameData`, `StreamStats` | serde + `Tsify` | callback payloads |
 | `PriorityConstants` | unit struct | static getters |
 

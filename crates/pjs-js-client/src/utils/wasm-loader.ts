@@ -112,27 +112,26 @@ function evaluateEsmGlueAsCjs(
   return moduleShim.exports;
 }
 
-async function loadWasmModuleForNode(): Promise<typeof import('pjs-wasm')> {
-  // `require` is only available under CommonJS interop (Jest, CJS builds,
-  // or ESM consumers with a `require` shim). A pure-ESM Node context
-  // without one cannot resolve the on-disk package location this way.
-  if (typeof require !== 'function') {
-    throw new Error(
-      'Cannot load pjs-wasm in this Node.js environment: no CommonJS `require` is ' +
-      'available to resolve the installed package location. Loading pjs-wasm from a ' +
-      'pure-ESM Node context without CJS interop is not yet supported.'
-    );
+/** CommonJS `require` where it exists, otherwise one rooted at the ESM bundle. */
+async function nodeRequire(): Promise<NodeRequire> {
+  if (typeof require === 'function') return require;
+  if (typeof __PJS_MODULE_URL__ !== 'string') {
+    throw new Error('Cannot load pjs-wasm: neither `require` nor an ES module URL is available');
   }
+  const { createRequire } = await import('module');
+  return createRequire(__PJS_MODULE_URL__);
+}
 
+async function loadWasmModuleForNode(): Promise<typeof import('pjs-wasm')> {
   if (!cachedNodeModulePromise) {
     cachedNodeModulePromise = (async () => {
       const { readFile } = await import('fs/promises');
       const { dirname, join } = await import('path');
       const { pathToFileURL } = await import('url');
 
-      const pkgPath = require.resolve('pjs-wasm/package.json');
-      // eslint-disable-next-line @typescript-eslint/no-require-imports -- resolved at runtime from the installed package
-      const pkg = require(pkgPath) as { main?: unknown };
+      const req = await nodeRequire();
+      const pkgPath = req.resolve('pjs-wasm/package.json');
+      const pkg = req(pkgPath) as { main?: unknown };
       if (typeof pkg.main !== 'string') {
         throw new Error(`pjs-wasm's package.json has no usable "main" field (got ${JSON.stringify(pkg.main)})`);
       }
@@ -140,7 +139,7 @@ async function loadWasmModuleForNode(): Promise<typeof import('pjs-wasm')> {
       const pkgDir = dirname(pkgPath);
       const mainPath = join(pkgDir, pkg.main);
       const source = await readFile(mainPath, 'utf8');
-      const moduleExports = evaluateEsmGlueAsCjs(source, mainPath, pkgDir, pathToFileURL(mainPath).href, require);
+      const moduleExports = evaluateEsmGlueAsCjs(source, mainPath, pkgDir, pathToFileURL(mainPath).href, req);
 
       const wasmPath = join(pkgDir, pkg.main.replace(/\.js$/, '_bg.wasm'));
       cachedWasmBuffer ??= await readFile(wasmPath);

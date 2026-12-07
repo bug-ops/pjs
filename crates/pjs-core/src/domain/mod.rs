@@ -11,6 +11,7 @@ pub mod aggregates;
 pub mod config;
 pub mod macros;
 pub mod ports;
+pub mod principal;
 pub mod services;
 
 // Re-export all core domain types for convenience

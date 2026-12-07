@@ -11,13 +11,10 @@
 // Coverage target: 100%
 
 use jiff::Timestamp;
-use pjson_rs::domain::entities::stream::StreamState;
+use pjson_rs::domain::ports::OwnerFilter;
 use pjson_rs::domain::{
     config::limits::{MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET},
-    ports::repositories::{
-        FramePresence, SessionPagination, SessionQueryCriteria, SessionSortField, SortOrder,
-        StreamFilter,
-    },
+    ports::repositories::{SessionPagination, SessionQueryCriteria, SessionSortField, SortOrder},
 };
 
 // ============================================================================
@@ -95,7 +92,7 @@ fn test_sort_order_debug() {
 
 #[test]
 fn test_session_query_criteria_empty() {
-    let criteria = SessionQueryCriteria::builder()
+    let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
         .exclude_expired(false)
         .build()
         .unwrap();
@@ -107,7 +104,7 @@ fn test_session_query_criteria_empty() {
 
 #[test]
 fn test_session_query_criteria_with_states() {
-    let criteria = SessionQueryCriteria::builder()
+    let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
         .states(vec![
             pjson_rs::domain::SessionState::Active,
             pjson_rs::domain::SessionState::Closing,
@@ -122,7 +119,7 @@ fn test_session_query_criteria_with_states() {
 #[test]
 fn test_session_query_criteria_with_dates() {
     let now = Timestamp::now();
-    let criteria = SessionQueryCriteria::builder()
+    let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
         .created_after(now)
         .created_before(now)
         .exclude_expired(false)
@@ -135,7 +132,7 @@ fn test_session_query_criteria_with_dates() {
 
 #[test]
 fn test_session_query_criteria_with_stream_counts() {
-    let criteria = SessionQueryCriteria::builder()
+    let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
         .has_active_streams(true)
         .min_stream_count(1)
         .max_stream_count(10)
@@ -150,7 +147,7 @@ fn test_session_query_criteria_with_stream_counts() {
 
 #[test]
 fn test_session_query_criteria_clone() {
-    let criteria = SessionQueryCriteria::builder()
+    let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
         .states(vec![pjson_rs::domain::SessionState::Active])
         .client_info_pattern("test%".to_string())
         .exclude_expired(false)
@@ -159,51 +156,6 @@ fn test_session_query_criteria_clone() {
 
     let cloned = criteria.clone();
     assert_eq!(cloned.client_info_pattern(), Some("test%"));
-}
-
-// ============================================================================
-// StreamFilter Tests
-// ============================================================================
-
-#[test]
-fn test_stream_filter_empty() {
-    let filter = StreamFilter::builder().build().unwrap();
-
-    assert!(filter.statuses().is_none());
-    assert!(filter.has_frames().is_none());
-}
-
-#[test]
-fn test_stream_filter_with_statuses() {
-    let filter = StreamFilter::builder()
-        .statuses(vec![StreamState::Streaming, StreamState::Completed])
-        .build()
-        .unwrap();
-
-    assert_eq!(filter.statuses().unwrap().as_slice().len(), 2);
-}
-
-#[test]
-fn test_stream_filter_has_frames() {
-    let filter_with_frames = StreamFilter::builder()
-        .has_frames(FramePresence::WithFrames)
-        .build()
-        .unwrap();
-
-    assert_eq!(
-        filter_with_frames.has_frames(),
-        Some(FramePresence::WithFrames)
-    );
-
-    let filter_without_frames = StreamFilter::builder()
-        .has_frames(FramePresence::WithoutFrames)
-        .build()
-        .unwrap();
-
-    assert_eq!(
-        filter_without_frames.has_frames(),
-        Some(FramePresence::WithoutFrames)
-    );
 }
 
 // ============================================================================
@@ -235,14 +187,6 @@ fn test_pagination_type_safety() {
     takes_pagination(p);
 }
 
-#[test]
-fn test_stream_filter_type_safety() {
-    fn takes_filter(_filter: StreamFilter) {}
-
-    let f = StreamFilter::builder().build().unwrap();
-    takes_filter(f);
-}
-
 // ============================================================================
 // Integration Tests
 // ============================================================================
@@ -260,19 +204,4 @@ fn test_pagination_with_sorting() {
 
     assert_eq!(start, 0);
     assert_eq!(end, 20);
-}
-
-#[test]
-fn test_stream_filter_combination() {
-    let filter = StreamFilter::builder()
-        .statuses(vec![StreamState::Streaming, StreamState::Preparing])
-        .created_after(Timestamp::now())
-        .has_frames(FramePresence::WithFrames)
-        .build()
-        .unwrap();
-
-    // All filters should be set
-    assert!(filter.statuses().is_some());
-    assert!(filter.created_after().is_some());
-    assert!(filter.has_frames().is_some());
 }

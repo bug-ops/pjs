@@ -1,6 +1,6 @@
 //! Shared test-only mocks for domain ports.
 //!
-//! Holds the no-op event publisher and stream store, and consolidates the `StreamRepositoryGat` mock previously duplicated across
+//! Holds the no-op event publisher, and consolidates the `StreamRepositoryGat` mock previously duplicated across
 //! the unit test modules of `application::handlers::command_handlers`,
 //! `application::handlers::query_handlers`, and `infrastructure::http::axum_adapter`
 //! (#478). Not used by the `tests/` integration-test target, which is a
@@ -8,14 +8,14 @@
 
 use crate::domain::{
     DomainError, DomainResult,
-    aggregates::StreamSession,
-    entities::{Frame, Stream, stream::StreamConfig},
+    aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
+    entities::{Frame, stream::StreamConfig},
     events::DomainEvent,
     ports::{
-        EventPublisherGat, PriorityDistribution, SessionHealthSnapshot, SessionPagination,
-        SessionQueryCriteria, SessionQueryResult, SessionSortField, SortOrder, StreamFilter,
-        StreamRepositoryGat, StreamStatistics, StreamStoreGat, StreamTransition,
+        EventPublisherGat, SessionPagination, SessionQueryCriteria, SessionQueryResult,
+        SessionSortField, SortOrder, StreamRepositoryGat,
     },
+    principal::Principal,
     value_objects::{JsonData, Priority, SessionId, StreamId},
 };
 use std::collections::HashMap;
@@ -44,6 +44,14 @@ impl MockRepository {
 impl StreamRepositoryGat for MockRepository {
     async fn find_session(&self, session_id: SessionId) -> DomainResult<Option<StreamSession>> {
         Ok(self.sessions.lock().get(&session_id).cloned())
+    }
+
+    async fn session_owner(&self, session_id: SessionId) -> DomainResult<Option<Principal>> {
+        Ok(self
+            .sessions
+            .lock()
+            .get(&session_id)
+            .map(|session| session.owner().clone()))
     }
 
     async fn save_session(&self, session: StreamSession) -> DomainResult<()> {
@@ -104,20 +112,46 @@ impl StreamRepositoryGat for MockRepository {
         Ok(session.take_events().into_iter().collect())
     }
 
-    async fn generate_stream_frames_atomic(
+    async fn begin_stream_delivery_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
         priority_threshold: Priority,
         max_frames: std::num::NonZeroUsize,
-    ) -> DomainResult<(Vec<Frame>, Vec<DomainEvent>)> {
+    ) -> DomainResult<StreamDelivery> {
+        let claim = self
+            .sessions
+            .lock()
+            .get_mut(&session_id)
+            .ok_or_else(|| DomainError::SessionNotFound(format!("Session {session_id} not found")))?
+            .claim_delivery(stream_id, std::time::Instant::now())?;
+        claim.prepare(priority_threshold, max_frames)
+    }
+
+    async fn complete_stream_delivery_atomic(
+        &self,
+        session_id: SessionId,
+        delivery: StreamDelivery,
+    ) -> DomainResult<Result<(Vec<Frame>, Vec<DomainEvent>), CompleteRejected>> {
         let mut sessions = self.sessions.lock();
-        let session = sessions.get_mut(&session_id).ok_or_else(|| {
-            DomainError::SessionNotFound(format!("Session {session_id} not found"))
-        })?;
-        let plan = session.plan_stream_frames(stream_id, priority_threshold)?;
-        let frames = session.commit_stream_frames(stream_id, plan, max_frames)?;
-        Ok((frames, session.take_events().into_iter().collect()))
+        let Some(session) = sessions.get_mut(&session_id) else {
+            return Ok(Err(CompleteRejected::StreamNotDeliverable));
+        };
+        Ok(session
+            .complete_delivery(delivery)
+            .map(|frames| (frames, session.take_events().into_iter().collect())))
+    }
+
+    async fn abandon_stream_delivery_atomic(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+        epoch: DeliveryEpoch,
+    ) -> DomainResult<()> {
+        if let Some(session) = self.sessions.lock().get_mut(&session_id) {
+            session.abandon_delivery(stream_id, epoch);
+        }
+        Ok(())
     }
 
     async fn stream_exists(
@@ -130,21 +164,6 @@ impl StreamRepositoryGat for MockRepository {
             .lock()
             .get(&session_id)
             .is_some_and(|session| session.stream(stream_id).is_some()))
-    }
-
-    async fn batch_generate_frames_atomic(
-        &self,
-        session_id: SessionId,
-        priority_threshold: Priority,
-        max_frames: usize,
-    ) -> DomainResult<(Vec<Frame>, Vec<DomainEvent>)> {
-        let mut sessions = self.sessions.lock();
-        let session = sessions.get_mut(&session_id).ok_or_else(|| {
-            DomainError::SessionNotFound(format!("Session {session_id} not found"))
-        })?;
-        let extracted = session.extract_prioritized_patches_for_active_streams(priority_threshold);
-        let frames = session.commit_priority_frames(extracted, max_frames)?;
-        Ok((frames, session.take_events().into_iter().collect()))
     }
 
     async fn close_session_atomic(&self, session_id: SessionId) -> DomainResult<Vec<DomainEvent>> {
@@ -161,8 +180,17 @@ impl StreamRepositoryGat for MockRepository {
         Ok(())
     }
 
-    async fn find_active_sessions(&self) -> DomainResult<Vec<StreamSession>> {
-        Ok(self.sessions.lock().values().cloned().collect())
+    async fn find_sessions(
+        &self,
+        criteria: SessionQueryCriteria,
+    ) -> DomainResult<Vec<StreamSession>> {
+        Ok(self
+            .sessions
+            .lock()
+            .values()
+            .filter(|session| criteria.matches(session))
+            .cloned()
+            .collect())
     }
 
     async fn find_sessions_by_criteria(
@@ -211,21 +239,6 @@ impl StreamRepositoryGat for MockRepository {
         })
     }
 
-    async fn get_session_health(
-        &self,
-        session_id: SessionId,
-    ) -> DomainResult<SessionHealthSnapshot> {
-        Ok(SessionHealthSnapshot {
-            session_id,
-            is_healthy: true,
-            active_streams: 0,
-            total_frames: 0,
-            last_activity: jiff::Timestamp::now(),
-            error_rate: 0.0,
-            metrics: HashMap::new(),
-        })
-    }
-
     async fn session_exists(&self, session_id: SessionId) -> DomainResult<bool> {
         Ok(self.sessions.lock().contains_key(&session_id))
     }
@@ -241,50 +254,5 @@ impl EventPublisherGat for NoopEventPublisher {
 
     async fn publish_batch(&self, _: Vec<DomainEvent>) -> DomainResult<()> {
         Ok(())
-    }
-}
-
-/// Stream store that holds nothing.
-pub(crate) struct NoopStreamStore;
-
-impl StreamStoreGat for NoopStreamStore {
-    async fn store_stream(&self, _: Stream) -> DomainResult<()> {
-        Ok(())
-    }
-
-    async fn get_stream(&self, _: StreamId) -> DomainResult<Option<Stream>> {
-        Ok(None)
-    }
-
-    async fn delete_stream(&self, _: StreamId) -> DomainResult<()> {
-        Ok(())
-    }
-
-    async fn list_streams_for_session(&self, _: SessionId) -> DomainResult<Vec<Stream>> {
-        Ok(vec![])
-    }
-
-    async fn find_streams_by_session(
-        &self,
-        _: SessionId,
-        _: StreamFilter,
-    ) -> DomainResult<Vec<Stream>> {
-        Ok(vec![])
-    }
-
-    async fn update_stream_status(&self, _: StreamId, _: StreamTransition) -> DomainResult<()> {
-        Ok(())
-    }
-
-    async fn get_stream_statistics(&self, _: StreamId) -> DomainResult<StreamStatistics> {
-        Ok(StreamStatistics {
-            total_frames: 0,
-            total_bytes: 0,
-            priority_distribution: PriorityDistribution::default(),
-            avg_frame_size: 0.0,
-            creation_time: jiff::Timestamp::now(),
-            completion_time: None,
-            processing_duration: None,
-        })
     }
 }

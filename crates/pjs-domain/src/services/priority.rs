@@ -41,7 +41,7 @@
 //! ```
 
 use crate::value_objects::{JsonData, JsonPath, PathSegment, Priority};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
 
 /// Tunable parameters for the priority heuristic.
 ///
@@ -78,29 +78,11 @@ pub struct PriorityHeuristicConfig {
 impl Default for PriorityHeuristicConfig {
     fn default() -> Self {
         Self {
-            critical_fields: to_strings(&[
-                "id", "uuid", "status", "state", "error", "type", "kind",
-            ]),
-            high_fields: to_strings(&[
-                "name",
-                "title",
-                "label",
-                "email",
-                "username",
-                "description",
-                "message",
-            ]),
-            medium_fields: to_strings(&["content", "body", "value", "data"]),
-            low_fields: to_strings(&["created_at", "updated_at", "version", "metadata"]),
-            background_fields: to_strings(&[
-                "analytics",
-                "debug",
-                "trace",
-                "logs",
-                "history",
-                "comments",
-                "reviews",
-            ]),
+            critical_fields: default_fields(Priority::CRITICAL),
+            high_fields: default_fields(Priority::HIGH),
+            medium_fields: default_fields(Priority::MEDIUM),
+            low_fields: default_fields(Priority::LOW),
+            background_fields: default_fields(Priority::BACKGROUND),
             large_array_threshold: 100,
             mid_array_threshold: 10,
             large_string_threshold: 1000,
@@ -148,8 +130,54 @@ impl PriorityHeuristicConfig {
     }
 }
 
-fn to_strings(items: &[&str]) -> Vec<String> {
-    items.iter().map(|s| (*s).to_string()).collect()
+/// The default field-name rules, sorted by name for binary search.
+const DEFAULT_FIELDS: [(&str, Priority); 29] = [
+    ("analytics", Priority::BACKGROUND),
+    ("body", Priority::MEDIUM),
+    ("comments", Priority::BACKGROUND),
+    ("content", Priority::MEDIUM),
+    ("created_at", Priority::LOW),
+    ("data", Priority::MEDIUM),
+    ("debug", Priority::BACKGROUND),
+    ("description", Priority::HIGH),
+    ("email", Priority::HIGH),
+    ("error", Priority::CRITICAL),
+    ("history", Priority::BACKGROUND),
+    ("id", Priority::CRITICAL),
+    ("kind", Priority::CRITICAL),
+    ("label", Priority::HIGH),
+    ("logs", Priority::BACKGROUND),
+    ("message", Priority::HIGH),
+    ("metadata", Priority::LOW),
+    ("name", Priority::HIGH),
+    ("reviews", Priority::BACKGROUND),
+    ("state", Priority::CRITICAL),
+    ("status", Priority::CRITICAL),
+    ("title", Priority::HIGH),
+    ("trace", Priority::BACKGROUND),
+    ("type", Priority::CRITICAL),
+    ("updated_at", Priority::LOW),
+    ("username", Priority::HIGH),
+    ("uuid", Priority::CRITICAL),
+    ("value", Priority::MEDIUM),
+    ("version", Priority::LOW),
+];
+
+fn default_fields(tier: Priority) -> Vec<String> {
+    DEFAULT_FIELDS
+        .iter()
+        .filter(|(_, priority)| *priority == tier)
+        .map(|(name, _)| (*name).to_string())
+        .collect()
+}
+
+/// Case-insensitive lookup of `key` in [`DEFAULT_FIELDS`].
+fn default_tier(key: &str) -> Option<Priority> {
+    let lowercase = || key.bytes().map(|byte| byte.to_ascii_lowercase());
+    DEFAULT_FIELDS
+        .binary_search_by(|(name, _)| name.bytes().cmp(lowercase()))
+        .ok()
+        .map(|index| DEFAULT_FIELDS[index].1)
 }
 
 fn push_unique(dest: &mut Vec<String>, value: String) {
@@ -248,7 +276,30 @@ pub fn compute_root_member_priority(
     rank(config, Some(key), 1, shape)
 }
 
-/// The heuristic behind both entry points: `key` is the last segment when it
+/// [`compute_root_member_priority`] with [`PriorityHeuristicConfig::default`],
+/// looking the key up once instead of scanning every configured field name.
+///
+/// The fast path for planners that rank every root entry with the default rules;
+/// a custom configuration goes through [`compute_root_member_priority`].
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs_domain::services::priority::{ValueShape, compute_default_root_member_priority};
+/// use pjson_rs_domain::value_objects::Priority;
+///
+/// assert_eq!(
+///     compute_default_root_member_priority("ID", ValueShape::Scalar),
+///     Priority::CRITICAL,
+/// );
+/// ```
+pub fn compute_default_root_member_priority(key: &str, shape: ValueShape) -> Priority {
+    static THRESHOLDS: LazyLock<PriorityHeuristicConfig> =
+        LazyLock::new(PriorityHeuristicConfig::default);
+    default_tier(key).unwrap_or_else(|| fallback(&THRESHOLDS, 1, shape))
+}
+
+/// The heuristic behind the configurable entry points: `key` is the last segment when it
 /// is an object key, `depth` the segment count.
 fn rank(
     config: &PriorityHeuristicConfig,
@@ -273,7 +324,11 @@ fn rank(
             }
         }
     }
+    fallback(config, depth, shape)
+}
 
+/// Priority of a value whose key matches no rule.
+fn fallback(config: &PriorityHeuristicConfig, depth: usize, shape: ValueShape) -> Priority {
     let mut priority = Priority::MEDIUM;
     match depth {
         0 | 1 => priority = priority.increase_by(20),
@@ -378,6 +433,37 @@ mod tests {
                 assert_eq!(
                     compute_root_member_priority(&cfg, key, shape),
                     compute_priority(&cfg, &path, shape),
+                    "{key:?} {shape:?}"
+                );
+            }
+        }
+    }
+
+    fn mixed_case(name: &str) -> String {
+        let upper_odd = |(i, c): (usize, char)| match i % 2 {
+            0 => c,
+            _ => c.to_ascii_uppercase(),
+        };
+        name.chars().enumerate().map(upper_odd).collect()
+    }
+
+    #[test]
+    fn default_lookup_matches_the_configured_scan() {
+        assert!(DEFAULT_FIELDS.is_sorted_by(|a, b| a.0 < b.0));
+        let config = PriorityHeuristicConfig::default();
+        let names = DEFAULT_FIELDS.iter().map(|(name, _)| *name);
+        let keys = names
+            .clone()
+            .map(str::to_string)
+            .chain(names.clone().map(str::to_ascii_uppercase))
+            .chain(names.clone().map(mixed_case))
+            .chain(names.map(|name| format!("{name}x")))
+            .chain(["", "a", "zzz", "é"].map(str::to_string));
+        for key in keys {
+            for shape in [ValueShape::Scalar, ValueShape::String { len: 2000 }] {
+                assert_eq!(
+                    compute_default_root_member_priority(&key, shape),
+                    compute_root_member_priority(&config, &key, shape),
                     "{key:?} {shape:?}"
                 );
             }

@@ -42,6 +42,8 @@ export default {
   setupFilesAfterEnv: ['<rootDir>/tests/setup.ts'],
   
   // Coverage configuration
+  // The default babel provider loads test-exclude, which breaks under the `glob` override.
+  coverageProvider: 'v8',
   collectCoverageFrom: [
     'src/**/*.{ts,js}',
     '!src/**/*.d.ts',

@@ -49,7 +49,7 @@ verified: 2026-12-07
 ## Functional Requirements: compression bomb
 
 ### FR-001 Configuration and presets
-`CompressionBombConfig { max_ratio: f64, max_decompressed_size, max_compressed_size, max_compression_depth, check_interval_bytes }` (serde `Serialize + Deserialize`). Defaults: ratio 300.0, 100 MiB, 100 MiB, depth 3, interval 64 KiB. Presets: `high_security` (20.0, 10 MiB, 10 MiB, depth 2, 32 KiB), `low_memory` (50.0, 5 MiB, 5 MiB, 2, 16 KiB), `high_throughput` (1000.0, 500 MiB, 500 MiB, 5, 128 KiB).
+`CompressionBombConfig { max_ratio: CompressionRatio, max_decompressed_size, max_compressed_size, max_compression_depth, check_interval_bytes }` (serde `Serialize + Deserialize`). `CompressionRatio` is finite and at least 1.0 (`new -> Result<_, InvalidCompressionRatio>`, validated on deserialize); one `check` rule serves compression, streaming and final decompression checks, and `Error::CompressionBomb` names the tripped limit (#896, #895). Defaults: ratio 300.0, 100 MiB, 100 MiB, depth 3, interval 64 KiB. Presets: `high_security` (20.0, 10 MiB, 10 MiB, depth 2, 32 KiB), `low_memory` (50.0, 5 MiB, 5 MiB, 2, 16 KiB), `high_throughput` (1000.0, 500 MiB, 500 MiB, 5, 128 KiB).
 Status: done.
 
 ### FR-002 Pre-decompression gate
@@ -141,7 +141,7 @@ Status: done.
 ## Open Questions
 
 1. Resolved by #821: the unread `SecurityConfig.network` rate-limit and compression-bomb copies were removed.
-2. `CompressionBombConfig` is not validated (its `validate()` was removed with the unread copy, #821): `CompressionBombDetector::new` accepts, for example, a NaN `max_ratio`. `RateLimitConfig` is also `Deserialize`-able with no validation.
+2. `CompressionBombConfig` is not validated (its `validate()` was removed with the unread copy, #821): its size and depth fields are unchecked (`max_ratio` is typed). `RateLimitConfig` is also `Deserialize`-able with no validation.
 3. Resolved by #599: `CompressionBombError` is carried typed inside `Error::CompressionBomb`.
 4. `CompressionBombDetector` has one production caller: `InMemoryDictionaryStore` uses `validate_pre_decompression` as a dictionary size gate. `SecureCompressor` decode paths have none ([[049-secure-byte-compression/spec|spec 049]]).
 5. `RateLimitConfig.write_timeout` lives in the rate-limit config but is a WebSocket sink concern; since #703 the WebSocket module reuses `DEFAULT_WRITE_TIMEOUT` instead of an independent constant. The HTTP middleware uses this `RateLimitConfig` directly (the duplicate HTTP type was removed in #704).

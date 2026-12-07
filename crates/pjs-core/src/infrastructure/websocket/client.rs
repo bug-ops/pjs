@@ -1,12 +1,16 @@
 //! WebSocket client implementation for PJS streaming
 
 #[cfg(feature = "websocket-client")]
-use super::{Framing, StreamOptions, WriteFailure, WsMessage};
+use super::{Framing, PJS_SUBPROTOCOL_V1, StreamOptions, WriteFailure, WsMessage};
+use super::{
+    tls::{self, TrustRoots},
+    upgrade::{ConnectError, ConnectTimeout, CredentialTransport, UpgradeCredential},
+};
 use crate::{
     Error as PjsError, Result as PjsResult,
     config::ConfigError,
     domain::{PathSegment, SessionId},
-    error::{ErrorChain, FrameSequenceError, LimitKind},
+    error::{BoxError, ErrorChain, FrameSequenceError, LimitKind},
     infrastructure::bounded_channel::{ByteBoundedSender, Envelope, byte_bounded_channel},
     json_tree::resolve,
 };
@@ -20,10 +24,18 @@ use std::{
     sync::Arc,
     time::{Duration, Instant},
 };
-use tokio::sync::{RwLock, mpsc};
+use tokio::{
+    net::TcpStream,
+    sync::{OnceCell, RwLock, mpsc},
+};
 use tokio_tungstenite::{
-    connect_async_with_config,
-    tungstenite::{Error as WsError, Message, protocol::WebSocketConfig},
+    Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
+    tungstenite::{
+        Error as WsError, Message,
+        client::IntoClientRequest,
+        http::{HeaderValue, header::SEC_WEBSOCKET_PROTOCOL},
+        protocol::WebSocketConfig,
+    },
 };
 use tracing::{debug, error, info, warn};
 
@@ -155,6 +167,8 @@ pub struct WebSocketClientConfig {
     /// footprint is `max_sessions` x `max_session_bytes` x ~16. A frame that
     /// would exceed the limit is rejected and its session is dropped.
     pub max_session_bytes: NonZeroUsize,
+    /// Deadline for establishing a connection (TCP, TLS and upgrade).
+    pub connect_timeout: ConnectTimeout,
 }
 
 impl Default for WebSocketClientConfig {
@@ -165,6 +179,7 @@ impl Default for WebSocketClientConfig {
             max_sessions: DEFAULT_MAX_SESSIONS,
             session_idle_ttl: SessionIdleTtl::default(),
             max_session_bytes: DEFAULT_MAX_SESSION_BYTES,
+            connect_timeout: ConnectTimeout::default(),
         }
     }
 }
@@ -185,6 +200,11 @@ pub struct PjsWebSocketClient {
     message_tx: ByteBoundedSender<String>,
     message_rx: ReceiverSlot,
     write_timeout: Duration,
+    credential: Option<UpgradeCredential>,
+    credential_transport: CredentialTransport,
+    trust_roots: TrustRoots,
+    /// Built on the first `wss` connection and reused afterwards.
+    tls: OnceCell<Arc<rustls::ClientConfig>>,
 }
 
 type ClientSessions = Arc<RwLock<HashMap<SessionId, ClientStreamSession>>>;
@@ -551,6 +571,27 @@ fn redacted_url(url: &Url) -> String {
     redacted.into()
 }
 
+/// Rejects URL schemes other than `ws` and `wss`.
+#[derive(Debug, thiserror::Error)]
+#[error("URL scheme must be ws or wss")]
+struct UnsupportedScheme;
+
+/// Keeps the transport error as the source, except that a TLS failure is
+/// surfaced as [`ConnectError::TlsHandshake`] so callers can downcast to it.
+fn connect_cause(error: WsError) -> BoxError {
+    match error {
+        WsError::Io(io) => match io
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<rustls::Error>())
+        {
+            Some(tls) => Box::new(ConnectError::TlsHandshake(Box::new(tls.clone()))),
+            None => Box::new(WsError::Io(io)),
+        },
+        WsError::Tls(tls) => Box::new(ConnectError::TlsHandshake(Box::new(tls))),
+        other => Box::new(other),
+    }
+}
+
 /// Reads server messages and applies them until the server closes the socket.
 ///
 /// # Errors
@@ -618,9 +659,17 @@ where
 }
 
 impl PjsWebSocketClient {
-    /// Create new WebSocket client
+    /// Creates a client for a `ws://` or `wss://` URL.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PjsError::InvalidUrl`] if the URL cannot be parsed or has
+    /// another scheme.
     pub fn new(url: impl AsRef<str>) -> PjsResult<Self> {
         let url = Url::parse(url.as_ref()).map_err(|e| PjsError::InvalidUrl(Box::new(e)))?;
+        if !matches!(url.scheme(), "ws" | "wss") {
+            return Err(PjsError::InvalidUrl(Box::new(UnsupportedScheme)));
+        }
 
         let (message_tx, message_rx) =
             byte_bounded_channel(MESSAGE_QUEUE_CAPACITY, MAX_QUEUED_MESSAGE_BYTES);
@@ -632,6 +681,10 @@ impl PjsWebSocketClient {
             message_tx,
             message_rx: Arc::new(Mutex::new(Some(Outbox::new(message_rx)))),
             write_timeout: DEFAULT_WRITE_TIMEOUT,
+            credential: None,
+            credential_transport: CredentialTransport::default(),
+            trust_roots: TrustRoots::default(),
+            tls: OnceCell::new(),
         })
     }
 
@@ -692,6 +745,92 @@ impl PjsWebSocketClient {
         self
     }
 
+    /// Sends `credential` in a header of every upgrade request.
+    ///
+    /// Redirects are not followed, so the credential reaches only this URL.
+    #[must_use]
+    pub fn with_credential(mut self, credential: UpgradeCredential) -> Self {
+        self.credential = Some(credential);
+        self
+    }
+
+    /// Chooses which connections may carry the credential; the default is
+    /// [`CredentialTransport::TlsOrLoopback`].
+    #[must_use]
+    pub fn with_credential_transport(mut self, transport: CredentialTransport) -> Self {
+        self.credential_transport = transport;
+        self
+    }
+
+    /// Chooses the trust anchors of `wss://` connections; the default is
+    /// [`TrustRoots::Platform`].
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use pjson_rs::infrastructure::websocket::{CustomRoots, PjsWebSocketClient, TrustRoots};
+    ///
+    /// let roots = CustomRoots::from_pem(&std::fs::read("ca.pem")?)?;
+    /// let client = PjsWebSocketClient::new("wss://internal.example/ws")?
+    ///     .with_trust_roots(TrustRoots::Custom(roots));
+    /// # let _ = client;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_trust_roots(mut self, roots: TrustRoots) -> Self {
+        self.trust_roots = roots;
+        self.tls = OnceCell::new();
+        self
+    }
+
+    /// The TLS connector for `wss`; `None` for `ws`.
+    async fn connector(&self) -> Result<Option<Connector>, BoxError> {
+        if self.url.scheme() != "wss" {
+            return Ok(None);
+        }
+        let config = self
+            .tls
+            .get_or_try_init(|| async {
+                let roots = self.trust_roots.clone();
+                tokio::task::spawn_blocking(move || tls::client_config(&roots))
+                    .await?
+                    .map_err(|e| BoxError::from(ConnectError::TlsSetup(e)))
+            })
+            .await?;
+        Ok(Some(Connector::Rustls(Arc::clone(config))))
+    }
+
+    /// Performs TCP connect, TLS and the `pjs.v1` upgrade.
+    async fn open(&self) -> Result<WebSocketStream<MaybeTlsStream<TcpStream>>, BoxError> {
+        let mut request = self.url.as_str().into_client_request()?;
+        let headers = request.headers_mut();
+        headers.insert(
+            SEC_WEBSOCKET_PROTOCOL,
+            HeaderValue::from_static(PJS_SUBPROTOCOL_V1),
+        );
+        if let Some(credential) = &self.credential {
+            if !self.credential_transport.permits(&self.url) {
+                return Err(ConnectError::PlaintextCredential.into());
+            }
+            let (name, value) = credential
+                .header()
+                .map_err(|e| ConnectError::InvalidCredential(Box::new(e)))?;
+            headers.insert(name, value);
+        }
+        let connector = self.connector().await?;
+        let deadline = self.config.connect_timeout.as_duration();
+        let handshake = connect_async_tls_with_config(
+            request,
+            Some(self.config.websocket_config()),
+            false,
+            connector,
+        );
+        match tokio::time::timeout(deadline, handshake).await {
+            Ok(result) => result.map(|(stream, _)| stream).map_err(connect_cause),
+            Err(_) => Err(ConnectError::TimedOut(deadline).into()),
+        }
+    }
+
     /// Drives one connection to the server until it ends.
     ///
     /// The returned future completes only when the connection is over: the
@@ -707,10 +846,16 @@ impl PjsWebSocketClient {
     /// by `request_stream`) are sent on the next connection. Only one
     /// connection can be active at a time.
     ///
+    /// The upgrade offers the `pjs.v1` subprotocol and fails unless the server
+    /// selects it. A `wss://` URL requires TLS 1.3 and a verified certificate;
+    /// there is no fallback to plaintext.
+    ///
     /// # Errors
     ///
     /// Returns [`PjsError::AlreadyConnected`] if a connection is already
-    /// active, [`PjsError::ConnectionFailed`] if the handshake fails,
+    /// active, [`PjsError::ConnectionFailed`] if the handshake fails or does not
+    /// finish within [`WebSocketClientConfig::connect_timeout`] (see
+    /// [`ConnectError`] for client-side causes),
     /// [`PjsError::WriteTimeout`] if a write times out, or
     /// [`PjsError::Transport`] if a write fails or the connection is aborted by
     /// a transport error (including a message or frame exceeding the
@@ -745,16 +890,13 @@ impl PjsWebSocketClient {
 
         info!(url = %redacted_url(&self.url), "Connecting to WebSocket server");
 
-        let (ws_stream, _) = connect_async_with_config(
-            self.url.as_str(),
-            Some(self.config.websocket_config()),
-            false,
-        )
-        .await
-        .map_err(|e| PjsError::ConnectionFailed {
-            url: redacted_url(&self.url),
-            source: Box::new(e),
-        })?;
+        let ws_stream = self
+            .open()
+            .await
+            .map_err(|source| PjsError::ConnectionFailed {
+                url: redacted_url(&self.url),
+                source,
+            })?;
 
         info!("WebSocket connection established");
 

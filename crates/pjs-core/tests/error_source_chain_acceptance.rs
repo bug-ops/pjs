@@ -26,6 +26,7 @@ use pjson_rs::error::SessionIdViolation;
 use pjson_rs::infrastructure::websocket::{CreateSessionError, PjsWebSocketClient};
 use pjson_rs::parser::partial::{JiterConfig, JiterPartialParser, PartialJsonParser};
 use pjson_rs::security::{CompressionBombError, SecurityValidator};
+use pjson_rs::{CompressionBombConfig, CompressionBombDetector, CompressionRatio};
 use tokio::net::TcpListener;
 
 fn assert_send_sync_static<T: Send + Sync + 'static>() {}
@@ -151,12 +152,15 @@ fn test_partial_parser_invalid_json_exposes_jiter_source() {
 
 #[test]
 fn test_decompress_protected_ratio_bomb_is_compression_bomb_error() {
-    let compressor = SecureCompressor::with_default_security(ByteCodec::Gzip);
-    let bomb = compressor
+    let permissive = CompressionBombDetector::new(CompressionBombConfig {
+        max_ratio: CompressionRatio::new(100_000.0).expect("a valid ratio"),
+        ..Default::default()
+    });
+    let bomb = SecureCompressor::new(permissive, ByteCodec::Gzip)
         .compress(&vec![0u8; 8 * 1024 * 1024])
         .expect("zeros compress");
 
-    let error = compressor
+    let error = SecureCompressor::with_default_security(ByteCodec::Gzip)
         .decompress_protected(&bomb)
         .expect_err("a ratio far above 300x must be refused");
 

@@ -12,7 +12,6 @@
 
 use pjson_rs_domain::services::{PriorityHeuristicConfig, ValueShape, compute_priority};
 use pjson_rs_domain::value_objects::{JsonData, JsonPath, Priority};
-use std::collections::HashMap;
 
 /// Priority assignment engine for JSON data.
 ///
@@ -42,65 +41,9 @@ impl PriorityAssigner {
         compute_priority(&self.heuristic, path, ValueShape::from(value))
     }
 
-    /// Extract every field with its priority, walking objects recursively up
-    /// to `max_depth`.
-    pub fn extract_prioritized_fields_with_limit(
-        &self,
-        data: &JsonData,
-        max_depth: usize,
-    ) -> Vec<PrioritizedField> {
-        let mut fields = Vec::new();
-        self.extract_fields_recursive(data, &JsonPath::root(), &mut fields, 0, max_depth);
-        fields
-    }
-
-    fn extract_fields_recursive(
-        &self,
-        data: &JsonData,
-        current_path: &JsonPath,
-        fields: &mut Vec<PrioritizedField>,
-        current_depth: usize,
-        max_depth: usize,
-    ) {
-        if current_depth >= max_depth {
-            return;
-        }
-
-        match data {
-            JsonData::Object(map) => {
-                for (key, value) in map {
-                    let field_path = current_path.append_key(key);
-                    let priority = self.calculate_field_priority(&field_path, value);
-
-                    fields.push(PrioritizedField {
-                        path: field_path.clone(),
-                        priority,
-                        value: value.clone(),
-                    });
-
-                    self.extract_fields_recursive(
-                        value,
-                        &field_path,
-                        fields,
-                        current_depth + 1,
-                        max_depth,
-                    );
-                }
-            }
-            JsonData::Array(arr) => {
-                for (index, item) in arr.iter().enumerate() {
-                    let indexed_path = current_path.append_index(index);
-                    self.extract_fields_recursive(
-                        item,
-                        &indexed_path,
-                        fields,
-                        current_depth + 1,
-                        max_depth,
-                    );
-                }
-            }
-            _ => {}
-        }
+    /// The heuristic to plan a whole document with.
+    pub(crate) fn heuristic(&self) -> &PriorityHeuristicConfig {
+        &self.heuristic
     }
 }
 
@@ -110,50 +53,10 @@ impl Default for PriorityAssigner {
     }
 }
 
-/// A field paired with its assigned priority and value, returned by
-/// [`PriorityAssigner::extract_prioritized_fields_with_limit`].
-#[derive(Debug, Clone)]
-pub struct PrioritizedField {
-    /// JSON path to the field.
-    pub path: JsonPath,
-    /// Computed priority for the field.
-    pub priority: Priority,
-    /// Value at this path (cloned at extraction time).
-    pub value: JsonData,
-}
-
-/// Group prioritized fields by their priority level.
-pub fn group_by_priority(
-    fields: Vec<PrioritizedField>,
-) -> HashMap<Priority, Vec<PrioritizedField>> {
-    let mut groups: HashMap<Priority, Vec<PrioritizedField>> = HashMap::with_capacity(5);
-
-    let avg_fields_per_priority = if fields.len() < 3 {
-        fields.len()
-    } else {
-        fields.len() / 3
-    };
-
-    for field in fields {
-        groups
-            .entry(field.priority)
-            .or_insert_with(|| Vec::with_capacity(avg_fields_per_priority))
-            .push(field);
-    }
-
-    groups
-}
-
-/// Sort priorities from highest to lowest.
-pub fn sort_priorities(priorities: Vec<Priority>) -> Vec<Priority> {
-    let mut sorted = priorities;
-    sorted.sort_by(|a, b| b.cmp(a));
-    sorted
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
 
     #[test]
     fn default_config_creation() {
@@ -210,61 +113,5 @@ mod tests {
         let value = JsonData::Object(HashMap::new());
         let priority = assigner.calculate_field_priority(&path, &value);
         assert!(priority < Priority::MEDIUM);
-    }
-
-    #[test]
-    fn extract_prioritized_fields_round_trip() {
-        let assigner = PriorityAssigner::new();
-
-        let mut obj = HashMap::new();
-        obj.insert("id".to_string(), JsonData::Integer(1));
-        obj.insert("name".to_string(), JsonData::String("Test".to_string()));
-        let data = JsonData::Object(obj);
-
-        let fields = assigner
-            .extract_prioritized_fields_with_limit(&data, crate::security::DEFAULT_MAX_DEPTH);
-        assert_eq!(fields.len(), 2);
-
-        let id_field = fields
-            .iter()
-            .find(|f| f.path.to_string() == "$.id")
-            .expect("id field present");
-        assert_eq!(id_field.priority, Priority::CRITICAL);
-
-        let name_field = fields
-            .iter()
-            .find(|f| f.path.to_string() == "$.name")
-            .expect("name field present");
-        assert_eq!(name_field.priority, Priority::HIGH);
-    }
-
-    fn field(priority: Priority, text: &str) -> PrioritizedField {
-        PrioritizedField {
-            path: JsonPath::root(),
-            priority,
-            value: JsonData::String(text.to_string()),
-        }
-    }
-
-    #[test]
-    fn group_by_priority_buckets_correctly() {
-        let fields = vec![
-            field(Priority::HIGH, "a"),
-            field(Priority::HIGH, "b"),
-            field(Priority::LOW, "c"),
-        ];
-
-        let groups = group_by_priority(fields);
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups.get(&Priority::HIGH).unwrap().len(), 2);
-        assert_eq!(groups.get(&Priority::LOW).unwrap().len(), 1);
-    }
-
-    #[test]
-    fn sort_priorities_descending() {
-        let priorities = vec![Priority::LOW, Priority::CRITICAL, Priority::MEDIUM];
-        let sorted = sort_priorities(priorities);
-        assert_eq!(sorted[0], Priority::CRITICAL);
-        assert_eq!(sorted[2], Priority::LOW);
     }
 }

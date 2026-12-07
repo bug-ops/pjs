@@ -8,16 +8,19 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
+mod websocket_support;
+
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use websocket_support::accept_pjs;
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tokio::time::timeout;
-use tokio_tungstenite::{accept_async, connect_async, tungstenite::Message};
+use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use pjson_rs::infrastructure::websocket::{
     AxumWebSocketTransport, Framing, MaxFrameSize, PjsWebSocketClient, StreamOptions, WsMessage,
@@ -171,7 +174,7 @@ async fn spawn_spy_server() -> (SocketAddr, mpsc::UnboundedReceiver<String>) {
         let Ok((tcp, _)) = listener.accept().await else {
             return;
         };
-        let Ok(mut ws) = accept_async(tcp).await else {
+        let Ok(mut ws) = accept_pjs(tcp).await else {
             return;
         };
         while let Some(Ok(message)) = ws.next().await {

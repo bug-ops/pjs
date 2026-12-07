@@ -28,7 +28,7 @@ code:
   - crates/pjs-core/build.rs
   - rust-toolchain.toml
   - .github/workflows/ci.yml
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # Spec 059: Crate Public API Surface, `pjson_rs::Error` and Feature-Flag Matrix
@@ -63,7 +63,7 @@ The crate shall enable no `#![feature]` gate; it builds on stable Rust 1.100 (`r
 `lib.rs` shall declare `pub mod` for `application`, `compression`, `config`, `domain`, `error`, `global_alloc`, `infrastructure`, `parser`, `security`, `stream`; `test_support` is `#[cfg(test)]` only.
 
 ### FR-003 Root re-exports
-The crate root shall re-export: domain types (`DomainError`, `DomainEvent`, `DomainResult`, `Frame as DomainFrame`, `JsonPath`, `PathSegment`, `Priority`, `SessionId`, `Stream`, `StreamId`, `StreamSession`, `JsonData`, `Schema`, `SchemaId`, `SchemaType`, `SchemaValidationError`, `SchemaValidationResult`); ports (`EventPublisherGat`, `StreamRepositoryGat`, `StreamStoreGat`); services (`ValidationService`); `PriorityDistribution`, `PriorityPercentages`; application (`ApplicationError`, `ApplicationResult`, modules `commands` and `queries`, schema DTOs); config (`ConfigError`, `ParserConfig`, `PjsConfig`, `SecurityConfig`, `SimdConfig`, `StreamingConfig`, `Validate`, `Validated`, `ValidatedCompressionConfig`, `ValidatedSecurityConfig`, limit structs); compression, parser (`LazyParser`, `ZeroCopyParser`), security and stream types; `Error`, `Result`; `SchemaRepository`; `global_allocator_name`; hidden `__pastey`.
+The crate root shall re-export: domain types (`DomainError`, `DomainEvent`, `DomainResult`, `Frame as DomainFrame`, `JsonPath`, `PathSegment`, `Priority`, `SessionId`, `Stream`, `StreamId`, `StreamSession`, `JsonData`, `Schema`, `SchemaId`, `SchemaType`, `SchemaValidationError`, `SchemaValidationResult`); ports (`EventPublisherGat`, `StreamRepositoryGat`); services (`ValidationService`); `PriorityDistribution`, `PriorityPercentages`; application (`ApplicationError`, `ApplicationResult`, modules `commands` and `queries`, schema DTOs); config (`ConfigError`, `ParserConfig`, `PjsConfig`, `SecurityConfig`, `SimdConfig`, `StreamingConfig`, `Validate`, `Validated`, `ValidatedCompressionConfig`, `ValidatedSecurityConfig`, limit structs); compression, parser (`LazyParser`, `ZeroCopyParser`), security and stream types; `Error`, `Result`; `SchemaRepository`; `global_allocator_name`; hidden `__pastey`.
 `SecureWebSocketHandler` is re-exported when `websocket-server` is enabled. `JsonPath` and `PathSegment` come from `pjson-rs-domain` with the infallible, any-key contract of [[042-domain-crate-contract-and-value-objects/spec|spec 042]]. The websocket module re-exports `MaxFrameSize`, `SendOutcome` and `DropReason`, and `StreamOptions::patch()` exists (#700, #706).
 Code: `lib.rs`.
 
@@ -93,7 +93,7 @@ Three error types coexist: `DomainError` (`pjs-domain`, `#[non_exhaustive]`), `A
 | `partial-parse` | `jiter` | gates `JiterPartialParser` and a `SecurityConfig` field |
 | `schema-validation` | `regex` | enables `pattern` in `ValidationService` |
 | `http-server` | `axum`, `tower`, `tower-http`, `subtle`, `hmac`, `sha2`, `getrandom`, `headers-accept`, `mediatype`, `hyper`, `hyper-util`, `async-stream`, `tokio-util` | gates `infrastructure::http` (including `ShutdownSignal`) |
-| `http-auth-jwt` | `http-server`, `jsonwebtoken` | `JsonWebTokenVerifier` adapter for `JwtAuthLayer` (the layer and `TokenVerifier` are compiled with `http-server`) |
+| `http-auth-jwt` | `http-server`, `jsonwebtoken` | `JsonWebTokenVerifier` adapter for `JwtAuthLayer`, classical algorithms off by default (the layer and `TokenVerifier` are compiled with `http-server`) |
 | `http-auth-ml-dsa` | `http-server`, `aws-lc-rs`, `base64`, `zeroize` | `MlDsaVerifier`, `MlDsaSigningKey`, `MlDsaPublicKey` and AKP JWK import for RFC 9964 ML-DSA tokens ([[007-http-auth-middleware/spec|007]] FR-008, #811); no `ring` in the tree |
 | `metrics` | `http-server`, `metrics`, `metrics-exporter-prometheus` | `pjs_frames_total` counter ([[009-realtime-metrics-observability/spec|009]]) |
 | `websocket-server` | `http-server` | gates the server module and `SecureWebSocketHandler` (#598) |
@@ -109,6 +109,10 @@ Always-on dependencies include `jiff` (`std`, `serde`; replaced `chrono`, #692) 
 
 ### FR-010 Package metadata
 The package shall be published (`publish = true`) with `rust-version = "1.100"` and a description that does not require nightly, with `exclude = ["/target", "/benches", "/tests", "examples/*"]`, `build = "build.rs"`, trusted publishing via GitHub OIDC (`release.yml`), four `[[example]]` entries gated by features and two `[[test]]` entries with `required-features`.
+
+### Batch-25 surface changes
+
+The root also re-exports `CompressionRatio` and `InvalidCompressionRatio`; `infrastructure` re-exports the WebSocket credential, trust, ticket and subprotocol types ([[080-websocket-wss-client/spec|080]], [[081-websocket-upgrade-auth-subprotocol/spec|081]]). `futures` is an optional dependency enabled by the features that use it (#882).
 
 ## 4. Non-Functional Requirements
 - NFR-BUILD-001: `cargo clippy --workspace --all-targets --all-features -- -D warnings` passes in CI (`ci.yml`).

@@ -24,7 +24,6 @@ flowchart TD
   PORT[StreamRepositoryGat] --> REPO[GatInMemoryStreamRepository]
   REPO --> SS[SessionStore = InMemoryStore SessionId StreamSession]
   REPO --> CACHE[stats_cache DashMap TTL 5s]
-  PORT2[StreamStoreGat] --> STR[GatInMemoryStreamStore]
   STR --> ST[StreamStore = InMemoryStore StreamId Stream]
   PORT3[FrameStoreGat] --> FS[InMemoryFrameStore DashMap of VecDeque]
   SS --> DM[(DashMap shards)]
@@ -38,7 +37,7 @@ flowchart TD
 - Frame history is a per-stream ring (`VecDeque`) with FIFO eviction.
 
 ## Public API surface
-`pjson_rs::infrastructure::{GatInMemoryStreamRepository, GatInMemoryStreamStore, InMemoryFrameStore, InMemoryStore, SessionStore, StreamStore, MAX_SCAN_LIMIT, MAX_RESULTS_LIMIT, MAX_HEALTH_METRICS, MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET}` (also under `infrastructure::adapters`).
+`pjson_rs::infrastructure::{GatInMemoryStreamRepository, InMemoryFrameStore, InMemoryStore, SessionStore, MAX_SCAN_LIMIT, MAX_RESULTS_LIMIT, MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET}` (also under `infrastructure::adapters`).
 
 ## Contracts
 

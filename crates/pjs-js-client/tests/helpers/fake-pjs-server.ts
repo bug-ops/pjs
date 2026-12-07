@@ -8,7 +8,7 @@
 import {
   Priority,
   TransportType,
-  type PJSClientConfig
+  type ResolvedClientConfig
 } from '../../src/types/index.js';
 
 export const SESSION_ID = '11111111-1111-4111-8111-111111111111';
@@ -56,7 +56,7 @@ export const DOCUMENT = { name: 'ada', list: [1, 2] };
 export function makeConfig(
   transport: TransportType,
   baseUrl = 'http://localhost:3000'
-): Required<PJSClientConfig> {
+): ResolvedClientConfig {
   return {
     baseUrl,
     transport,

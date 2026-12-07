@@ -12,9 +12,6 @@ pub mod limits;
 // Re-export commonly used adapters
 pub use event_publisher::{InMemoryEventPublisher, StoredEvent};
 pub use frame_store::InMemoryFrameStore;
-pub use gat_memory_repository::{GatInMemoryStreamRepository, GatInMemoryStreamStore};
-pub use generic_store::{InMemoryStore, SessionStore, StreamStore};
-pub use limits::{
-    MAX_HEALTH_METRICS, MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET, MAX_RESULTS_LIMIT,
-    MAX_SCAN_LIMIT,
-};
+pub use gat_memory_repository::GatInMemoryStreamRepository;
+pub use generic_store::{InMemoryStore, SessionStore};
+pub use limits::{MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET, MAX_RESULTS_LIMIT, MAX_SCAN_LIMIT};

@@ -6,7 +6,7 @@
 //! serve.
 
 #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
-pub mod dictionary;
+pub(crate) mod dictionary;
 pub(crate) mod health;
 pub(crate) mod sessions;
 pub(crate) mod streams;

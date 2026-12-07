@@ -12,7 +12,7 @@ use jiff::{SignedDuration, Timestamp};
 use pjson_rs::{
     domain::{
         aggregates::{StreamSession, stream_session::SessionConfig},
-        ports::{SessionPagination, SessionQueryCriteria, StreamRepositoryGat},
+        ports::{OwnerFilter, SessionPagination, SessionQueryCriteria, StreamRepositoryGat},
         value_objects::SessionId,
     },
     infrastructure::adapters::GatInMemoryStreamRepository,
@@ -52,7 +52,10 @@ fn bench_find_session(c: &mut Criterion) {
 
         // Get a valid session ID for lookup
         let session_id = rt.block_on(async {
-            let sessions = repo.find_active_sessions().await.unwrap();
+            let sessions = repo
+                .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
+                .await
+                .unwrap();
             sessions
                 .first()
                 .map(|s| s.id())
@@ -71,8 +74,8 @@ fn bench_find_session(c: &mut Criterion) {
     group.finish();
 }
 
-fn bench_find_active_sessions(c: &mut Criterion) {
-    let mut group = c.benchmark_group("gat_find_active_sessions");
+fn bench_find_sessions(c: &mut Criterion) {
+    let mut group = c.benchmark_group("gat_find_sessions");
 
     for size in [100, 500, 1000].iter() {
         group.throughput(Throughput::Elements(*size as u64));
@@ -85,7 +88,9 @@ fn bench_find_active_sessions(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::new("O(n)_filter", size), size, |b, _| {
             b.iter(|| {
                 rt.block_on(async {
-                    let result = repo.find_active_sessions().await;
+                    let result = repo
+                        .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
+                        .await;
                     black_box(result)
                 })
             });
@@ -105,7 +110,7 @@ fn bench_find_sessions_by_criteria(c: &mut Criterion) {
             .build()
             .unwrap();
 
-        let criteria = SessionQueryCriteria::builder()
+        let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
             .created_after(Timestamp::now() - SignedDuration::from_hours(1))
             .build()
             .unwrap();
@@ -145,7 +150,10 @@ fn bench_session_exists(c: &mut Criterion) {
             .unwrap();
 
         let session_id = rt.block_on(async {
-            let sessions = repo.find_active_sessions().await.unwrap();
+            let sessions = repo
+                .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
+                .await
+                .unwrap();
             sessions
                 .first()
                 .map(|s| s.id())
@@ -156,37 +164,6 @@ fn bench_session_exists(c: &mut Criterion) {
             b.iter(|| {
                 rt.block_on(async {
                     let result = repo.session_exists(black_box(session_id)).await;
-                    black_box(result)
-                })
-            });
-        });
-    }
-    group.finish();
-}
-
-fn bench_get_session_health(c: &mut Criterion) {
-    let mut group = c.benchmark_group("gat_get_session_health");
-    group.throughput(Throughput::Elements(1));
-
-    for size in [100, 500, 1000].iter() {
-        let repo = create_repository_with_sessions(*size);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-
-        let session_id = rt.block_on(async {
-            let sessions = repo.find_active_sessions().await.unwrap();
-            sessions
-                .first()
-                .map(|s| s.id())
-                .unwrap_or_else(SessionId::new)
-        });
-
-        group.bench_with_input(BenchmarkId::new("O(s)_aggregation", size), size, |b, _| {
-            b.iter(|| {
-                rt.block_on(async {
-                    let result = repo.get_session_health(black_box(session_id)).await;
                     black_box(result)
                 })
             });
@@ -239,7 +216,9 @@ fn bench_concurrent_operations(c: &mut Criterion) {
                         for _ in 0..10 {
                             let repo_clone = repo.clone();
                             handles.push(tokio::spawn(async move {
-                                let _ = repo_clone.find_active_sessions().await;
+                                let _ = repo_clone
+                                    .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
+                                    .await;
                             }));
                         }
 
@@ -275,7 +254,10 @@ fn bench_latency_distribution(c: &mut Criterion) {
         .unwrap();
 
     let session_id = rt.block_on(async {
-        let sessions = repo.find_active_sessions().await.unwrap();
+        let sessions = repo
+            .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
+            .await
+            .unwrap();
         sessions
             .first()
             .map(|s| s.id())
@@ -306,10 +288,9 @@ fn bench_latency_distribution(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_find_session,
-    bench_find_active_sessions,
+    bench_find_sessions,
     bench_find_sessions_by_criteria,
     bench_session_exists,
-    bench_get_session_health,
     bench_save_session,
     bench_concurrent_operations,
     bench_latency_distribution,

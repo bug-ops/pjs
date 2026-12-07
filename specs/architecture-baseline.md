@@ -126,12 +126,11 @@ Events leave the application layer only through `EventPublisherGat::publish_batc
 | Port | Granularity | Path |
 |---|---|---|
 | `StreamRepositoryGat` | aggregate (`StreamSession`); includes `*_atomic` per-session read-modify-write methods (#457/#458, #472) | `domain/ports/gat.rs` |
-| `StreamStoreGat` | entity (`Stream`), bypasses the aggregate; used by HTTP handlers | `domain/ports/gat.rs` |
 | `FrameStoreGat` | frame history per stream (production impl `InMemoryFrameStore`) | `domain/ports/gat.rs` |
 | `EventPublisherGat` | `DomainEvent` batches | `domain/ports/gat.rs` |
 | `DictionaryStore` | per-session zstd dictionary; **non-GAT** by design (`Pin<Box<dyn Future>>`), `NoopDictionaryStore` default | `domain/ports/dictionary_store.rs` |
 
-`StreamStoreGat` is a documented trade-off: HTTP handlers read/write single streams without loading the session. Prefer `StreamRepositoryGat` plus aggregate methods when session invariants matter.
+The unused stream-level store port was removed (#842); streams are reached only through the aggregate.
 
 ### 2.6 Domain services
 
@@ -149,7 +148,7 @@ Not applied: single bounded context. Reconsider only if PJS becomes multi-protoc
 
 | Item | Count | Path |
 |---|---|---|
-| Commands | 7 | `application/commands/mod.rs`: `CreateSessionCommand`, `CreateStreamCommand`, `StartStreamCommand`, `GenerateFramesCommand`, `CompleteStreamCommand`, `CloseSessionCommand`, `BatchGenerateFramesCommand` |
+| Commands | 7 | `application/commands/mod.rs`: `CreateSessionCommand`, `CreateStreamCommand`, `StartStreamCommand`, `GenerateFramesCommand`, `CompleteStreamCommand`, `CloseSessionCommand`, `CancelStreamCommand` |
 | Queries | 9 | `application/queries/mod.rs`: `GetSessionQuery`, `GetActiveSessionsQuery`, `GetStreamQuery`, `GetStreamsForSessionQuery`, `GetSessionHealthQuery`, `GetStreamFramesQuery`, `GetSessionStatsQuery`, `GetSystemStatsQuery`, `SearchSessionsQuery` |
 | Command handler | 1 struct `SessionCommandHandler<R, P, F>` implementing `CommandHandlerGat<C>` for each command, plus `CommandValidator` | `application/handlers/command_handlers.rs` |
 | Query handlers | 3 structs: `SessionQueryHandler`, `StreamQueryHandler`, `SystemQueryHandler` implementing `QueryHandlerGat<Q>` | `application/handlers/query_handlers.rs` |
@@ -157,7 +156,7 @@ Not applied: single bounded context. Reconsider only if PJS becomes multi-protoc
 
 ### Handler pattern
 
-Mutating commands for an existing session use the repository's atomic read-modify-write (`create_stream_atomic`, `start_stream_atomic`, `complete_stream_atomic`, `close_session_atomic`, `batch_generate_frames_atomic`, ...), which return the raised events; the handler then calls `event_publisher.publish_batch(events)`. `CreateSessionCommand` and other paths that persist a whole session use `save_and_publish` (drain events, save a clone, publish). The application layer orchestrates; domain rules stay in the aggregate. Frames accepted by the handler are also appended to `FrameStoreGat` and fed to `DictionaryStore::train_if_ready` (feature `compression`).
+Mutating commands for an existing session use the repository's atomic read-modify-write (`create_stream_atomic`, `start_stream_atomic`, `complete_stream_atomic`, `close_session_atomic`, ...), which return the raised events; the handler then calls `event_publisher.publish_batch(events)`. `CreateSessionCommand` and other paths that persist a whole session use `save_and_publish` (drain events, save a clone, publish). The application layer orchestrates; domain rules stay in the aggregate. Frame generation is store-then-commit: frames are appended to `FrameStoreGat` before the delivery commits, then fed to `DictionaryStore::train_if_ready` (feature `compression`).
 
 `CreateStreamCommand` carries `source_data: JsonData` directly (the old `JsonDataDto` conversion no longer exists).
 
@@ -175,7 +174,7 @@ Mutating commands for an existing session use the repository's atomic read-modif
 
 `gat_port!` (`domain/macros.rs`, re-exported at crate level) turns `async fn` declarations into a `Send + Sync` trait whose methods are `fn m(..) -> impl Future<Output = DomainResult<T>> + Send`, avoiding `async_trait` boxing; implementors write plain `async fn`.
 
-Where applied (`domain/ports/gat.rs`): four port traits declared through `gat_port!` (`StreamRepositoryGat`, `FrameStoreGat`, `StreamStoreGat`, `EventPublisherGat`); the 11 never-implemented ports and `FrameSinkGatExt` were removed (#807). Application handlers (`CommandHandlerGat`, `QueryHandlerGat`) and `pjs-domain`'s `EventSubscriber` use the same `impl Future + Send` method shape.
+Where applied (`domain/ports/gat.rs`): three port traits declared through `gat_port!` (`StreamRepositoryGat`, `FrameStoreGat`, `EventPublisherGat`); the 11 never-implemented ports and `FrameSinkGatExt` were removed (#807). Application handlers (`CommandHandlerGat`, `QueryHandlerGat`) and `pjs-domain`'s `EventSubscriber` use the same `impl Future + Send` method shape.
 
 The 1.82x claim (CLAUDE.md) is attributed to removing `async_trait` virtual dispatch; it is independent of the allocator ([[decisions/adr-001-allocator-decision]]).
 
@@ -201,7 +200,7 @@ The 1.82x claim (CLAUDE.md) is attributed to removing `async_trait` virtual disp
 
 Other enforced patterns: sealed `PartialJsonParser` (`parser/partial.rs`, feature `partial-parse`) so only `pjs-core` implements it; sealed `IdMarker`; `Id<Marker>` brands. State machines (`SessionState`, `StreamState`, `FrameType`) are runtime enums, not typestate, by choice.
 
-**Known gaps:** `pjson_rs::Error` is stringly typed (open #599); `StreamFilter`, `SessionQueryCriteria` and `Pagination` validate at construction (#604) and `SessionConfig.session_timeout` is a `SessionTimeout` (#596); `SessionConfig`/`SessionStats` are otherwise plain structs with public fields.
+**Known gaps:** `pjson_rs::Error` is stringly typed (open #599); `SessionQueryCriteria` and `Pagination` validate at construction (#604) and `SessionConfig.session_timeout` is a `SessionTimeout` (#596); `SessionConfig`/`SessionStats` are otherwise plain structs with public fields.
 
 **Rule for new types with invariants:** private fields, a single `new`/`new_checked`/`try_from` gate, the invariant stated in the type's doc comment. `unsafe` constructors are not allowed in `pjs-domain`.
 
@@ -291,7 +290,7 @@ Gating idiom: `#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
 **Status:** Compliant where present.
 
 - `tracing` macros are used across security-relevant and transport code (over 100 call sites in `pjs-core/src`, concentrated in `infrastructure/websocket/`, `http/serve.rs`, `compression/secure.rs`).
-- Feature `metrics`: process-global Prometheus recorder installed once via `OnceLock` behind a `Mutex`-guarded install, retried on failure, with one named upkeep thread (`infrastructure/http/metrics.rs`, spec 065), `GET /metrics`, aggregate counter `pjs_frames_total` incremented in the `GenerateFrames`/`BatchGenerateFrames` handlers (HTTP throughput only, #239); no per-session labels.
+- Feature `metrics`: process-global Prometheus recorder installed once via `OnceLock` behind a `Mutex`-guarded install, retried on failure, with one named upkeep thread (`infrastructure/http/metrics.rs`, spec 065), `GET /metrics`, aggregate counter `pjs_frames_total` incremented in the `GenerateFrames` handler (HTTP throughput only, #239); no per-session labels.
 - Real uptime: `PjsAppState::with_stores` captures `Instant::now()` and passes it to `SystemQueryHandler::with_start_time` (#142).
 - `pjson_rs::global_allocator_name()` returns `"mimalloc"` or `"system"`.
 
@@ -336,7 +335,7 @@ Before a PR: `RUSTDOCFLAGS="--deny rustdoc::broken_intra_doc_links --deny rustdo
 | D1 | `tokio::sync::RwLock` in domain layer | `domain/services/connection_manager.rs` | Medium | **Resolved** (#254, file deleted) |
 | D2 | Aggregate child mutably exposed (`get_stream_mut`) | `stream_session.rs` | Medium | **Resolved** (#259; `update_stream_config` added) |
 | D3 | Aggregate internal collection exposed (`streams()`) | `stream_session.rs` | Low | **Mitigated**: returns `&StreamMap` (#577); `StreamMap::get_mut` still `pub` |
-| D4 | Stream-level store sidesteps aggregate | `StreamStoreGat` vs `StreamRepositoryGat` | Low | Open, deliberate trade-off |
+| D4 | Stream-level store sidesteps aggregate | removed port | Low | Resolved (#842) |
 | D5 | Bool-flag parser strategy | `parser/mod.rs` | Low | **Resolved** (`Parser` removed, #495) |
 | D6 | Two `JsonPath` types | domain vs `stream/priority.rs` | Low | **Resolved**: `stream/priority.rs` imports the domain `JsonPath` |
 | D7 | `train_if_ready` unwired | | High | **Resolved** (#224/#230/#232; called from `train_from_frames`) |

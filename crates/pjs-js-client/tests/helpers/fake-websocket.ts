@@ -7,7 +7,7 @@
 import {
   Priority,
   TransportType,
-  type PJSClientConfig
+  type ResolvedClientConfig
 } from '../../src/types/index.js';
 
 export class FakeSocket {
@@ -17,6 +17,8 @@ export class FakeSocket {
   readonly sent: string[] = [];
   readonly closeCalls: Array<{ code?: number; reason?: string }> = [];
   readyState = 0;
+  /** What a `pjs.v1` server selects on the upgrade. */
+  protocol = 'pjs.v1';
   onopen: ((event: unknown) => void) | null = null;
   onmessage: ((event: { data: string }) => void) | null = null;
   onerror: ((event: unknown) => void) | null = null;
@@ -63,7 +65,7 @@ export class FakeSocket {
 export const UUID_1 = '11111111-1111-4111-8111-111111111111';
 export const UUID_2 = '33333333-3333-4333-8333-333333333333';
 
-export function makeConfig(baseUrl = 'http://localhost:3000'): Required<PJSClientConfig> {
+export function makeConfig(baseUrl = 'http://localhost:3000'): ResolvedClientConfig {
   return {
     baseUrl,
     transport: TransportType.WebSocket,

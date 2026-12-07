@@ -8,33 +8,9 @@ import {
   Frame,
   FrameType,
   JsonPath,
-  PJSClientConfig,
-  Priority,
-  TransportType
+  Priority
 } from '../types/index.js';
-import type { PJSClient } from '../core/client.js';
 import { tokenizeJsonPath } from '../core/json-path.js';
-
-/**
- * Create a PJS client with smart defaults based on environment
- */
-export function createPJSClient(config: PJSClientConfig): PJSClient {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load avoids a core/client import cycle
-  const { PJSClient: Client } = require('../core/client.js');
-  
-  // Auto-detect best transport based on environment and URL
-  if (!config.transport) {
-    if (typeof WebSocket !== 'undefined' && config.baseUrl.startsWith('ws')) {
-      config.transport = TransportType.WebSocket;
-    } else if (typeof EventSource !== 'undefined') {
-      config.transport = TransportType.ServerSentEvents;
-    } else {
-      config.transport = TransportType.HTTP;
-    }
-  }
-  
-  return new Client(config);
-}
 
 /**
  * Validate a frame according to PJS protocol specification

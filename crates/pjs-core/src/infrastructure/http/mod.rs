@@ -2,6 +2,7 @@
 
 pub mod auth;
 pub mod axum_adapter;
+pub(crate) mod extract;
 pub mod handlers;
 pub(crate) mod headers;
 #[cfg(feature = "metrics")]

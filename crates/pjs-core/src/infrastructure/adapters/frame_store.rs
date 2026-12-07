@@ -1,8 +1,8 @@
 //! In-memory implementation of [`FrameStoreGat`].
 //!
 //! Backs the `GET /pjs/sessions/{session_id}/streams/{stream_id}/frames` HTTP
-//! endpoint by retaining frames produced through `GenerateFramesCommand` /
-//! `BatchGenerateFramesCommand` so callers can fetch them after the fact.
+//! endpoint by retaining frames produced through `GenerateFramesCommand` so callers
+//! can fetch them after the fact.
 //!
 //! Memory is bounded per stream by the cap passed to
 //! [`InMemoryFrameStore::with_capacity`] (or the default

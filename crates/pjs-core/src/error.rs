@@ -378,7 +378,7 @@ pub enum Error {
     InvalidSessionId(#[source] SessionIdViolation),
 
     /// A compression bomb guard tripped
-    #[error("Compression bomb protection triggered")]
+    #[error("Compression bomb protection triggered by the {} limit", .0.limit_name())]
     CompressionBomb(#[from] CompressionBombError),
 
     /// A compression codec failed on its input

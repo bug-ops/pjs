@@ -19,7 +19,7 @@ related:
 code:
   - crates/pjs-core/src/stream/priority.rs
   - crates/pjs-core/src/stream/mod.rs
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # Spec 045: Priority Stream Planning (skeleton + patches)
@@ -58,7 +58,7 @@ Code: `PriorityStreamer::generate_skeleton`.
 ### FR-003 Patch extraction
 For every object field (every key is addressable: a key that is not plain gets a quoted `JsonPath` segment), the system shall emit a `Set` patch at the field path whose value is the field value with every array replaced by `[]` (`skeletonize_arrays`), then recurse into the value. A `Set` is omitted when an ancestor field's effective priority (FR-007) is at least its own: the ancestor `Set` is applied first and already carries the same content, so along any root-to-leaf chain a leaf is cloned once per strictly increasing effective-priority step, not once per depth (#770). The walk is two passes over one `JsonPath` buffer (`push`/`pop`); a path is cloned only when a patch is emitted. For an array it shall emit `Append` patches carrying the elements; arrays longer than 10 elements are split into chunks of `max_patch_size`, shorter non-empty arrays produce one `Append`. Empty arrays produce no `Append`.
 Status: done.
-Code: `PriorityStreamer::{collect_effective_priorities, extract_patches}`.
+Code: `PriorityStreamer::{collect_effective_priorities, extract_patches}`. The aggregate and WASM path uses the separate domain planner `plan_patches` ([[044-domain-entities-events-priority-heuristic/spec|044]] FR-044-025).
 
 ### FR-004 Unencodable keys (removed)
 Removed in #698: `JsonPath::append_key` is infallible, so `PriorityStreamer` neither skips fields nor keeps subtrees whole for special keys; there is no object case in `needs_root_set` and no key check in `skeletonize_arrays`. `test_round_trip_unencodable_key_parent_wipe` is a round-trip over the same documents.

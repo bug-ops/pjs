@@ -1,27 +1,31 @@
 //! StreamSession aggregate root managing multiple streams
 
+use super::delivery::{ClaimRecord, StreamVersion};
 use crate::domain::{
     DomainError, DomainResult,
-    aggregates::ClientInfo,
+    aggregates::{
+        ClientInfo, CompleteRejected, DeliveryClaim, DeliveryEpoch, StreamDelivery,
+        delivery::DELIVERY_LEASE,
+    },
     config::limits::{
         MAX_CONCURRENT_STREAMS_PER_SESSION, MAX_FINISHED_STREAMS_PER_SESSION,
         MAX_SESSION_TIMEOUT_SECONDS,
     },
     entities::{
         Frame, FramePlan, Stream, StreamMap,
-        frame::FramePatch,
         stream::{StreamConfig, StreamState},
     },
     events::{DomainEvent, SessionState},
     ports::{SystemTimeProvider, TimeProvider},
+    principal::Principal,
     value_objects::{JsonData, Priority, SessionId, StreamId},
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
-use std::num::{NonZeroU32, NonZeroUsize};
+use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Default [`TimeProvider`] used when a session is constructed without an
 /// explicit one, and when a deserialized session needs one filled back in
@@ -180,10 +184,7 @@ pub struct SessionStats {
     /// Total estimated payload bytes emitted by the session, accumulated
     /// from [`Frame::estimated_size`] over every frame batch produced by
     /// [`StreamSession::commit_stream_frames`] and
-    /// [`StreamSession::create_priority_frames`]. Counts bytes emitted over
-    /// the wire, not distinct payload volume: batch generation does not
-    /// consume the source data, so repeated polling keeps adding the same
-    /// bytes rather than counting them once.
+    /// [`StreamSession::complete_delivery`].
     pub total_bytes: u64,
     /// Lifetime arithmetic mean of per-stream duration, in milliseconds,
     /// over streams that completed successfully (never updated by
@@ -199,9 +200,7 @@ pub struct SessionStats {
     /// streams that completed successfully. Computed as a fixed-alpha
     /// (0.5) exponential moving average — `recent = 0.5 * duration + 0.5 *
     /// recent` — seeded with the first observed duration, so recent samples
-    /// dominate and old ones decay away. This is what
-    /// [`SessionHealthSnapshot`](crate::domain::ports::SessionHealthSnapshot)'s
-    /// `recent_avg_duration_ms` metric reports; use
+    /// dominate and old ones decay away. Use
     /// [`Self::average_stream_duration_ms`] for the true lifetime average
     /// instead.
     pub recent_avg_duration_ms: f64,
@@ -213,6 +212,8 @@ pub struct SessionStats {
 struct StreamSessionWire {
     #[serde(with = "pjson_rs_domain::serde_support::session_id")]
     id: SessionId,
+    #[serde(default)]
+    owner: Principal,
     state: SessionState,
     config: SessionConfig,
     stats: SessionStats,
@@ -225,6 +226,52 @@ struct StreamSessionWire {
     pending_events: VecDeque<DomainEvent>,
     #[serde(flatten)]
     client: ClientInfo,
+    #[serde(default)]
+    next_delivery_epoch: u64,
+    #[serde(default)]
+    delivery_claims: Vec<ClaimWire>,
+}
+
+/// Persisted form of one delivery claim. The lease is monotonic in process, so
+/// it travels as a wall-clock deadline.
+#[derive(Serialize, Deserialize)]
+struct ClaimWire {
+    stream_id: uuid::Uuid,
+    epoch: u64,
+    expires_at: Timestamp,
+}
+
+fn decode_claims(
+    claims: Vec<ClaimWire>,
+    next_epoch: u64,
+    streams: &StreamMap,
+    now: Timestamp,
+) -> DomainResult<HashMap<StreamId, ClaimRecord>> {
+    let ids: HashMap<uuid::Uuid, StreamId> =
+        streams.iter().map(|(id, _)| (id.as_uuid(), id)).collect();
+    let mut decoded = HashMap::new();
+    for claim in claims {
+        let record = ids.get(&claim.stream_id).and_then(|&stream_id| {
+            let remaining = Duration::try_from(claim.expires_at.duration_since(now))
+                .unwrap_or(Duration::ZERO)
+                .min(DELIVERY_LEASE);
+            let record = ClaimRecord {
+                epoch: DeliveryEpoch(claim.epoch),
+                expires_at: Instant::now() + remaining,
+            };
+            (1..=next_epoch)
+                .contains(&claim.epoch)
+                .then_some((stream_id, record))
+        });
+        let unique = record.is_some_and(|(id, record)| decoded.insert(id, record).is_none());
+        if !unique {
+            return Err(DomainError::InvalidInput(format!(
+                "invalid delivery claim for stream {}",
+                claim.stream_id
+            )));
+        }
+    }
+    Ok(decoded)
 }
 
 impl TryFrom<StreamSessionWire> for StreamSession {
@@ -247,8 +294,16 @@ impl TryFrom<StreamSessionWire> for StreamSession {
                 wire.stats.active_streams
             )));
         }
+        let time_provider = default_time_provider();
+        let delivery_claims = decode_claims(
+            wire.delivery_claims,
+            wire.next_delivery_epoch,
+            &wire.streams,
+            time_provider.now(),
+        )?;
         Ok(Self {
             id: wire.id,
+            owner: wire.owner,
             state: wire.state,
             config: wire.config,
             stats: wire.stats,
@@ -260,7 +315,9 @@ impl TryFrom<StreamSessionWire> for StreamSession {
             finished_streams,
             pending_events: wire.pending_events,
             client: wire.client,
-            time_provider: default_time_provider(),
+            time_provider,
+            delivery_claims,
+            next_delivery_epoch: wire.next_delivery_epoch,
         })
     }
 }
@@ -292,6 +349,8 @@ fn decode_finish_order(
 struct StreamSessionRef<'a> {
     #[serde(with = "pjson_rs_domain::serde_support::session_id")]
     id: SessionId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    owner: Option<&'a Principal>,
     state: &'a SessionState,
     config: &'a SessionConfig,
     stats: &'a SessionStats,
@@ -304,12 +363,40 @@ struct StreamSessionRef<'a> {
     pending_events: &'a VecDeque<DomainEvent>,
     #[serde(flatten)]
     client: &'a ClientInfo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_delivery_epoch: Option<NonZeroU64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    delivery_claims: Vec<ClaimWire>,
 }
 
 impl Serialize for StreamSession {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.encoding_view(Some(&self.owner)).serialize(serializer)
+    }
+}
+
+/// Encode a session for clients: the owner, which names a credential, and the
+/// delivery claims are left out.
+pub(crate) fn serialize_without_owner<S: serde::Serializer>(
+    session: &StreamSession,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    session.encoding_view(None).serialize(serializer)
+}
+
+/// [`serialize_without_owner`] for a list of sessions.
+pub(crate) fn serialize_all_without_owner<S: serde::Serializer>(
+    sessions: &[StreamSession],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(sessions.iter().map(|session| session.encoding_view(None)))
+}
+
+impl StreamSession {
+    fn encoding_view<'a>(&'a self, owner: Option<&'a Principal>) -> StreamSessionRef<'a> {
         StreamSessionRef {
             id: self.id,
+            owner,
             state: self.state(),
             config: &self.config,
             stats: &self.stats,
@@ -325,8 +412,28 @@ impl Serialize for StreamSession {
                 .collect(),
             pending_events: &self.pending_events,
             client: &self.client,
+            next_delivery_epoch: owner.and(NonZeroU64::new(self.next_delivery_epoch)),
+            delivery_claims: owner.map_or_else(Vec::new, |_| self.encode_claims()),
         }
-        .serialize(serializer)
+    }
+
+    /// Claims of evicted streams are dropped: they can no longer be committed.
+    fn encode_claims(&self) -> Vec<ClaimWire> {
+        let (now, wall) = (Instant::now(), self.time_provider.now());
+        let mut claims: Vec<ClaimWire> = self
+            .delivery_claims
+            .iter()
+            .filter(|(id, _)| self.streams.get(**id).is_some())
+            .map(|(id, claim)| ClaimWire {
+                stream_id: id.as_uuid(),
+                epoch: claim.epoch.0,
+                expires_at: wall
+                    .checked_add(claim.expires_at.saturating_duration_since(now))
+                    .unwrap_or(Timestamp::MAX),
+            })
+            .collect();
+        claims.sort_by_key(|claim| claim.epoch);
+        claims
     }
 }
 
@@ -340,6 +447,8 @@ impl Serialize for StreamSession {
 #[serde(try_from = "StreamSessionWire")]
 pub struct StreamSession {
     id: SessionId,
+    /// Who created the session; never changes afterwards.
+    owner: Principal,
     state: SessionState,
     config: SessionConfig,
     stats: SessionStats,
@@ -364,12 +473,17 @@ pub struct StreamSession {
     /// on deserialize — matching the pre-existing behavior where a
     /// deserialized session always used real system time.
     time_provider: Arc<dyn TimeProvider>,
+
+    /// In-flight deliveries; persisted so that a reload keeps them exclusive.
+    delivery_claims: HashMap<StreamId, ClaimRecord>,
+    next_delivery_epoch: u64,
 }
 
 impl std::fmt::Debug for StreamSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StreamSession")
             .field("id", &self.id)
+            .field("owner", &self.owner)
             .field("state", &self.state)
             .field("config", &self.config)
             .field("stats", &self.stats)
@@ -420,6 +534,7 @@ impl StreamSession {
 
         Self {
             id: SessionId::new(),
+            owner: Principal::Anonymous,
             state: SessionState::Initializing,
             config,
             stats: SessionStats::default(),
@@ -432,7 +547,21 @@ impl StreamSession {
             finished_streams: VecDeque::new(),
             client: ClientInfo::default(),
             time_provider,
+            delivery_claims: HashMap::new(),
+            next_delivery_epoch: 0,
         }
+    }
+
+    /// Hand a new session to `owner`; [`Self::new`] creates anonymous sessions.
+    #[must_use]
+    pub fn with_owner(mut self, owner: Principal) -> Self {
+        self.owner = owner;
+        self
+    }
+
+    /// Who may access the session.
+    pub fn owner(&self) -> &Principal {
+        &self.owner
     }
 
     /// Get session ID
@@ -614,16 +743,158 @@ impl StreamSession {
         let bytes_after = stream.stats().total_bytes;
         let duration = stream.duration();
 
-        self.stats.total_frames += frames.len() as u64;
-        self.stats.total_bytes += bytes_after - bytes_before;
+        self.record_delivered(
+            stream_id,
+            frames.len(),
+            bytes_after - bytes_before,
+            duration,
+        );
+
+        Ok(frames)
+    }
+
+    /// Claim the exclusive right to deliver `stream_id` until `now` plus
+    /// [`DELIVERY_LEASE`]. An expired claim is replaced.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`Self::plan_stream_frames`] for the session and stream, and
+    /// [`DomainError::ConcurrencyConflict`] while another claim is unexpired.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs::domain::aggregates::StreamSession;
+    /// use pjson_rs::domain::aggregates::stream_session::SessionConfig;
+    /// use pjson_rs::domain::value_objects::{JsonData, Priority};
+    /// use std::num::NonZeroUsize;
+    /// use std::time::Instant;
+    ///
+    /// let mut session = StreamSession::new(SessionConfig::default());
+    /// session.activate()?;
+    /// let id = session.create_stream(JsonData::Bool(true))?;
+    /// session.start_stream(id)?;
+    ///
+    /// let claim = session.claim_delivery(id, Instant::now())?;
+    /// assert!(session.claim_delivery(id, Instant::now()).is_err());
+    ///
+    /// let delivery = claim.prepare(Priority::BACKGROUND, NonZeroUsize::MIN)?;
+    /// // Store `delivery.frames()` here, then commit.
+    /// assert_eq!(session.complete_delivery(delivery)?.len(), 3);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn claim_delivery(
+        &mut self,
+        stream_id: StreamId,
+        now: Instant,
+    ) -> DomainResult<DeliveryClaim> {
+        let stream = self.plannable_stream(stream_id)?;
+        if !matches!(stream.state(), StreamState::Streaming) {
+            return Err(DomainError::InvalidStreamState(format!(
+                "Cannot deliver a stream in state {:?}",
+                stream.state()
+            )));
+        }
+        if self
+            .delivery_claims
+            .get(&stream_id)
+            .is_some_and(|claim| claim.expires_at > now)
+        {
+            return Err(DomainError::ConcurrencyConflict(format!(
+                "Stream {stream_id} is already being delivered"
+            )));
+        }
+        let stream = stream.clone();
+        // Claims of evicted streams would otherwise accumulate.
+        let streams = &self.streams;
+        self.delivery_claims
+            .retain(|id, claim| streams.get(*id).is_some() || claim.expires_at > now);
+        self.next_delivery_epoch = self.next_delivery_epoch.checked_add(1).ok_or_else(|| {
+            DomainError::InvalidSessionState("delivery epochs are exhausted".to_string())
+        })?;
+        let epoch = DeliveryEpoch(self.next_delivery_epoch);
+        self.delivery_claims.insert(
+            stream_id,
+            ClaimRecord {
+                epoch,
+                expires_at: now + DELIVERY_LEASE,
+            },
+        );
+        Ok(DeliveryClaim {
+            session_id: self.id,
+            epoch,
+            stream,
+        })
+    }
+
+    /// Commit a delivery whose frames are stored: complete the stream, account
+    /// the frames and release the claim.
+    ///
+    /// # Errors
+    ///
+    /// [`CompleteRejected`]; the session is then unchanged.
+    pub fn complete_delivery(
+        &mut self,
+        delivery: StreamDelivery,
+    ) -> Result<Vec<Frame>, CompleteRejected> {
+        let stream_id = delivery.stream_id();
+        if delivery.session_id != self.id {
+            return Err(CompleteRejected::ClaimLost);
+        }
+        // Nobody can claim an evicted stream, so its stored frames are safe to delete.
+        if self.streams.get(stream_id).is_none() {
+            return Err(CompleteRejected::StreamNotDeliverable);
+        }
+        let holds_claim = self
+            .delivery_claims
+            .get(&stream_id)
+            .is_some_and(|claim| claim.epoch == delivery.epoch);
+        if !holds_claim {
+            return Err(CompleteRejected::ClaimLost);
+        }
+        let unchanged = self.is_active()
+            && self.streams.get(stream_id).is_some_and(|stream| {
+                matches!(stream.state(), StreamState::Streaming)
+                    && StreamVersion::of(stream) == delivery.base
+            });
+        if !unchanged {
+            return Err(CompleteRejected::StreamNotDeliverable);
+        }
+
+        self.delivery_claims.remove(&stream_id);
+        let duration = delivery.stream.duration();
+        self.streams.insert(delivery.stream);
+        self.record_delivered(stream_id, delivery.frames.len(), delivery.bytes, duration);
+        Ok(delivery.frames)
+    }
+
+    /// Release the claim of `stream_id` if it still belongs to `epoch`.
+    pub fn abandon_delivery(&mut self, stream_id: StreamId, epoch: DeliveryEpoch) {
+        if self
+            .delivery_claims
+            .get(&stream_id)
+            .is_some_and(|claim| claim.epoch == epoch)
+        {
+            self.delivery_claims.remove(&stream_id);
+        }
+    }
+
+    /// Statistics and events of a stream whose frames were just committed.
+    fn record_delivered(
+        &mut self,
+        stream_id: StreamId,
+        frame_count: usize,
+        bytes: u64,
+        duration: Option<jiff::SignedDuration>,
+    ) {
+        self.stats.total_frames += frame_count as u64;
+        self.stats.total_bytes += bytes;
         self.add_event(DomainEvent::FramesBatched {
             session_id: self.id,
-            frame_count: frames.len(),
+            frame_count,
             timestamp: self.time_provider.now(),
         });
         self.record_completion(stream_id, duration);
-
-        Ok(frames)
     }
 
     /// Activate session
@@ -812,211 +1083,6 @@ impl StreamSession {
         self.retire_stream(stream_id);
 
         Ok(())
-    }
-
-    /// Create frames for all active streams based on priority.
-    ///
-    /// `priority_threshold` is an inclusive minimum (`>=`): a patch is
-    /// emitted only if its computed [`Priority`] is greater than or equal to
-    /// it (e.g. `Priority::BACKGROUND`, the lowest defined value, admits
-    /// every patch).
-    ///
-    /// Convenience single-call wrapper combining
-    /// [`Self::extract_prioritized_patches_for_active_streams`] and
-    /// [`Self::commit_priority_frames`]. Callers managing their own
-    /// concurrency control around the mutating half (e.g. a repository
-    /// holding a per-session lock for the read-modify-write) should call
-    /// those two methods directly instead, running the expensive extraction
-    /// step lock-free — see [`Self::commit_priority_frames`]'s docs for why
-    /// this method's single call is unsuitable for that.
-    pub fn create_priority_frames(
-        &mut self,
-        priority_threshold: Priority,
-        batch_size: usize,
-    ) -> DomainResult<Vec<Frame>> {
-        let extracted = self.extract_prioritized_patches_for_active_streams(priority_threshold);
-        self.commit_priority_frames(extracted, batch_size)
-    }
-
-    /// Compute prioritized patches for every currently-`Streaming` stream,
-    /// without mutating any state — the expensive half of
-    /// [`Self::create_priority_frames`] (one full `source_data` traversal
-    /// per stream). Streams not in the `Streaming` state (e.g. still
-    /// `Preparing`, or already finished) are silently omitted rather than
-    /// erroring, since [`Stream::extract_prioritized_patches`] only accepts
-    /// `Streaming` streams and a batch spanning many streams should not fail
-    /// as a whole over one that is not yet ready.
-    ///
-    /// Split out so a caller that needs its own concurrency control around
-    /// the *mutating* half (e.g. a repository holding a per-session lock)
-    /// can run this traversal lock-free and only take the lock for
-    /// [`Self::commit_priority_frames`]'s commit step — mirroring
-    /// [`Self::plan_stream_frames`]'s single-stream
-    /// counterpart. Note that commit step is itself proportional to the
-    /// total number of patches extracted across every `Streaming` stream,
-    /// not to `max_frames`/`batch_size` — see that method's docs.
-    pub fn extract_prioritized_patches_for_active_streams(
-        &self,
-        priority_threshold: Priority,
-    ) -> Vec<(StreamId, Vec<(FramePatch, Priority)>)> {
-        self.streams
-            .iter()
-            .filter(|(_, stream)| matches!(stream.state(), StreamState::Streaming))
-            .filter_map(|(stream_id, stream)| {
-                // The `Streaming`-state precondition is already guaranteed by
-                // the `filter` above. `Stream::extract_prioritized_patches`
-                // has one other error source — a `Streaming` stream with no
-                // `source_data` — which no in-crate code path currently
-                // produces (`source_data` is set once in `Stream::new` and
-                // never reassigned to `None`); `Option<JsonData>` permits it
-                // structurally, and `Stream` derives `Deserialize`, so the
-                // log below is defensive/future-proofing against a state no
-                // current caller can construct, not a live path.
-                match stream.extract_prioritized_patches(priority_threshold) {
-                    Ok(patches) => Some((stream_id, patches)),
-                    Err(error) => {
-                        tracing::debug!(
-                            session_id = %self.id,
-                            %stream_id,
-                            %error,
-                            "skipping stream in priority-frame batch: patch extraction failed"
-                        );
-                        None
-                    }
-                }
-            })
-            .collect()
-    }
-
-    /// Turn already-extracted per-stream patches (from
-    /// [`Self::extract_prioritized_patches_for_active_streams`]) into
-    /// frames, choosing up to 5 per stream, globally selecting the
-    /// `batch_size` highest-priority candidates, and committing only those
-    /// — the mutating half of [`Self::create_priority_frames`], updating
-    /// session-level statistics and raising [`DomainEvent::FramesBatched`]
-    /// exactly as that method does.
-    ///
-    /// Frame construction and per-stream bookkeeping (`next_sequence`,
-    /// `stats`) happen in two phases so that a candidate discarded by the
-    /// `batch_size` truncation never consumes a sequence number or inflates
-    /// its stream's stats (#506): every stream's patches are first chunked
-    /// via [`Stream::chunk_patches_for_commit`] (pure, no mutation) into
-    /// `(Priority, Vec<FramePatch>)` candidates; the highest-priority
-    /// `batch_size` candidates are selected by index, without reordering the
-    /// candidate list itself; only the selected candidates are then
-    /// finalized via [`Stream::finalize_patch_frame`], walked in each
-    /// stream's original chunk order so `next_sequence` keeps advancing
-    /// monotonically in source-traversal order rather than in cross-stream
-    /// priority order. The finalized frames are re-sorted by priority
-    /// afterward to reproduce the external contract below.
-    ///
-    /// Despite being the half a caller is expected to run under a lock, this
-    /// is not cheap or `max_frames`-bounded: [`Stream::chunk_patches_for_commit`]
-    /// clones every patch in its input while chunking it into candidates, so
-    /// its cost is proportional to the total number of patches extracted
-    /// across every `Streaming` stream in the session, not to
-    /// `max_frames`/`batch_size` or the number of frames actually produced.
-    /// Inherited from `generate_stream_frames_atomic`'s pre-existing
-    /// single-stream commit step (#472); not addressed here.
-    ///
-    /// A `stream_id` in `extracted` that no longer exists, or transitioned
-    /// out of `Streaming` between extraction and this call (e.g. completed
-    /// concurrently), is silently skipped rather than failing the whole
-    /// batch — the same reasoning as
-    /// [`Self::extract_prioritized_patches_for_active_streams`]'s omission,
-    /// and critically: unlike that read-only method, propagating an error
-    /// here mid-loop via `?` would leave streams processed by earlier loop
-    /// iterations with their frame/sequence bookkeeping already committed
-    /// while this method's own session-level stats update and
-    /// `FramesBatched` event never run, permanently desynchronizing the two
-    /// (see #477).
-    ///
-    /// Unlike [`Self::commit_stream_frames`], `stats.total_bytes`
-    /// here cannot be taken as a child [`Stream`]'s before/after delta:
-    /// frames are committed per-stream but selected by global priority
-    /// across streams, so a per-stream delta would count bytes for
-    /// candidates this call discards. `estimated_size()` is summed directly
-    /// over only the frames actually retained in the result.
-    pub fn commit_priority_frames(
-        &mut self,
-        extracted: Vec<(StreamId, Vec<(FramePatch, Priority)>)>,
-        batch_size: usize,
-    ) -> DomainResult<Vec<Frame>> {
-        self.ensure_active()?;
-
-        // Chunk every stream's patches into frame-sized candidates without
-        // mutating any stream yet — sequence numbers and stats must only be
-        // assigned to candidates that survive the truncation below, per
-        // #506.
-        let mut candidates: Vec<(Priority, StreamId, Vec<FramePatch>)> = Vec::new();
-        for (stream_id, patches) in extracted {
-            let Some(stream) = self.streams.get(stream_id) else {
-                continue;
-            };
-            if !matches!(stream.state(), StreamState::Streaming) {
-                continue;
-            }
-            for (priority, frame_patches) in Stream::chunk_patches_for_commit(patches, 5) {
-                candidates.push((priority, stream_id, frame_patches));
-            }
-        }
-
-        // Determine the surviving subset by index, without reordering
-        // `candidates` itself: finalizing must happen in each stream's
-        // original chunk order (see below), not in global-priority order.
-        let mut order: Vec<usize> = (0..candidates.len()).collect();
-        order.sort_by_key(|&i| std::cmp::Reverse(candidates[i].0));
-        order.truncate(batch_size);
-        let mut keep = vec![false; candidates.len()];
-        for i in order {
-            keep[i] = true;
-        }
-
-        // Finalize only the surviving candidates, walking `candidates` in
-        // original (per-stream, source-chunk) order so each stream's
-        // `next_sequence` advances monotonically in the order its chunks
-        // were built rather than in cross-stream priority order.
-        let mut stream_frames: Vec<(Priority, StreamId, Frame)> = Vec::new();
-        for (i, (priority, stream_id, frame_patches)) in candidates.into_iter().enumerate() {
-            if !keep[i] {
-                continue;
-            }
-            let Some(mut stream) = self.streams.get_mut(stream_id) else {
-                continue;
-            };
-            let Ok(frame) = stream.finalize_patch_frame(priority, frame_patches) else {
-                continue;
-            };
-            stream_frames.push((priority, stream_id, frame));
-        }
-
-        // Re-sort just the finalized frames by priority (descending) to
-        // reproduce the external contract: frames returned in global
-        // priority order.
-        stream_frames.sort_by_key(|frame| std::cmp::Reverse(frame.0));
-
-        let all_frames: Vec<Frame> = stream_frames
-            .into_iter()
-            .map(|(_, _, frame)| frame)
-            .collect();
-
-        // Update session stats
-        self.stats.total_frames += all_frames.len() as u64;
-        self.stats.total_bytes += all_frames
-            .iter()
-            .map(|frame| frame.estimated_size() as u64)
-            .sum::<u64>();
-        self.update_timestamp();
-
-        if !all_frames.is_empty() {
-            self.add_event(DomainEvent::FramesBatched {
-                session_id: self.id,
-                frame_count: all_frames.len(),
-                timestamp: self.time_provider.now(),
-            });
-        }
-
-        Ok(all_frames)
     }
 
     /// Close session gracefully
@@ -1741,8 +1807,9 @@ mod tests {
 
     #[test]
     fn test_wire_roundtrip_preserves_every_field() {
-        const WIRE_KEYS: [&str; 14] = [
+        const WIRE_KEYS: [&str; 15] = [
             "id",
+            "owner",
             "state",
             "config",
             "stats",

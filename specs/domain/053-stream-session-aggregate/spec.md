@@ -87,12 +87,14 @@ Code: `create_stream`, `create_stream_with_config`, `update_stream_config`.
 - Unknown id: `DomainError::StreamNotFound`. Invalid transition: `InvalidStateTransition` (from `Stream`).
 Code: `start_stream`, `complete_stream`, `fail_stream`.
 
-### FR-005 Frame generation with extract/commit split
-The session shall offer a two-phase API so a repository can run the expensive traversal outside a lock:
-- Single stream: `plan_stream_frames` (read-only) then `commit_stream_frames(plan, max_frames: NonZeroUsize)`, which produces `[Skeleton, Patch.., Complete]` ([[044-domain-entities-events-priority-heuristic/spec|044]] FR-044-013), counts every frame in the stats, completes the stream with the bookkeeping of `complete_stream`, and emits `FramesBatched`, `StreamCompleted` and any `StreamEvicted`. It completes even when the threshold withheld values (#829). The all-streams batch path stays patch-only.
-- All streams: `extract_prioritized_patches_for_active_streams(threshold)` (only `Streaming` streams; others silently omitted) then `commit_priority_frames(extracted, batch_size)`; `create_priority_frames` composes both. Commit requires `is_active()` (else `InvalidSessionState`), chunks each stream's patches into at most 5 frames, keeps the `batch_size` highest-priority chunks, assigns sequence numbers only to survivors in each stream's original order, returns frames sorted by priority descending, adds `estimated_size` to `total_bytes`, emits `FramesBatched`.
+### FR-005 Frame delivery: claim, store, commit
+Frames of a stream come from exactly one committed delivery (#889, #888; `domain/aggregates/delivery.rs`).
+- `claim_delivery(stream_id, now: Instant) -> DeliveryClaim` needs an active session and a `Streaming` stream. An unexpired claim yields `ConcurrencyConflict`; otherwise a new `DeliveryEpoch` is registered with `expires_at = now + DELIVERY_LEASE` (35 s; `DELIVERY_WALL_LIMIT` = 30 s).
+- `DeliveryClaim::prepare(threshold, max_patch_frames: NonZeroUsize) -> StreamDelivery` plans on a copy of the stream, outside any session lock, and yields `[Skeleton, Patch.., Complete]` ([[044-domain-entities-events-priority-heuristic/spec|044]] FR-044-013).
+- `complete_delivery(delivery)` commits only if the epoch is still current: it replaces the stream, counts frames and bytes, completes the stream with the bookkeeping of `complete_stream`, emits `FramesBatched`, `StreamCompleted` and any `StreamEvicted`, and releases the claim. `CompleteRejected::ClaimLost` releases nothing; `CompleteRejected::StreamNotDeliverable` (closed, cancelled, evicted, not `Streaming` or modified since the claim) keeps the claim for the caller to abandon after cleanup. A stream withholding values by threshold still completes (#829).
+- `abandon_delivery(stream_id, epoch)` releases only a matching epoch and is idempotent.
+- The all-streams batch API (`create_priority_frames`, `extract_prioritized_patches_for_active_streams`, `commit_priority_frames`) was removed (#893).
 - `priority_threshold` is an inclusive minimum.
-Code: `stream_session.rs`; related issue #506 (sequence assignment only to surviving frames), #472.
 
 ### FR-006 Timeout extension and client info
 `extend_timeout(additional: SessionTimeout)` shall fail with `InvalidStateTransition` if already expired and with `InvalidInput` if the expiry would overflow, otherwise add the duration to `expires_at` and emit `SessionTimeoutExtended`. `set_client(ClientInfo)` shall store the client metadata and bump `updated_at`; `client()` returns it (empty by default). `ClientInfo { label, user_agent: Option<ClientText>, ip: Option<IpAddr> }`; `ClientText` is truncated on a char boundary to 256 bytes; persisted wire field names are unchanged (#858).
@@ -111,7 +113,7 @@ Code: `SessionStats`, `commit_*` methods; test `test_create_stream_patch_frames_
 Code: `health_check`.
 
 ### FR-010 Serialization
-`StreamSession` derives `Serialize`/`Deserialize`; the injected `TimeProvider` is `#[serde(skip)]` and restored to `SystemTimeProvider` on decode. `SessionId` uses `pjson_rs_domain::serde_support::session_id`.
+`StreamSession` serializes and deserializes through a wire form; the injected `TimeProvider` is not persisted and is restored to `SystemTimeProvider`. The wire form carries `owner`, `next_delivery_epoch` and `delivery_claims` (claims of evicted streams are omitted; decoding validates epoch range, uniqueness and stream, and clamps the lease to 35 s). In process the lease is monotonic (`Instant`); only across serde does it follow the wall clock (#889). `SessionId` uses `pjson_rs_domain::serde_support::session_id`.
 
 ### FR-011 Finished-stream retention
 
@@ -121,12 +123,16 @@ WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the se
 
 `cancel_stream(id)` shall require an active stream (else `InvalidStateTransition`; unknown id `StreamNotFound`), decrement `active_streams` and emit `StreamCancelled`. It is allowed on an expired session (#861).
 
+### FR-013 Session owner
+
+`StreamSession` shall hold an immutable `owner: Principal` (`StreamSession::new` gives `Principal::Anonymous`). `Principal` is `Anonymous` or `Authenticated(AuthenticatedPrincipal)`; equality includes the authentication scheme and, for bearer tokens, the (issuer, subject) pair, so an API-key name and a token subject with the same text are different owners. `PrincipalName` is 1..=256 bytes without ASCII control characters (#824).
+
 ## 4. Non-Functional Requirements
-- NFR-PERF-001: `commit_priority_frames` cost is proportional to total extracted patches across streams, not to `batch_size` (documented in the method doc). A repository must keep the lock-free `extract_*` outside its lock.
+- NFR-PERF-001: `DeliveryClaim::prepare` traverses the source document and must run outside the repository lock.
 - NFR-TEST-001: all FRs covered by `tests/stream_session_comprehensive.rs` (`ManualTimeProvider`) and unit tests in `stream_session.rs`.
 
 ## 5. Data Model
-`StreamSession { id, state, config, stats, created_at, updated_at, expires_at, completed_at, streams: StreamMap, pending_events: VecDeque<DomainEvent>, client: ClientInfo, finished_streams: VecDeque<StreamId>, time_provider }`. `StreamState`: `Preparing | Streaming | Completed | Failed | Cancelled` (`#[non_exhaustive]`). `StreamMap` wraps `HashMap<StreamId, Stream>`.
+`StreamSession { id, owner, delivery claims, state, config, stats, created_at, updated_at, expires_at, completed_at, streams: StreamMap, pending_events: VecDeque<DomainEvent>, client: ClientInfo, finished_streams: VecDeque<StreamId>, time_provider }`. `StreamState`: `Preparing | Streaming | Completed | Failed | Cancelled` (`#[non_exhaustive]`). `StreamMap` wraps `HashMap<StreamId, Stream>`.
 
 ## 6. Edge Cases and Errors
 
@@ -137,7 +143,8 @@ WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the se
 | `create_stream` at limit | `TooManyStreams` |
 | `close()` from `Initializing` (unexpired) or after a close | `InvalidStateTransition` |
 | `extend_timeout` on expired session | `InvalidStateTransition` |
-| `commit_stream_frames` for a stream finished since planning | `InvalidStreamState` |
+| second `claim_delivery` while a claim is unexpired | `ConcurrencyConflict` |
+| `complete_delivery` for a stream finished since the claim | `CompleteRejected::StreamNotDeliverable` |
 | Decoded session holding a stream whose `session_id` differs from the session id | rejected at decode (#573) |
 | `session_timeout_seconds` 0 or above 604800 | rejected by `SessionTimeout::try_from` (decode error) |
 
@@ -146,7 +153,7 @@ WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the se
 - `stats.active_streams` equals the number of `Preparing`/`Streaming` streams after every operation, including `cancel_stream`, `close()` and `force_close_expired()`.
 
 ## 8. Agent Boundaries
-- Always: mutate streams only through the aggregate; emit an event for every state change; keep `extract_*` read-only.
+- Always: mutate streams only through the aggregate; emit an event for every state change; keep delivery preparation off the lock.
 - Ask first: changing `SessionConfig` field types (public, serialized); changing event payloads (wire format, `DomainEvent` is tagged JSON).
 - Never: call `Stream` mutators from handlers or adapters; bypass `take_events` inside `*_atomic` repository methods.
 

@@ -552,18 +552,8 @@ impl AlignedBuffer {
             return Ok(());
         }
 
-        // Align new capacity. `new_capacity + alignment - 1` can overflow `usize` when
-        // `new_capacity` is near `usize::MAX`; wrapping would silently mask `aligned_capacity`
-        // down to a small value that would then slip past the `isize::MAX` check in
-        // `grow_exact` despite the request being out of range.
-        let alignment = self.alignment();
-        let rounded = new_capacity.checked_add(alignment - 1).ok_or_else(|| {
-            DomainError::InvalidInput(format!(
-                "Capacity {} overflows when rounding to alignment {}",
-                new_capacity, alignment
-            ))
-        })?;
-        grow_exact(&mut self.bytes, rounded & !(alignment - 1))?;
+        let aligned_capacity = class_capacity(new_capacity, self.bytes.allocator().alignment())?;
+        grow_exact(&mut self.bytes, aligned_capacity)?;
         self.last_used = Instant::now();
 
         Ok(())
@@ -647,8 +637,7 @@ impl AlignedBuffer {
             return usize::MAX; // null pointer is infinitely aligned
         }
 
-        // Use trailing zeros to find alignment
-        1 << ptr_addr.trailing_zeros()
+        ptr_addr.isolate_lowest_one()
     }
 
     /// Verify buffer is suitable for specific SIMD instruction set
