@@ -18,4 +18,4 @@ Issues #829, #843, #845, #864. Merged on 2026-12-07 into [[056-application-queri
 - FR-008. Expired sessions are not counted as active.
 
 ## Deviations
-The frames query uses `stream_exists`; finished streams expose no `source_data`.
+The frames query uses `stream_exists`; finished streams return `"source_data": null`.

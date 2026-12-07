@@ -202,7 +202,7 @@ The server sends a Skeleton frame, Patch frames and a Complete frame.
 have arrived; a missing or unparsable frame rejects it with a
 `ConnectionError`.
 
-Values below `priorityThreshold` are withheld: they are absent from the result,
+On HTTP and SSE, values below `priorityThreshold` are withheld: they are absent from the result,
 not replaced by a placeholder. An object with nothing left inside is absent
 too, and an array is sent whole or not at all. A withheld root object resolves
 as `{}`, a withheld root array or scalar as `null`.

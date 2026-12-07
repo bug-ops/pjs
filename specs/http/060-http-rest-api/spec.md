@@ -108,7 +108,7 @@ When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_stream
 - `POST .../start` starts the stream.
 - `POST .../generate-frames` takes an optional body `GenerateFramesRequest { priority_threshold?, max_frames? }`; defaults are `Priority::BACKGROUND` and 16; `max_frames == 0` or `> MAX_FRAMES_PER_REQUEST` (1000) yields 400; an invalid priority yields `PjsError::InvalidPriority` (400). It returns `[Skeleton, Patch x k, Complete]` (`max_frames` bounds `k`) and completes the stream, also when the threshold withheld values, which are then absent from the Skeleton; a repeat is 409. Frames are also fed to the dictionary training corpus when `compression` is enabled and the store wants samples.
 - `POST .../streams` is 409 when active streams equal the limit. Beyond 100 finished streams per session the earliest finished are evicted with their frames and answer 404. Create, start and generate need an unexpired session (409); cancel and close do not.
-- `GET` stream and session JSON omits `source_data` for finished streams.
+- `GET` stream and session JSON returns `"source_data": null` for finished streams.
 - `GET .../frames` returns a `FramesResponse` page; an invalid `priority` yields 400.
 
 ### FR-006 Query parameter validation

@@ -26,4 +26,4 @@ Issues #829, #861, #863, #864, #867, #868, #870. Merged on 2026-12-07 into [[060
 - FR-007. `Application(Domain)` status follows [[017-axum-error-http-status-mapping/spec|017]] FR-006 instead of a flat 500.
 
 ## Deviations
-Withheld values are absent from the Skeleton; finished streams expose no `source_data`.
+Withheld values are absent from the Skeleton; finished streams return `"source_data": null`.

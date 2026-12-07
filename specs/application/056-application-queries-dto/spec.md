@@ -127,7 +127,7 @@ See FR-001. `SessionFilters { state: Option<SessionState>, created_after, create
 - Offset pagination order is unstable without `sort_by` because the store iterates a `DashMap` (see [[057-in-memory-repositories/spec|057]]); [[008-cursor-pagination-active-sessions/spec|008]] remains the place for cursor semantics.
 - `SystemStatsResponse` reports only active sessions and ignores `include_historical`; `find_active_sessions` is capped at 10 000 so large deployments get truncated sums.
 - `GetStreamsForSessionQuery` and `StreamStoreGat` are not used by any HTTP route; `StreamQueryHandler` keeps a phantom `S` type parameter.
-- `SessionResponse`/`StreamResponse` embed full domain entities (`StreamSession`, `Stream`, including `pending_events` and, for unfinished streams, `source_data`) in the response, leaking domain shape through the serialization boundary.
+- `SessionResponse`/`StreamResponse` embed full domain entities (`StreamSession`, `Stream`, including `pending_events` and `source_data`, which is `null` for finished streams) in the response, leaking domain shape through the serialization boundary.
 - `ValidationErrorDto.error_type`, `SchemaRegistrationDto.id`, `ValidationRequestDto.schema_id` are `String` (stringly typed); `PriorityDto` deserialization is unvalidated.
 - Schema DTOs and `ValidationService` ([[054-domain-services/spec|054]]) are not wired to any endpoint.
 
