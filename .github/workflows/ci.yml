@@ -174,7 +174,7 @@ jobs:
           workspaces: fuzz
           cache-on-failure: true
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
 
@@ -227,7 +227,7 @@ jobs:
           workspaces: fuzz
           cache-on-failure: true
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
 
@@ -291,7 +291,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
@@ -347,7 +347,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
@@ -478,7 +478,7 @@ jobs:
         with:
           version: ${{ env.SCCACHE_VERSION }}
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
@@ -525,7 +525,7 @@ jobs:
         with:
           version: ${{ env.SCCACHE_VERSION }}
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }},cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
@@ -610,7 +610,7 @@ jobs:
           restore-keys: |
             wasm-pack-${{ runner.os }}-
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
 
@@ -832,7 +832,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-hack@${{ env.CARGO_HACK_VERSION }}
 
@@ -969,7 +969,7 @@ jobs:
           [[ -n "$version" ]] || { echo "::error::gungraun-runner not found in base-src/Cargo.lock"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: gungraun-runner@${{ steps.base-runner.outputs.version }}
 
@@ -987,7 +987,7 @@ jobs:
           [[ -n "$version" ]] || { echo "::error::gungraun-runner not found in Cargo.lock"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: gungraun-runner@${{ steps.head-runner.outputs.version }}
 
