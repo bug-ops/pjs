@@ -1,7 +1,8 @@
 //! WebSocket server implementation for Axum
 
 use super::{
-    AdaptiveStreamController, ConnectionId, CreateSessionError, WriteFailure, WsMessage,
+    AdaptiveStreamController, ConnectionId, CreateSessionError, PJS_SUBPROTOCOL_V1, WriteFailure,
+    WsMessage,
     controller::{connection_plan_budget_for, spawn_task},
     planner::MAX_QUEUED_OUTGOING_BYTES,
     protocol::{ServerReply, bounded_log_text, invalid_stream_option},
@@ -26,7 +27,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures::{
-    StreamExt,
+    SinkExt, StreamExt,
     stream::{SplitSink, SplitStream},
 };
 use std::net::{IpAddr, SocketAddr};
@@ -475,6 +476,10 @@ impl AxumWebSocketTransport {
     /// requests that exceed the per-IP request budget with HTTP 429 before any
     /// WebSocket frames are exchanged.
     ///
+    /// Selects the `pjs.v1` subprotocol. A request without any
+    /// `Sec-WebSocket-Protocol` header is served as `pjs.v1`; one offering only
+    /// other protocols is answered with HTTP 400.
+    ///
     /// Also rejects, with HTTP 403, upgrades carrying an `Origin` header not
     /// in [`Self::with_allowed_origins`]'s allow-list — see that method and
     /// the check's own doc comment below for the CSWSH threat model and why
@@ -524,6 +529,13 @@ impl AxumWebSocketTransport {
                 "WebSocket upgrade rejected: disallowed Origin"
             );
             return StatusCode::FORBIDDEN.into_response();
+        }
+
+        let ws = ws.protocols([PJS_SUBPROTOCOL_V1]);
+        if headers.contains_key(axum::http::header::SEC_WEBSOCKET_PROTOCOL)
+            && ws.selected_protocol().is_none()
+        {
+            return unsupported_subprotocol();
         }
 
         let max_frame_size = transport.rate_limiter.config().max_frame_size;
@@ -826,6 +838,15 @@ impl Drop for ConnectionCleanup {
     }
 }
 
+/// The `400` answer to an upgrade that offers no supported subprotocol.
+fn unsupported_subprotocol() -> Response {
+    let body = serde_json::json!({
+        "error": "unsupported subprotocol",
+        "supported": [PJS_SUBPROTOCOL_V1],
+    });
+    (StatusCode::BAD_REQUEST, axum::Json(body)).into_response()
+}
+
 /// Resolves when `signal` fires; never resolves when there is no signal.
 async fn wait_for_shutdown(signal: Option<&ShutdownSignal>) {
     match signal {
@@ -1078,6 +1099,12 @@ impl ConnectionLoop<'_> {
             }
             Ok(Message::Close(_)) => {
                 info!("Client closed WebSocket connection");
+                // The reply Close is already queued; it is only written by a flush.
+                match tokio::time::timeout(self.write_timeout, self.sender.flush()).await {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => debug!(error = %e, "Failed to answer the Close frame"),
+                    Err(_) => debug!("Answering the Close frame timed out"),
+                }
                 ControlFlow::Break(LoopExit::Ended)
             }
             Err(e) => {

@@ -26,11 +26,9 @@ use crate::{
     domain::{JsonPath, PathSegment, Priority, SessionId},
     error::PlanError,
 };
-use pjson_rs_domain::services::{
-    PriorityHeuristicConfig, ValueShape, compute_root_member_priority,
-};
+use pjson_rs_domain::services::{ValueShape, priority::compute_default_root_member_priority};
 use serde_json::{Map, Value};
-use std::{collections::HashMap, sync::LazyLock, time::Duration};
+use std::{collections::HashMap, time::Duration};
 
 /// Cumulative byte budget of one connection's outgoing channel, and therefore
 /// the largest message the planner may produce.
@@ -53,10 +51,6 @@ const MAX_PATCH_VALUE_DEPTH: usize = 123;
 /// Deepest container nesting the measuring pass will recurse into; documents
 /// nested deeper are refused before they can exhaust the stack.
 const MEASURE_DEPTH_CAP: usize = MAX_PATCH_PATH_DEPTH + 2;
-
-/// Default rules, built once: constructing them allocates every field name.
-static HEURISTIC: LazyLock<PriorityHeuristicConfig> =
-    LazyLock::new(PriorityHeuristicConfig::default);
 
 /// Validated planning parameters derived from [`StreamOptions`].
 #[derive(Debug, Clone)]
@@ -90,9 +84,7 @@ impl PlanOptions {
             .as_ref()
             .and_then(|mapping| mapping.get(key))
             .copied()
-            .unwrap_or_else(|| {
-                compute_root_member_priority(&HEURISTIC, key, ValueShape::from(value))
-            })
+            .unwrap_or_else(|| compute_default_root_member_priority(key, ValueShape::from(value)))
     }
 }
 
@@ -176,9 +168,9 @@ const ELEMENT_COST: usize = 3;
 /// shapes: a root entry costs about 38 + 3 byte-equivalents of 3.6 ns. Binding
 /// shapes: flat objects of floats first, then of `"v"` strings; at 21 the
 /// float shapes planned up to 1.5x slower than the reference at the flip point.
-/// 38 kept every shape within 1.06x; ranking each entry with the priority
-/// heuristic (#875) made flat objects 9-12% slower per entry, hence 44 (scaled
-/// from bench per-entry times, not re-probed). The 16 KiB reference stays inline.
+/// 44 keeps every flat-object shape within 1.1x of the 32 KiB reference (probed
+/// with the one-lookup default ranking of #878; at 38 the float shapes reach
+/// 1.22x). The 16 KiB reference stays inline.
 const ROOT_ENTRY_COST: usize = 44;
 
 /// Extra weight of one non-empty array or object below the document root.
@@ -987,7 +979,7 @@ mod tests {
     use super::*;
     use crate::infrastructure::websocket::protocol::{MaxFrameSize, apply_patch};
     use core::assert_matches;
-    use pjson_rs_domain::services::compute_priority;
+    use pjson_rs_domain::services::{PriorityHeuristicConfig, compute_priority};
     use serde_json::json;
     use std::num::NonZeroU32;
 
@@ -1199,7 +1191,7 @@ mod tests {
             })
             .collect();
         assert!(
-            priorities.windows(2).all(|w| w[0] >= w[1]),
+            priorities.array_windows().all(|[a, b]| a >= b),
             "{priorities:?}"
         );
         assert_eq!(priorities.first(), Some(&Priority::new(90).unwrap()));

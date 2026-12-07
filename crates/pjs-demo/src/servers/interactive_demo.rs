@@ -17,8 +17,13 @@ use pjs_demo::{
     utils::{NetworkType, PerfTimer, simulate_network_latency},
 };
 use pjson_rs::infrastructure::{
-    AxumWebSocketTransport, create_websocket_router,
-    http::{ConnectionLimits, ShutdownConfig, serve_with_limits},
+    AxumWebSocketTransport, GatInMemoryStreamRepository, InMemoryEventPublisher,
+    create_websocket_router,
+    http::{
+        ConnectionLimits, ShutdownConfig,
+        axum_adapter::{PjsAppState, create_pjs_router},
+        serve_with_limits,
+    },
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -394,7 +399,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .route("/performance", get(performance_comparison))
         .route("/api/info", get(api_info))
         .with_state(state)
-        .merge(create_websocket_router().with_state(transport));
+        .merge(create_websocket_router().with_state(transport))
+        .merge(create_pjs_router().with_state(PjsAppState::new(
+            Arc::new(GatInMemoryStreamRepository::new()),
+            Arc::new(InMemoryEventPublisher::new()),
+        )));
 
     println!();
     println!("🚀 PJS Interactive Demo Server");
@@ -410,6 +419,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("   GET  /performance?dataset_type=analytics&dataset_size=small&network_type=fiber");
     println!("   GET  /api/info - API documentation");
     println!("   WS   /ws - WebSocket streaming");
+    println!("   *    /pjs/... - PJS REST API (try GET /pjs/health)");
     println!();
     println!("🎯 Dataset Types: ecommerce, social, analytics, realtime");
     println!("📊 Dataset Sizes: small, medium, large, huge");

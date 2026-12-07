@@ -27,7 +27,7 @@ brotli = { workspace = true, optional = true }
 bytes = { workspace = true }
 dashmap = { workspace = true }
 flate2 = { workspace = true, optional = true }
-futures = { workspace = true }
+futures = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 headers-accept = { workspace = true, optional = true }
 hmac = { workspace = true, optional = true }
@@ -41,6 +41,8 @@ mimalloc = { workspace = true, optional = true }
 parking_lot = { workspace = true }
 pjson-rs-domain = { workspace = true }
 regex = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true, features = ["aws_lc_rs", "prefer-post-quantum", "std"] }
+rustls-native-certs = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true, optional = true }
@@ -66,10 +68,13 @@ zeroize = { workspace = true, optional = true }
 zstd = { workspace = true, optional = true }
 
 [dev-dependencies]
+futures = { workspace = true }
 proptest = { workspace = true }
+rcgen = { workspace = true }
 rmp-serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
+tokio-rustls = { workspace = true }
 tokio-test = { workspace = true }
 tracing-subscriber = { workspace = true }
 
@@ -103,6 +108,7 @@ float-roundtrip = ["serde_json/float_roundtrip"]
 http-server = [
     "dep:async-stream",
     "dep:axum",
+    "dep:futures",
     "dep:tower",
     "dep:tower-http",
     "dep:subtle",
@@ -119,14 +125,22 @@ http-server = [
 http-auth-jwt = ["http-server", "dep:jsonwebtoken"]
 http-auth-ml-dsa = ["http-server", "dep:aws-lc-rs", "dep:base64", "dep:zeroize"]
 metrics = ["http-server", "dep:metrics", "dep:metrics-exporter-prometheus"]
-websocket-client = ["dep:tokio-tungstenite", "dep:url"]
-websocket-server = ["http-server"]
+websocket-client = [
+    "dep:futures",
+    "dep:rustls",
+    "dep:rustls-native-certs",
+    "dep:tokio-tungstenite",
+    "dep:url",
+    "dep:zeroize",
+    "tokio-tungstenite/rustls-tls-native-roots",
+]
+websocket-server = ["http-server", "dep:base64"]
 
 [lints]
 workspace = true
 
 [package.metadata.cargo-udeps.ignore]
-normal = ["axum", "tower", "tower-http", "hyper", "futures", "sha2"]
+normal = ["axum", "tower", "tower-http", "hyper", "sha2"]
 
 [package.metadata.cargo-machete]
 # hyper only enables the features hyper-util needs.

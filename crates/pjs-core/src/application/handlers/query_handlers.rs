@@ -6,12 +6,12 @@ use crate::{
         SessionState,
         entities::Stream,
         ports::{
-            FrameStoreGat, SessionPagination, SessionQueryCriteria, StreamRepositoryGat,
-            StreamStoreGat,
+            FrameStoreGat, OwnerFilter, SessionPagination, SessionQueryCriteria,
+            StreamRepositoryGat,
         },
     },
 };
-use std::{marker::PhantomData, sync::Arc, time::Instant};
+use std::{sync::Arc, time::Instant};
 
 use crate::domain::config::MAX_FRAMES_PAGE_SIZE;
 
@@ -31,6 +31,29 @@ where
     /// Construct a handler that reads sessions from `repository`.
     pub fn new(repository: Arc<R>) -> Self {
         Self { repository }
+    }
+}
+
+impl<R> QueryHandlerGat<AuthorizeSessionAccessQuery> for SessionQueryHandler<R>
+where
+    R: StreamRepositoryGat + Send + Sync,
+{
+    type Response = ();
+
+    async fn handle(&self, query: AuthorizeSessionAccessQuery) -> ApplicationResult<()> {
+        let owner = self
+            .repository
+            .session_owner(query.session_id.into())
+            .await
+            .map_err(ApplicationError::Domain)?;
+        if owner.as_ref() == Some(&query.principal) {
+            Ok(())
+        } else {
+            Err(ApplicationError::NotFound(format!(
+                "Session {} not found",
+                query.session_id
+            )))
+        }
     }
 }
 
@@ -69,7 +92,10 @@ where
 
         let result = self
             .repository
-            .find_sessions_by_criteria(SessionQueryCriteria::default(), pagination)
+            .find_sessions_by_criteria(
+                SessionQueryCriteria::new(OwnerFilter::Only(query.owner)),
+                pagination,
+            )
             .await
             .map_err(ApplicationError::Domain)?;
 
@@ -117,17 +143,15 @@ where
             .unwrap_or(0)
             .min(crate::domain::config::MAX_PAGINATION_OFFSET);
 
-        // With no explicit state filter, default to the same active-only
-        // scope the legacy `find_active_sessions()` provided (state ==
-        // Active and not expired), so the endpoint's default result set
-        // is unchanged. An explicit `filters.state` opts out of that
+        // With no explicit state filter, default to active-only (state ==
+        // Active and not expired). An explicit `filters.state` opts out of that
         // default and matches only the requested state(s), expired or not.
         let (state, exclude_expired) = match query.filters.state {
             Some(state) => (state, false),
             None => (SessionState::Active, true),
         };
 
-        let mut criteria = SessionQueryCriteria::builder()
+        let mut criteria = SessionQueryCriteria::builder(OwnerFilter::Only(query.owner))
             .exclude_expired(exclude_expired)
             .states(vec![state]);
         if let Some(after) = query.filters.created_after {
@@ -201,37 +225,32 @@ where
 
 /// Handler for stream-related queries
 #[derive(Debug)]
-pub struct StreamQueryHandler<R, S, F>
+pub struct StreamQueryHandler<R, F>
 where
     R: StreamRepositoryGat + 'static,
-    S: StreamStoreGat + 'static,
     F: FrameStoreGat + 'static,
 {
     session_repository: Arc<R>,
     frame_store: Arc<F>,
-    _phantom: PhantomData<S>,
 }
 
-impl<R, S, F> StreamQueryHandler<R, S, F>
+impl<R, F> StreamQueryHandler<R, F>
 where
     R: StreamRepositoryGat + 'static,
-    S: StreamStoreGat + 'static,
     F: FrameStoreGat + 'static,
 {
     /// Construct a system-level query handler from the supplied dependencies.
-    pub fn new(session_repository: Arc<R>, _stream_store: Arc<S>, frame_store: Arc<F>) -> Self {
+    pub fn new(session_repository: Arc<R>, frame_store: Arc<F>) -> Self {
         Self {
             session_repository,
             frame_store,
-            _phantom: PhantomData,
         }
     }
 }
 
-impl<R, S, F> QueryHandlerGat<GetStreamQuery> for StreamQueryHandler<R, S, F>
+impl<R, F> QueryHandlerGat<GetStreamQuery> for StreamQueryHandler<R, F>
 where
     R: StreamRepositoryGat + Send + Sync,
-    S: StreamStoreGat + Send + Sync,
     F: FrameStoreGat + Send + Sync,
 {
     type Response = StreamResponse;
@@ -257,10 +276,9 @@ where
     }
 }
 
-impl<R, S, F> QueryHandlerGat<GetStreamsForSessionQuery> for StreamQueryHandler<R, S, F>
+impl<R, F> QueryHandlerGat<GetStreamsForSessionQuery> for StreamQueryHandler<R, F>
 where
     R: StreamRepositoryGat + Send + Sync,
-    S: StreamStoreGat + Send + Sync,
     F: FrameStoreGat + Send + Sync,
 {
     type Response = StreamsResponse;
@@ -286,10 +304,9 @@ where
     }
 }
 
-impl<R, S, F> QueryHandlerGat<GetStreamFramesQuery> for StreamQueryHandler<R, S, F>
+impl<R, F> QueryHandlerGat<GetStreamFramesQuery> for StreamQueryHandler<R, F>
 where
     R: StreamRepositoryGat + Send + Sync,
-    S: StreamStoreGat + Send + Sync,
     F: FrameStoreGat + Send + Sync,
 {
     type Response = FramesResponse;
@@ -393,10 +410,14 @@ where
 {
     type Response = SystemStatsResponse;
 
-    async fn handle(&self, _query: GetSystemStatsQuery) -> ApplicationResult<Self::Response> {
+    async fn handle(&self, query: GetSystemStatsQuery) -> ApplicationResult<Self::Response> {
+        let owner = match query.scope {
+            StatsScope::All => OwnerFilter::Any,
+            StatsScope::OwnedBy(principal) => OwnerFilter::Only(principal),
+        };
         let sessions = self
             .repository
-            .find_active_sessions()
+            .find_sessions(SessionQueryCriteria::new(owner))
             .await
             .map_err(ApplicationError::Domain)?;
 
@@ -457,7 +478,7 @@ mod tests {
         ports::TimeProvider,
         value_objects::SessionId,
     };
-    use crate::test_support::{MockRepository, NoopStreamStore};
+    use crate::test_support::MockRepository;
     use core::assert_matches;
     use jiff::Timestamp;
 
@@ -516,6 +537,7 @@ mod tests {
 
         // Query active sessions
         let query = GetActiveSessionsQuery {
+            owner: Default::default(),
             offset: None,
             limit: None,
         };
@@ -541,6 +563,7 @@ mod tests {
 
         // Query with pagination
         let query = GetActiveSessionsQuery {
+            owner: Default::default(),
             offset: Some(3),
             limit: Some(4),
         };
@@ -566,6 +589,7 @@ mod tests {
 
         // offset=3, limit=4 → only 2 remain → last page
         let query = GetActiveSessionsQuery {
+            owner: Default::default(),
             offset: Some(3),
             limit: Some(4),
         };
@@ -587,6 +611,7 @@ mod tests {
 
         // limit=200 must be capped to 100
         let query = GetActiveSessionsQuery {
+            owner: Default::default(),
             offset: Some(0),
             limit: Some(200),
         };
@@ -632,10 +657,8 @@ mod tests {
     #[tokio::test]
     async fn test_stream_handler_creation() {
         let session_repository = Arc::new(MockRepository::new());
-        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new());
-        let handler =
-            StreamQueryHandler::new(session_repository.clone(), stream_store, frame_store);
+        let handler = StreamQueryHandler::new(session_repository.clone(), frame_store);
 
         // Test that handlers can be created successfully
         assert!(std::ptr::eq(
@@ -666,7 +689,7 @@ mod tests {
         let handler = SystemQueryHandler::with_start_time(repository, started_at);
 
         let query = GetSystemStatsQuery {
-            include_historical: false,
+            scope: crate::application::queries::StatsScope::All,
         };
         let result = QueryHandlerGat::handle(&handler, query).await.unwrap();
 
@@ -682,9 +705,8 @@ mod tests {
         use crate::domain::value_objects::{SessionId, StreamId};
 
         let session_repository = Arc::new(MockRepository::new());
-        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new());
-        let handler = StreamQueryHandler::new(session_repository, stream_store, frame_store);
+        let handler = StreamQueryHandler::new(session_repository, frame_store);
 
         let query = GetStreamFramesQuery {
             session_id: SessionId::new().into(),
@@ -709,9 +731,8 @@ mod tests {
         let session_id = session.id();
         session_repository.add_session(session);
 
-        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new());
-        let handler = StreamQueryHandler::new(session_repository, stream_store, frame_store);
+        let handler = StreamQueryHandler::new(session_repository, frame_store);
 
         let query = GetStreamFramesQuery {
             session_id: session_id.into(),
@@ -739,9 +760,8 @@ mod tests {
             .unwrap();
         session_repository.add_session(session);
 
-        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new());
-        let handler = StreamQueryHandler::new(session_repository, stream_store, frame_store);
+        let handler = StreamQueryHandler::new(session_repository, frame_store);
 
         let query = GetStreamFramesQuery {
             session_id: session_id.into(),
@@ -774,7 +794,6 @@ mod tests {
             .unwrap();
         session_repository.add_session(session);
 
-        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(InMemoryFrameStore::new());
 
         // Simulate the command handler having appended frames.
@@ -790,7 +809,7 @@ mod tests {
             .collect();
         frame_store.append_frames(stream_id, frames).await.unwrap();
 
-        let handler = StreamQueryHandler::new(session_repository, stream_store, frame_store);
+        let handler = StreamQueryHandler::new(session_repository, frame_store);
 
         let query = GetStreamFramesQuery {
             session_id: session_id.into(),
@@ -831,7 +850,6 @@ mod tests {
             .unwrap();
         session_repository.add_session(session);
 
-        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(InMemoryFrameStore::new());
 
         // Three frames with mixed priorities and sequences.
@@ -851,7 +869,7 @@ mod tests {
         .collect();
         frame_store.append_frames(stream_id, frames).await.unwrap();
 
-        let handler = StreamQueryHandler::new(session_repository, stream_store, frame_store);
+        let handler = StreamQueryHandler::new(session_repository, frame_store);
 
         // since_sequence=1 + priority>=HIGH should leave seq 2 and 3.
         let query = GetStreamFramesQuery {
@@ -906,8 +924,7 @@ mod tests {
             .collect();
         frame_store.append_frames(stream_id, frames).await.unwrap();
 
-        let handler =
-            StreamQueryHandler::new(session_repository, Arc::new(NoopStreamStore), frame_store);
+        let handler = StreamQueryHandler::new(session_repository, frame_store);
 
         // limit=999_999 must be capped to MAX_FRAMES_PAGE_SIZE without erroring.
         let query = GetStreamFramesQuery {
@@ -972,6 +989,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = GetActiveSessionsQuery {
+            owner: Default::default(),
             limit: Some(10),
             offset: Some(0),
         };
@@ -989,6 +1007,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = GetActiveSessionsQuery {
+            owner: Default::default(),
             limit: Some(5),
             offset: None,
         };
@@ -1003,6 +1022,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = GetActiveSessionsQuery {
+            owner: Default::default(),
             limit: None,
             offset: Some(10),
         };
@@ -1017,6 +1037,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = GetActiveSessionsQuery {
+            owner: Default::default(),
             limit: Some(10),
             offset: Some(1000),
         };
@@ -1032,9 +1053,8 @@ mod tests {
         use crate::domain::value_objects::{SessionId, StreamId};
 
         let session_repository = Arc::new(MockRepository::new());
-        let stream_store = Arc::new(NoopStreamStore);
         let frame_store = Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new());
-        let handler = StreamQueryHandler::new(session_repository, stream_store, frame_store);
+        let handler = StreamQueryHandler::new(session_repository, frame_store);
 
         let query = GetStreamQuery {
             session_id: SessionId::new().into(),
@@ -1082,6 +1102,7 @@ mod tests {
 
         // Use mixed-case filter to verify case-insensitive matching.
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters {
                 client_info: Some("testbot".to_owned()),
                 ..Default::default()
@@ -1106,6 +1127,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters {
                 client_info: Some("OtherClient".to_owned()),
                 ..Default::default()
@@ -1130,6 +1152,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters {
                 client_info: Some("TestBot".to_owned()),
                 ..Default::default()
@@ -1155,6 +1178,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters::default(),
             sort_by: None,
             sort_order: None,
@@ -1177,6 +1201,7 @@ mod tests {
 
         // Filter uses lowercase while session value is uppercase — must still match.
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters {
                 client_info: Some("testbot".to_owned()),
                 ..Default::default()
@@ -1203,6 +1228,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters::default(),
             sort_by: None,
             sort_order: None,
@@ -1228,6 +1254,7 @@ mod tests {
 
         // offset=3, limit=4 → page of 4 exactly reaches total_count=7 → full last page
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters::default(),
             sort_by: None,
             sort_order: None,
@@ -1257,6 +1284,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters {
                 state: Some(SessionState::Active),
                 ..Default::default()
@@ -1285,6 +1313,7 @@ mod tests {
 
         // Requested limit exceeds MAX_PAGE_SIZE (100); the handler must clamp it.
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters::default(),
             sort_by: None,
             sort_order: None,
@@ -1327,6 +1356,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters::default(),
             sort_by: Some(SessionSortField::StreamCount),
             sort_order: Some(SortOrder::Descending),
@@ -1378,6 +1408,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters::default(),
             sort_by: Some(SessionSortField::TotalBytes),
             sort_order: Some(SortOrder::Descending),
@@ -1435,6 +1466,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters::default(),
             sort_by: Some(SessionSortField::CreatedAt),
             sort_order: Some(SortOrder::Descending),
@@ -1478,6 +1510,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters::default(),
             sort_by: Some(SessionSortField::UpdatedAt),
             sort_order: Some(SortOrder::Descending),
@@ -1515,6 +1548,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters {
                 created_after: Some(middle_created_at - jiff::SignedDuration::from_millis(1)),
                 created_before: Some(middle_created_at + jiff::SignedDuration::from_millis(1)),
@@ -1554,6 +1588,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query_active_only = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters {
                 has_active_streams: Some(true),
                 ..Default::default()
@@ -1570,6 +1605,7 @@ mod tests {
         assert_eq!(response.sessions[0].id(), with_active_id);
 
         let query_inactive_only = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters {
                 has_active_streams: Some(false),
                 ..Default::default()
@@ -1605,6 +1641,7 @@ mod tests {
 
         // Non-matching variant: must not match the Completed session.
         let non_matching_query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters {
                 state: Some(SessionState::Failed),
                 ..Default::default()
@@ -1620,6 +1657,7 @@ mod tests {
 
         // Matching variant: matches exactly.
         let exact_query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters {
                 state: Some(SessionState::Completed),
                 ..Default::default()
@@ -1636,7 +1674,7 @@ mod tests {
 
     /// Regression test for the search endpoint's default scope: with no
     /// explicit `filters.state`, results must stay limited to active,
-    /// non-expired sessions, matching the legacy `find_active_sessions()`
+    /// non-expired sessions, matching the active-session default
     /// contract (`state == Active && !is_expired()`). Uses the real
     /// `GatInMemoryStreamRepository` (not `MockRepository`) so the criteria
     /// actually flow through `matches_criteria`, the same path `GET
@@ -1676,6 +1714,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters::default(),
             sort_by: None,
             sort_order: None,
@@ -1706,6 +1745,7 @@ mod tests {
         let handler = SessionQueryHandler::new(repository);
 
         let query = SearchSessionsQuery {
+            owner: Default::default(),
             filters: SessionFilters::default(),
             sort_by: None,
             sort_order: None,

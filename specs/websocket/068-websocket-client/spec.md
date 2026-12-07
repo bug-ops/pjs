@@ -20,7 +20,7 @@ code:
   - crates/pjs-core/src/infrastructure/websocket/client.rs
   - crates/pjs-core/src/infrastructure/websocket/mod.rs
   - crates/pjs-core/tests/websocket_wire_level.rs
-verified: 2026-11-18
+verified: 2026-12-07
 ---
 
 # `PjsWebSocketClient`: client sessions, caps and TTL
@@ -34,9 +34,9 @@ verified: 2026-11-18
 
 **Goal.** `PjsWebSocketClient` connects, sends `StreamInit`, applies frames into per-session JSON, acknowledges them and exposes the result.
 
-**Out of scope.** Reconnect, TLS configuration beyond `tokio-tungstenite` defaults, server-side session close notification, `http-client` (no such feature exists, see [[069-transport-features-and-limits/spec|069]]).
+**Out of scope.** Reconnect, server-side session close notification, `http-client` (no such feature exists, see [[069-transport-features-and-limits/spec|069]]).
 
-Feature gate: `websocket-client` (deps `tokio-tungstenite`, `url`); builds without `http-server` (#598).
+Feature gate: `websocket-client` (deps include `tokio-tungstenite`, `url`, `rustls`, `rustls-native-certs`); builds without `http-server` (#598).
 
 ## User Stories
 
@@ -47,12 +47,13 @@ Feature gate: `websocket-client` (deps `tokio-tungstenite`, `url`); builds witho
 
 ### FR-001 Construction and config
 
-`PjsWebSocketClient::new(url)` shall parse the URL (`PjsError::InvalidUrl(url::ParseError)` on failure). `with_config(WebSocketClientConfig)` and `with_write_timeout(Duration)` are `#[must_use]` builders. Defaults:
+`PjsWebSocketClient::new(url)` shall parse the URL (`PjsError::InvalidUrl` on a parse failure or a scheme other than `ws`/`wss`). `with_credential`, `with_credential_transport` and `with_trust_roots` are specified in [[080-websocket-wss-client/spec|080]] and [[081-websocket-upgrade-auth-subprotocol/spec|081]]. `with_config(WebSocketClientConfig)` and `with_write_timeout(Duration)` are `#[must_use]` builders. Defaults:
 
 | Field | Default |
 |---|---|
 | `max_message_size` | 1 MiB (`DEFAULT_MAX_INBOUND_FRAME_SIZE`) |
 | `max_frame_size` | 1 MiB |
+| `connect_timeout` (`ConnectTimeout`, non-zero; bounds TCP, TLS and upgrade) | 30 s |
 | `max_sessions` (`NonZeroUsize`) | 1024 |
 | `session_idle_ttl` (`SessionIdleTtl`, always positive) | 300 s |
 | `max_session_bytes` (`NonZeroUsize`, serialized JSON size) | 16 MiB |
@@ -62,7 +63,7 @@ The message/frame caps equal the server's inbound cap so the client does not sev
 
 ### FR-002 Connect
 
-`connect()` shall open the socket with `connect_async_with_config` using the caps, lease the outgoing receiver (a concurrent second call fails with `Error::AlreadyConnected`), then drive the send loop (bounded `byte_bounded_channel`, 1000 messages / 16 MiB, writes through `send_with_write_timeout`) and the receive loop inside the `connect` future, returning when either ends. It blocks for the connection lifetime, which the rustdoc states; nothing outlives the future, the lease is released on return, and a later `connect` sends messages queued in between (#597, #612). A write failure or timeout is returned as an error. Handshake failure maps to `PjsError::ConnectionFailed { url (redacted), source: tungstenite::Error }`; a read or write transport error (including an oversize message or frame) ends `connect` with `Error::Transport`; a write deadline gives `Error::WriteTimeout { timeout }`.
+`connect()` shall open the socket with `connect_async_with_config` using the caps, lease the outgoing receiver (a concurrent second call fails with `Error::AlreadyConnected`), then drive the send loop (bounded `byte_bounded_channel`, 1000 messages / 16 MiB, writes through `send_with_write_timeout`) and the receive loop inside the `connect` future, returning when either ends. It blocks for the connection lifetime, which the rustdoc states; nothing outlives the future, the lease is released on return, and a later `connect` sends messages queued in between (#597, #612). A write failure or timeout is returned as an error. The client offers `pjs.v1` and fails if the server does not select it. Handshake failure or timeout maps to `PjsError::ConnectionFailed { url (redacted), source }` with a typed `ConnectError` source and queued messages kept; a read or write transport error (including an oversize message or frame) ends `connect` with `Error::Transport`; a write deadline gives `Error::WriteTimeout { timeout }`.
 
 ### FR-003 Request stream
 

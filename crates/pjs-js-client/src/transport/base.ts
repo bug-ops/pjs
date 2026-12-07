@@ -5,7 +5,7 @@
  */
 
 import { Emitter } from '../core/emitter.js';
-import { Frame, JsonValue, PJSClientConfig, PJSError, PJSErrorType } from '../types/index.js';
+import { Frame, JsonValue, PJSError, PJSErrorType, ResolvedClientConfig } from '../types/index.js';
 import { parseMaxStreamBytes } from './limits.js';
 
 /** Name of the SSE event (and NDJSON marker key) a server sends before closing on shutdown. */
@@ -46,10 +46,10 @@ export type TransportEvents = {
  * Abstract base transport class
  */
 export abstract class Transport extends Emitter<TransportEvents> {
-  protected config: Required<PJSClientConfig>;
+  protected config: ResolvedClientConfig;
   protected isConnected = false;
   
-  constructor(config: Required<PJSClientConfig>) {
+  constructor(config: ResolvedClientConfig) {
     super();
     this.config = { ...config, maxStreamBytes: parseMaxStreamBytes(config.maxStreamBytes) };
   }

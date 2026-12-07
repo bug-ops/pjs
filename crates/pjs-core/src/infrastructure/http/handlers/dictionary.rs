@@ -5,16 +5,18 @@
 //! [`crate::infrastructure::http::axum_adapter`].
 
 use axum::{
-    extract::{Path, State},
+    extract::State,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
 use bytes::Bytes;
-use pjson_rs_domain::value_objects::SessionId;
 
 use crate::{
-    domain::ports::{EventPublisherGat, StreamRepositoryGat, StreamStoreGat},
-    infrastructure::http::axum_adapter::{PjsAppState, PjsError},
+    domain::ports::{EventPublisherGat, FrameStoreGat, StreamRepositoryGat},
+    infrastructure::http::{
+        axum_adapter::{PjsAppState, PjsError},
+        extract::AuthorizedSession,
+    },
 };
 
 /// Serve the trained zstd dictionary for a session.
@@ -32,18 +34,15 @@ use crate::{
 /// `Cache-Control: private, max-age=300` (5 minutes). `immutable` is omitted
 /// intentionally — the session may expire before the cache TTL, and serving a
 /// stale dict to a new session would cause decompression errors.
-pub async fn get_session_dictionary<R, P, S>(
-    Path(session_id): Path<String>,
-    State(state): State<PjsAppState<R, P, S>>,
+pub(crate) async fn get_session_dictionary<R, P, F>(
+    AuthorizedSession(sid): AuthorizedSession,
+    State(state): State<PjsAppState<R, P, F>>,
 ) -> Result<Response, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let sid = SessionId::from_string(&session_id)
-        .map_err(|_| PjsError::InvalidSessionId(session_id.clone()))?;
-
     let dict = state
         .dictionary_store
         .get_dictionary(sid)
@@ -84,11 +83,13 @@ mod tests {
 
     use crate::{
         compression::zstd::{MAX_DICT_SIZE, N_TRAIN, ZstdDictCompressor},
+        domain::aggregates::{StreamSession, stream_session::SessionConfig},
         domain::ports::dictionary_store::{DictionaryFuture, DictionaryStore, NoopDictionaryStore},
+        domain::value_objects::SessionId,
         domain::value_objects::TrainedDictionary,
         infrastructure::{http::axum_adapter::PjsAppState, repositories::InMemoryDictionaryStore},
         security::CompressionBombDetector,
-        test_support::{MockRepository, NoopEventPublisher, NoopStreamStore},
+        test_support::{MockRepository, NoopEventPublisher},
     };
 
     /// [`DictionaryStore`] whose `get_dictionary` always fails with a
@@ -120,27 +121,31 @@ mod tests {
         }
     }
 
+    /// Router over a repository holding one anonymous session.
     fn build_router(
         dict_store: Arc<dyn crate::domain::ports::dictionary_store::DictionaryStore>,
-    ) -> Router {
-        let state = PjsAppState::<MockRepository, NoopEventPublisher, NoopStreamStore>::with_dictionary_store(
-            Arc::new(MockRepository::new()),
+    ) -> (Router, SessionId) {
+        let repository = Arc::new(MockRepository::new());
+        let session = StreamSession::new(SessionConfig::default());
+        let sid = session.id();
+        repository.add_session(session);
+        let state = PjsAppState::<MockRepository, NoopEventPublisher>::with_dictionary_store(
+            repository,
             Arc::new(NoopEventPublisher),
-            Arc::new(NoopStreamStore),
             dict_store,
         );
-        Router::new()
+        let router = Router::new()
             .route(
                 "/pjs/sessions/{session_id}/dictionary",
-                get(get_session_dictionary::<MockRepository, NoopEventPublisher, NoopStreamStore>),
+                get(get_session_dictionary::<MockRepository, NoopEventPublisher, _>),
             )
-            .with_state(state)
+            .with_state(state);
+        (router, sid)
     }
 
     #[tokio::test]
     async fn test_dictionary_endpoint_404_when_no_dict() {
-        let router = build_router(Arc::new(NoopDictionaryStore));
-        let sid = SessionId::new();
+        let (router, sid) = build_router(Arc::new(NoopDictionaryStore));
         let req = Request::builder()
             .uri(format!("/pjs/sessions/{sid}/dictionary"))
             .body(axum::body::Body::empty())
@@ -159,10 +164,9 @@ mod tests {
             .map(|i| format!(r#"{{"n":{i},"v":"x"}}"#).into_bytes())
             .collect();
         let dict = ZstdDictCompressor::train(&samples, MAX_DICT_SIZE).unwrap();
-        let sid = SessionId::new();
+        let (router, sid) = build_router(store.clone());
         store.register(sid, dict).unwrap();
 
-        let router = build_router(store);
         let req = Request::builder()
             .uri(format!("/pjs/sessions/{sid}/dictionary"))
             .body(axum::body::Body::empty())
@@ -184,7 +188,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_dictionary_endpoint_invalid_session_id_returns_400() {
-        let router = build_router(Arc::new(NoopDictionaryStore));
+        let (router, _) = build_router(Arc::new(NoopDictionaryStore));
         let req = Request::builder()
             .uri("/pjs/sessions/not-a-valid-uuid/dictionary")
             .body(axum::body::Body::empty())
@@ -195,8 +199,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_dictionary_endpoint_store_error_does_not_leak_details() {
-        let router = build_router(Arc::new(FailingDictionaryStore));
-        let sid = SessionId::new();
+        let (router, sid) = build_router(Arc::new(FailingDictionaryStore));
         let req = Request::builder()
             .uri(format!("/pjs/sessions/{sid}/dictionary"))
             .body(axum::body::Body::empty())

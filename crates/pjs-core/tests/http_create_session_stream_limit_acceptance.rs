@@ -24,7 +24,6 @@ async fn create_session(max_concurrent_streams: &str) -> (StatusCode, usize) {
     let state = PjsAppState::new(
         repository.clone(),
         Arc::new(common::MockEventPublisher::new()),
-        Arc::new(common::MockStreamStore::new()),
     );
     let request = Request::builder()
         .uri("/pjs/sessions")
@@ -72,7 +71,6 @@ async fn create_session_without_a_stream_limit_uses_the_default() {
     let state = PjsAppState::new(
         repository.clone(),
         Arc::new(common::MockEventPublisher::new()),
-        Arc::new(common::MockStreamStore::new()),
     );
     let request = Request::builder()
         .uri("/pjs/sessions")

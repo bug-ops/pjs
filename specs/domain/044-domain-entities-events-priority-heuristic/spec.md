@@ -144,10 +144,14 @@ Status: done (#829).
 `compute_root_member_priority(config, key, shape)` shall equal `compute_priority` for the path `$.<key>` without building a path.
 Status: done (#875).
 
+### FR-044-025 Shared patch planner
+
+`services::plan_patches(data, threshold, heuristic, max_depth) -> PatchPlan` is the only patch walk and skeleton pruning; `Stream::plan_frames`/`extract_patches` and pjs-wasm `generateFrames` use it. Every delivered value appears exactly once (leaves, whole arrays, empty objects), the skeleton holds no withheld path, and `max_depth` is capped at `MAX_DESERIALIZE_DEPTH` (#885, #886). The default heuristic ranks a root member with one table lookup, exposed as `services::priority::compute_default_root_member_priority` (#878).
+
 ## Non-Functional Requirements
 
 - NFR-TYPE-044-001: state transitions return typed errors instead of panicking; frame constructors enforce the non-empty patch rule.
-- NFR-PERF-044-001: priority computation is O(list size) per leaf (linear scans over small string lists, `eq_ignore_ascii_case` without allocation except one `to_ascii_lowercase` of the key); frame creation clones patches.
+- NFR-PERF-044-001: default priority computation resolves a key with one lookup in the `DEFAULT_FIELDS` table; frame creation clones patches.
 - NFR-COMPAT-044-001: wire shapes of `Frame`, `Stream` and `DomainEvent` are pinned by `tests/serde_golden.rs`; event tags are snake_case and an unknown tag fails deserialisation.
 - NFR-DET-044-001: for a fixed input, patch ordering within equal priority follows `HashMap` iteration order and is not deterministic across runs (see Open Questions).
 

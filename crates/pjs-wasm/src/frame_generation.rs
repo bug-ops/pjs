@@ -1,15 +1,15 @@
 //! Shared frame-generation algorithm for the WASM bindings.
 //!
 //! `PjsParser::generate_frames_internal` and `PriorityStream::generate_frames_internal`
-//! both build a depth-limited skeleton, extract prioritized fields, group and sort them
-//! by priority, and emit patch frames per level above a threshold followed by a
-//! completion frame. This module is the single implementation both structs wrap.
+//! both plan the delivery with [`pjson_rs_domain::services::plan_patches`], the
+//! planner behind HTTP generation, then emit one patch frame per priority level
+//! followed by a completion frame. This module is the single implementation both
+//! structs wrap.
 
-use crate::priority_assignment::{PriorityAssigner, group_by_priority, sort_priorities};
+use crate::priority_assignment::PriorityAssigner;
 use pjson_rs_domain::entities::Frame;
-use pjson_rs_domain::entities::frame::FramePatch;
-use pjson_rs_domain::services::skeleton;
-use pjson_rs_domain::value_objects::{JsonData, JsonPath, Priority, StreamId};
+use pjson_rs_domain::services::plan_patches;
+use pjson_rs_domain::value_objects::{JsonData, Priority, StreamId};
 
 /// The frame's wire payload as `JsonData`, for assertions on its structure.
 #[cfg(test)]
@@ -20,9 +20,9 @@ pub(crate) fn payload_data(frame: &Frame) -> JsonData {
 /// Generate priority-ordered frames for `data`: a skeleton frame, one patch frame per
 /// priority level at or above `min_priority`, then a completion frame.
 ///
-/// A non-object root (array or scalar) is sent as a single `Priority::CRITICAL` root
-/// `set` patch exempt from `min_priority`, because indexed patches need the array to
-/// exist and the skeleton alone would lose the value.
+/// Each value is delivered once, and a value below `min_priority` is absent from
+/// the skeleton too. A non-object root (array or scalar) is one root `set` patch,
+/// subject to the threshold like any other value.
 pub(crate) fn generate_frames(
     priority_assigner: &PriorityAssigner,
     data: &JsonData,
@@ -30,63 +30,22 @@ pub(crate) fn generate_frames(
     min_priority: Priority,
     max_depth: usize,
 ) -> Result<Vec<Frame>, String> {
-    // Pre-allocate frames Vec with estimated capacity
-    // Typical: 1 skeleton + ~2-4 priority groups + 1 complete = ~4-6 frames
-    // Conservative estimate to avoid over-allocation
-    let mut frames = Vec::with_capacity(6);
-    let mut sequence = 0u64;
+    let plan = plan_patches(data, min_priority, priority_assigner.heuristic(), max_depth);
+    let mut frames = vec![Frame::skeleton(stream_id, 0, plan.skeleton)];
+    let mut sequence = 1u64;
 
-    // 1. Generate skeleton frame (always first, critical priority)
-    let skeleton = skeleton(data, max_depth);
-    frames.push(Frame::skeleton(stream_id, sequence, skeleton));
-    sequence += 1;
-
-    if !matches!(data, JsonData::Object(_)) {
-        let root = FramePatch::set(JsonPath::root(), data.clone());
-        let frame = Frame::patch(stream_id, sequence, Priority::CRITICAL, vec![root])
+    let mut patches = plan.patches.into_iter().peekable();
+    while let Some((first, priority)) = patches.next() {
+        let mut level = vec![first];
+        while let Some((patch, _)) = patches.next_if(|(_, next)| *next == priority) {
+            level.push(patch);
+        }
+        let frame = Frame::patch(stream_id, sequence, priority, level)
             .map_err(|e| format!("Failed to create patch frame: {:?}", e))?;
         frames.push(frame);
         sequence += 1;
-        frames.push(Frame::complete(stream_id, sequence, None));
-        return Ok(frames);
     }
 
-    // 2. Extract all fields with priorities (depth-limited)
-    let prioritized_fields =
-        priority_assigner.extract_prioritized_fields_with_limit(data, max_depth);
-
-    // 3. Group fields by priority level
-    let grouped = group_by_priority(prioritized_fields);
-
-    // 4. Get sorted priorities (descending order)
-    let mut priorities: Vec<Priority> = grouped.keys().copied().collect();
-    priorities = sort_priorities(priorities);
-
-    // 5. Generate patch frames for each priority level (above threshold)
-    for priority in priorities {
-        if priority < min_priority {
-            continue; // Skip priorities below threshold
-        }
-
-        if let Some(fields) = grouped.get(&priority) {
-            // Pre-allocate patches Vec with exact capacity
-            let mut patches = Vec::with_capacity(fields.len());
-            for field in fields.iter() {
-                patches.push(FramePatch::set(field.path.clone(), field.value.clone()));
-            }
-
-            if !patches.is_empty() {
-                // Create patch frame
-                let frame = Frame::patch(stream_id, sequence, priority, patches)
-                    .map_err(|e| format!("Failed to create patch frame: {:?}", e))?;
-
-                frames.push(frame);
-                sequence += 1;
-            }
-        }
-    }
-
-    // 6. Add completion frame (always last, critical priority)
     frames.push(Frame::complete(stream_id, sequence, None));
 
     Ok(frames)

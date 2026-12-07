@@ -55,12 +55,12 @@ JS names: `PjsParser` {`new`, `withConfig`, `withSecurityConfig`, `parse`, `gene
 | `PriorityStream.start(json)` | callbacks optional | `onFrame` x N then `onComplete`; or `onError` + throw | callbacks run synchronously; exceptions thrown by callbacks are ignored |
 | `PriorityStream.setMinPriority(p)` | `p != 0` | stores `p` | `p > 100` accepted |
 | `pjson_rs_domain::services::skeleton(data, max_depth)` | - | same shape, neutral leaves, `Null` at depth cap; shared with `Stream` | domain, called internally |
-| `PriorityAssigner.extract_prioritized_fields_with_limit` | - | every object key visited up to depth; array elements traversed but not emitted themselves | depth counted per container |
+| `pjson_rs_domain::services::plan_patches` | - | each delivered value once; skeleton holds no withheld path | `max_depth` capped at `MAX_DESERIALIZE_DEPTH` |
 
 ## Testing strategy
 
 - Native (`cargo nextest run -p pjs-wasm --tests`, CI `wasm-native-tests`): `tests/priority_parity.rs` (3 tests), `tests/streaming_comprehensive.rs` (52 tests; SecurityConfig and `validate_input_size`), native unit tests in `parser.rs` (15), `streaming.rs` (8), `security.rs` (16), `priority_assignment.rs`, `priority_config.rs`, `priority_constants.rs`, `utils.rs`.
-- `#[wasm_bindgen_test]` modules in `parser.rs` and `streaming.rs` run only with `wasm-pack test` on `wasm32`; CI does not run `wasm-pack test` (the root CLAUDE.md/branching rules list it as a pre-PR step). `[NEEDS CLARIFICATION: whether wasm-pack test is run anywhere automated]`
+- `#[wasm_bindgen_test]` modules run with `wasm-pack test --node crates/pjs-wasm`, also in CI (job `wasm-bindgen-tests`, #880).
 - Excluded from the nextest archive and doctests of the main `build`/`doctest` jobs (`--exclude pjs-wasm`).
 
 ## Security notes

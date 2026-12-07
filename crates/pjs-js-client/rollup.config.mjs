@@ -13,6 +13,16 @@ const injectVersion = {
   }
 };
 
+// Only the ESM bundle may mention `import.meta`; it lets Node resolve packages without `require`.
+const injectModuleUrl = {
+  name: 'inject-module-url',
+  transform(code, id) {
+    return id.endsWith('wasm-loader.ts')
+      ? { code: code.replaceAll('__PJS_MODULE_URL__', 'import.meta.url'), map: null }
+      : null;
+  }
+};
+
 export default [
   // ES Modules build
   {
@@ -29,7 +39,8 @@ export default [
         tsconfig: './tsconfig.build.json',
         declarationDir: 'dist'
       }),
-      injectVersion
+      injectVersion,
+      injectModuleUrl
     ],
     external: ['ws']
   },

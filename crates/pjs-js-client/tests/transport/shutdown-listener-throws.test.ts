@@ -17,10 +17,10 @@ import {
   PJSEvent,
   Priority,
   TransportType,
-  type PJSClientConfig
+  type ResolvedClientConfig
 } from '../../src/types/index.js';
 
-function makeConfig(): Required<PJSClientConfig> {
+function makeConfig(): ResolvedClientConfig {
   return {
     baseUrl: 'http://localhost:3000',
     transport: TransportType.HTTP,

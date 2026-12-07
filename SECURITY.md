@@ -171,21 +171,119 @@ The following are **not considered security vulnerabilities**:
 `create_pjs_router()` allows only `http://localhost:3000` and requires no authentication; it is for local development. In production, build the router from an explicit `HttpServerConfig`, add authentication, and serve it with `serve_with_limits`, which enforces connection-level limits (header read timeout, connection lifetime, connection and per-IP caps) and a graceful shutdown drain:
 
 ```rust
+use std::sync::Arc;
+
+use pjson_rs::domain::principal::PrincipalName;
 use pjson_rs::infrastructure::http::{
-    ConnectionLimits, HttpServerConfig, ShutdownConfig, create_pjs_router_with_auth,
+    ConnectionLimits, HttpServerConfig, PjsAppState, ShutdownConfig,
     auth::{ApiKeyAuthLayer, ApiKeyConfig},
-    serve_with_limits,
+    create_pjs_router_with_auth, serve_with_limits,
 };
+use pjson_rs::infrastructure::{GatInMemoryStreamRepository, InMemoryEventPublisher};
 
-let config = HttpServerConfig::new(vec!["https://app.example.com".to_string()]);
-let auth = ApiKeyAuthLayer::new(ApiKeyConfig::new(&["my-api-key"])?);
-let router = create_pjs_router_with_auth(&config, auth)?.with_state(app_state);
+async fn run(alice_key: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let app_state = PjsAppState::new(
+        Arc::new(GatInMemoryStreamRepository::new()),
+        Arc::new(InMemoryEventPublisher::new()),
+    );
+    let config = HttpServerConfig::new(vec!["https://app.example.com".to_string()]);
+    let keys = ApiKeyConfig::new([(PrincipalName::new("alice")?, alice_key)])?;
+    let auth = ApiKeyAuthLayer::new(keys);
+    let router = create_pjs_router_with_auth(&config, auth)?.with_state(app_state);
 
-let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
-serve_with_limits(listener, router, ConnectionLimits::default(), ShutdownConfig::default()).await?;
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
+    serve_with_limits(listener, router, ConnectionLimits::default(), ShutdownConfig::default())
+        .await?;
+    Ok(())
+}
 ```
 
+`ApiKeyConfig::new` takes `(owner, key)` pairs. It rejects an empty list, an empty key, a key containing whitespace and a key configured twice. Load keys from your secret store, fail startup when one is missing, and use long random values.
+
 The router already applies a 10 MB request body limit, a request timeout and a global concurrency cap. `ConnectionLimits::default()` closes connections after 300 seconds; a listener that serves WebSocket routes must set `max_connection_duration` to `None`.
+
+### Session Ownership
+
+Each HTTP session belongs to the principal that created it. Another caller gets the same 404 for it as for an unknown session, and does not see it in `/pjs/sessions`, `/pjs/sessions/search` or `/pjs/stats`.
+
+- A principal is the authentication scheme plus an identity: the API key owner, or the issuer and subject (`iss`, `sub`) of a Bearer token. An API key owner `alice` and a token subject `alice` are different owners, and so is the subject `alice` of two different issuers.
+- Several keys may share one owner, so you can rotate a key without losing its sessions.
+- **Without a PJS auth layer, every caller is `Anonymous` and all callers share one trust domain:** they can read, change and close each other's sessions. This also applies when you authenticate with your own middleware or a proxy.
+
+Two things stay global across owners:
+
+- With the `metrics` feature, `/metrics` is public (like `/pjs/health`) and its gauges report the number of active sessions and streams of **all** owners. Restrict the path at your proxy or network if that is sensitive.
+- List, search and stats queries scan at most 10,000 retained sessions in total, so one tenant's volume can make another tenant's results incomplete.
+
+### Bearer Tokens
+
+`JwtAuthLayer` accepts any `TokenVerifier`; the verifier returns a `TokenSubject` (an optional issuer and a subject), which owns the caller's sessions.
+
+- The bundled verifiers require a `sub` claim and read `iss` when the token has one. An `iss` that is present but not a valid principal name rejects the token.
+- `MlDsaVerifier` (feature `http-auth-ml-dsa`) is the post-quantum choice for asymmetric keys.
+- `JsonWebTokenVerifier` (feature `http-auth-jwt`) accepts HS256/384/512. It refuses RS\*, PS\*, ES\* and EdDSA unless you construct it with `AlgorithmPolicy::AllowClassical`. A cryptographically relevant quantum computer can forge those signatures.
+- Both verifiers can select a key by the token's `kid` from a `KeySet` (at most 32 keys, one algorithm family) and replace the set at runtime through `KeyRotation`.
+
+Residual risks when you accept tokens from more than one issuer:
+
+- **Require `iss`.** Tokens without it cannot be told apart: the same `sub` from two issuers is then one owner, with access to the same sessions. Use `MlDsaVerifier::with_issuer`, or for `JsonWebTokenVerifier` call `Validation::set_issuer` and require the claim with `Validation::set_required_spec_claims(&["exp", "iss"])` (the call replaces the default list).
+- **A `KeySet` does not bind keys to issuers.** Every key in it may assert any issuer, so issuers that do not trust each other need separate verifiers.
+- A custom `TokenVerifier` must return a subject that is unique per issuer.
+
+### Persisted Sessions
+
+The serde form of `StreamSession` includes the in-flight delivery claims, so a custom repository that stores sessions keeps a second delivery of a stream blocked after reloading. Client-facing responses do not contain the claims.
+
+In process, the 35-second delivery lease is monotonic. After a serde round-trip it follows the wall clock: a forward clock step of more than 5 seconds can let another delivery take the stream over early. A reloaded claim never blocks for more than 35 seconds from the moment of loading.
+
+### WebSocket Authentication
+
+`create_websocket_router()` does not authenticate on its own. Native clients can send an API key or Bearer header, which an auth layer checks. Browsers cannot set headers on a WebSocket, so they redeem a single-use ticket:
+
+```rust
+use std::sync::Arc;
+
+use pjson_rs::domain::principal::PrincipalName;
+use pjson_rs::infrastructure::http::{
+    RateLimitMiddleware,
+    auth::{ApiKeyAuthLayer, ApiKeyConfig},
+};
+use pjson_rs::infrastructure::websocket::{
+    AxumWebSocketTransport, WsTicketLayer, WsTicketStore, create_websocket_router,
+    create_ws_ticket_router,
+};
+use pjson_rs::security::rate_limit::RateLimitConfig;
+
+fn websocket_app(alice_key: &str) -> Result<axum::Router, Box<dyn std::error::Error>> {
+    let keys = ApiKeyConfig::new([(PrincipalName::new("alice")?, alice_key)])?;
+    let auth = ApiKeyAuthLayer::new(keys);
+    let store = Arc::new(WsTicketStore::default());
+
+    let transport = AxumWebSocketTransport::new()
+        .with_allowed_origins(vec!["https://app.example.com".to_string()]);
+    let upgrade = create_websocket_router()
+        .layer(WsTicketLayer::with_header_auth(Arc::clone(&store), auth.clone()))
+        .with_state(Arc::new(transport));
+    let tickets = create_ws_ticket_router(store)
+        .layer(auth)
+        .layer(RateLimitMiddleware::new(RateLimitConfig::default()));
+
+    Ok(upgrade.merge(tickets))
+}
+```
+
+Serve this router with `into_make_service_with_connect_info::<SocketAddr>()`.
+
+- **Always mount `create_ws_ticket_router` behind authentication and rate limiting.** Mounted bare, it gives a ticket to anyone. The router adds no CORS headers; add them if the page is on another origin.
+- A ticket works once and expires after at most 30 seconds. By default an authenticated owner holds at most 8 unredeemed tickets (429 above that) and the store at most 1024 (503). Anonymous issuance has no per-caller quota.
+- Tickets live in process memory. Several instances need sticky routing between the ticket request and the upgrade.
+- `WsTicketLayer::with_header_auth` serves browsers and native clients on one route; `WsTicketLayer::tickets_only` refuses native clients that send headers.
+
+### WebSocket Client TLS
+
+`PjsWebSocketClient` requires TLS 1.3 and a verified certificate for `wss://` and offers the hybrid post-quantum key exchange `X25519MLKEM768`. It sends credentials in clear text only to loopback hosts, unless you set `CredentialTransport::AllowPlaintext`.
+
+Residual risk: a server without ML-KEM support negotiates a classical key exchange, so recorded traffic is exposed to a future quantum computer. Web PKI certificate signatures are also classical.
 
 **WASM Security Limits:**
 

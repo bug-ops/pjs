@@ -39,7 +39,7 @@ pub use domain::{
     StreamId,
     StreamSession,
     // GAT-based domain ports (zero-cost async abstractions)
-    ports::{EventPublisherGat, StreamRepositoryGat, StreamStoreGat},
+    ports::{EventPublisherGat, StreamRepositoryGat},
     services::ValidationService,
     value_objects::{
         JsonData, LargeUnsigned, Schema, SchemaId, SchemaType, SchemaValidationError,
@@ -80,8 +80,8 @@ pub use infrastructure::websocket::SecureWebSocketHandler;
 pub use parser::{LazyParser, ZeroCopyParser};
 pub use security::{
     ClientRateLimiter, CompressionBombConfig, CompressionBombDetector, CompressionBombProtector,
-    CompressionStats as BombCompressionStats, RateLimitConfig, RateLimitError, RateLimitGuard,
-    RateLimitStats, SecurityValidator,
+    CompressionRatio, CompressionStats as BombCompressionStats, InvalidCompressionRatio,
+    RateLimitConfig, RateLimitError, RateLimitGuard, RateLimitStats, SecurityValidator,
 };
 pub use stream::{
     CompressedFrame, CompressionStats, DecompressionMetadata, DecompressionStats,

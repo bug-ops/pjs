@@ -111,6 +111,8 @@ The replies are one closed set (code plus fixed text, `ServerReply`), each recog
 
 The server shall send close code `1008` (policy violation) with the limiter's error text when the per-IP connection cap is hit or an inbound message exceeds the application size check or message rate. Transport-level oversize frames are rejected by the WebSocket implementation. Clean client close ends the session set owned by that connection. On server shutdown every open connection receives close code `1001` ([[037-graceful-shutdown-serve-with-limits/spec|037]]).
 
+The protocol version is the WebSocket subprotocol `pjs.v1` (`PJS_SUBPROTOCOL_V1`); messages carry no version field ([[081-websocket-upgrade-auth-subprotocol/spec|081]], #835).
+
 ### FR-008 Unhandled variants
 
 On the server, the server-to-client kinds `StreamFrame`, `StreamPatch`, `StreamComplete` and `Pong` received from a client are ignored with a debug log and no reply (connection stays open); the match is exhaustive, so a new variant must be classified; on the client, `StreamInit` and `FrameAck` received from a server are logged as unhandled.

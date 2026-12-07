@@ -33,7 +33,7 @@ verified: 2026-12-07
 # Spec 052: Domain GAT Ports
 
 > [!info] Verification (2026-11-15)
-> **State: implemented.** Documented from code at HEAD `dcf9b11`, synced 2026-12-06 (#806, #807, #808). Four ports remain and all are used end-to-end (`StreamRepositoryGat`, `StreamStoreGat`, `FrameStoreGat`, `EventPublisherGat`); the 11 never-implemented port traits, the writer types and `FrameSinkGatExt` were removed (#807). Ports are declared with stable return-position `impl Trait` in traits (#806).
+> **State: implemented.** Documented from code at HEAD `dcf9b11`, synced 2026-12-06 (#806, #807, #808). Three ports remain and all are used end-to-end (`StreamRepositoryGat`, `FrameStoreGat`, `EventPublisherGat`; the unused `StreamStoreGat` was removed in #842); the 11 never-implemented port traits, the writer types and `FrameSinkGatExt` were removed (#807). Ports are declared with stable return-position `impl Trait` in traits (#806).
 
 ## 1. Overview
 
@@ -41,7 +41,7 @@ verified: 2026-12-07
 The domain needs async storage, publishing and I/O contracts that do not force `async_trait` boxing on hot paths and that keep infrastructure types out of the domain layer.
 
 ### Goal
-Document the contract of every port under `domain/ports/`: how it is declared (`gat_port!`), what each method guarantees, and the supporting query types (`Pagination<S>`, `SessionQueryCriteria`, `StreamFilter`, `StreamTransition`) and domain limits (`domain/config`).
+Document the contract of every port under `domain/ports/`: how it is declared (`gat_port!`), what each method guarantees, and the supporting query types (`Pagination<S>`, `SessionQueryCriteria`, `OwnerFilter`) and domain limits (`domain/config`).
 
 ### Out of scope
 - The `StreamSession` aggregate itself: [[053-stream-session-aggregate/spec|053]].
@@ -64,19 +64,18 @@ Code: `domain/macros.rs` (`gat_port!`, re-exported as `pjson_rs::domain::macros:
 `FrameSourceGat`, `FrameSinkGat` and `FrameSinkGatExt` had only test mocks and were removed (#807).
 
 ### FR-003 `StreamRepositoryGat` is the session persistence port
-The port shall provide `find_session`, `save_session`, `remove_session`, `find_active_sessions`, `find_sessions_by_criteria`, `get_session_health`, `session_exists`, `stream_exists(session_id, stream_id)` (cheap membership check, no session copy), plus seven atomic read-modify-write methods: `create_stream_atomic`, `start_stream_atomic`, `complete_stream_atomic`, `cancel_stream_atomic`, `generate_stream_frames_atomic` (takes `max_frames: NonZeroUsize`; plans outside the lock, commits the full frame sequence under it), `batch_generate_frames_atomic`, `close_session_atomic`.
+The port shall provide `find_session`, `session_owner(id) -> Option<Principal>` (must not copy the session), `save_session`, `remove_session`, `find_sessions(criteria)` (unpaginated), `find_sessions_by_criteria`, `session_exists`, `stream_exists(session_id, stream_id)` (cheap membership check), and the atomic read-modify-write methods `create_stream_atomic`, `start_stream_atomic`, `complete_stream_atomic`, `cancel_stream_atomic`, `begin_stream_delivery_atomic` (claim under the lock, prepare outside it, release on a prepare error), `complete_stream_delivery_atomic`, `abandon_stream_delivery_atomic` (succeeds for an unknown session) and `close_session_atomic` (#824, #889, #892, #893).
 - `save_session` is a blind overwrite and shall not be mixed with `*_atomic` calls on the same session id (documented race, issue #457).
-- Each `*_atomic` method shall apply the corresponding `StreamSession` method under a per-session mutation and return **all** events pending on the session at drain time, not only the events that call produced.
-- `*_atomic` methods return `DomainError::SessionNotFound` for an unknown session id.
+- Event-producing `*_atomic` methods shall apply the corresponding `StreamSession` method under a per-session mutation and return **all** events pending on the session at drain time.
+- `*_atomic` methods return `DomainError::SessionNotFound` for an unknown session id, except `abandon_stream_delivery_atomic` and `complete_stream_delivery_atomic`, which reports it as `StreamNotDeliverable` inside `Ok`. An `Err` from completion means the outcome is unknown: the caller keeps the stored frames and lets the claim expire.
 - `priority_threshold` is an inclusive minimum.
-Code: `domain/ports/gat.rs` (`StreamRepositoryGat`). Delivered by PR #472 and #499.
+Code: `domain/ports/gat.rs` (`StreamRepositoryGat`).
 
-### FR-004 `StreamStoreGat` is the stream persistence port
-The port shall provide `store_stream`, `get_stream`, `delete_stream`, `list_streams_for_session`, `find_streams_by_session(StreamFilter)`, `update_stream_status(StreamId, StreamTransition)`, `get_stream_statistics`. `StreamFilter` selects by the domain `StreamState`; `StreamTransition` is `Start`, `Complete`, `Fail { reason: String }` or `Cancel`. A missing stream returns `StreamNotFound`; `Start` needs `Preparing`, `Complete` needs `Streaming`, `Fail` and `Cancel` need an active stream, otherwise `InvalidStateTransition`; `Fail` stores its reason verbatim (#808).
-Code: `domain/ports/gat.rs`.
+### FR-004 `StreamStoreGat` (removed)
+`StreamStoreGat`, `StreamStatistics`, `StreamFilter` (with its builder, `NonEmptyStatuses`, `FramePresence`), `StreamTransition` and `SessionHealthSnapshot` had no production caller and were removed (#842). `PriorityDistribution` stays (domain events use it).
 
 ### FR-005 `FrameStoreGat` persists emitted frames
-The port shall provide `append_frames`, `get_frames(stream_id, since_sequence, priority_filter, limit) -> FrameStorePage`, `delete_frames_for_stream`. `since_sequence` is exclusive (`sequence > since`), `priority_filter` is an inclusive minimum, `FrameStorePage::total_matching` counts matches before `limit`. Implementations shall keep append order and bound per-stream memory.
+The port shall provide `append_frames` (all-or-nothing: on `Err` no frame of the call is stored, #889), `get_frames(stream_id, since_sequence, priority_filter, limit) -> FrameStorePage`, `delete_frames_for_stream`. `since_sequence` is exclusive (`sequence > since`), `priority_filter` is an inclusive minimum, `FrameStorePage::total_matching` counts matches before `limit`. Implementations shall keep append order and bound per-stream memory.
 Code: `domain/ports/gat.rs` (`FrameStoreGat`, `FrameStorePage`). Delivered by PR #272.
 
 ### FR-006 `EventPublisherGat` publishes domain events
@@ -94,7 +93,7 @@ Code: `domain/ports/gat.rs`.
 Code: `domain/ports/repositories.rs`.
 
 ### FR-010 Query criteria validate at construction
-`SessionQueryCriteria` and `StreamFilter` are built through `builder()` and `build() -> DomainResult<_>`; their fields are private (read through accessors) and there is no `validate()`. `SessionQueryCriteriaBuilder::build` shall reject `min_stream_count > max_stream_count`, `created_after > created_before`, and an empty `states` vector (`None` means no filter). `states` is `Option<Vec<SessionState>>` (accessor `Option<&[SessionState]>`), so an invalid state cannot be expressed and adapters match with exact `contains` (#754). `StreamFilterBuilder::build` shall reject an empty `statuses` list (`NonEmptyStatuses`, a non-empty set of `StreamState`); `has_frames` is a `FramePresence` enum. `StreamFilter.min_priority` and `max_priority` were removed because no adapter honoured them (#604).
+`SessionQueryCriteria` has private fields, no `Default` and no constructor without an owner filter: `SessionQueryCriteria::new(OwnerFilter)` and the builder require `OwnerFilter::{Any, Only(Principal)}` (#824). `build() -> DomainResult<_>` shall reject `min_stream_count > max_stream_count`, `created_after > created_before`, and an empty `states` vector (`None` means no filter). `states` is `Option<Vec<SessionState>>`, so an invalid state cannot be expressed (#754).
 Status: done.
 Code: `domain/ports/repositories.rs`.
 
@@ -122,14 +121,14 @@ Code: `domain/config/limits.rs`, `domain/config/mod.rs`. Config validation of `P
 
 ### FR-017 Criteria matching
 
-`SessionQueryCriteria::matches(&self, &StreamSession) -> bool` shall be the only implementation of the criteria rules and shall be pure; adapters and `test_support` call it (#843).
+`SessionQueryCriteria::matches(&self, &StreamSession) -> bool` shall be the only implementation of the criteria rules, including the owner filter, and shall be pure; adapters and `test_support` call it (#843, #824).
 
 ## 4. Non-Functional Requirements
 - NFR-PERF-001: ports on the request path (FR-003..FR-006) return statically dispatched `impl Future`, so no per-call `Box<dyn Future>`; `DictionaryStore` is exempt by design (called at most once per dictionary request and per sample). Evidence: `crates/pjs-bench/benches/gat_query_benchmarks.rs`.
 - NFR-SEC-001: every iteration or page size reachable from untrusted input is capped by `MAX_PAGINATION_LIMIT`/`MAX_PAGINATION_OFFSET` (tested in `repositories.rs` unit tests).
 
 ## 5. Data Model
-`FrameStorePage`, `SessionQueryResult { sessions, total_count, has_more, query_duration_ms, scan_limit_reached }`, `SessionHealthSnapshot { session_id, is_healthy, active_streams, total_frames, last_activity, error_rate, metrics: HashMap<String,f64> }`, `StreamStatistics`, `StreamTransition { Start, Complete, Fail { reason }, Cancel }`, `SortOrder` (`Ascending`, `Descending`). The stream vocabulary is the domain `StreamState` (`Preparing`, `Streaming`, `Completed`, `Failed`, `Cancelled`); the former `StreamStatus` mirror is removed.
+`FrameStorePage`, `SessionQueryResult { sessions, total_count, has_more, query_duration_ms, scan_limit_reached }`, `OwnerFilter`, `SortOrder` (`Ascending`, `Descending`). The stream vocabulary is the domain `StreamState` (`Preparing`, `Streaming`, `Completed`, `Failed`, `Cancelled`). `Principal` is defined in `domain/principal.rs` ([[053-stream-session-aggregate/spec|053]] FR-013).
 
 ## 6. Edge Cases and Errors
 Port errors are `DomainError` (`#[non_exhaustive]`): `SessionNotFound`, `StreamNotFound`, `InvalidInput`, `InvalidStateTransition`, `InvalidStreamState`, `InvalidSessionState`, `TooManyStreams`, `InvariantViolation`, `NotFound`, `ConcurrencyConflict`, `Logic`, `Io`, `CompressionError`, `InvalidFrame`, `InvalidPriority`, `InvalidPath`.
@@ -139,11 +138,10 @@ Port errors are `DomainError` (`#[non_exhaustive]`): `SessionNotFound`, `StreamN
 | `Pagination::new` with limit 0 or `> 1000`, or offset `> 1_000_000` | `InvalidInput` |
 | `SessionQueryCriteria` built with `states == Some([])` | `InvalidInput` |
 | `*_atomic` on unknown session | `SessionNotFound` |
-| `update_stream_status` on a missing stream, or a transition the state forbids | `StreamNotFound` / `InvalidStateTransition` (see 057) |
 
 ## 7. Success Criteria
 - `cargo nextest run -p pjson-rs domain::ports` and `tests/domain_ports_test.rs` pass.
-- Application handlers compile against the port traits only (they additionally depend on `InMemoryFrameStore` as a default type parameter, see Open Questions).
+- Application handlers compile against the port traits only.
 - No `#![feature(impl_trait_in_assoc_type)]` remains; `cargo +1.100 check -p pjson-rs --all-features --all-targets --locked` passes.
 
 ## 8. Agent Boundaries
@@ -154,7 +152,7 @@ Port errors are `DomainError` (`#[non_exhaustive]`): `SessionNotFound`, `StreamN
 ## 9. Open Questions
 - `SessionQueryCriteria::client_info_pattern` is a `String`, not a validated type.
 - `gat_port!` bound is always `Send + Sync`; no port can opt out.
-- `CLAUDE.md` lists the port set as five traits; `domain::ports` exports four.
+- `CLAUDE.md` lists the port set as five traits; `domain::ports` exports three GAT storage and publish traits.
 
 ## 10. See Also
 [[052-domain-gat-ports/plan|plan]], `docs/architecture/SPECIFICATION.md`, [[055-application-commands/spec|055]], [[056-application-queries-dto/spec|056]], [[053-stream-session-aggregate/spec|053]].

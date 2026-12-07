@@ -193,7 +193,8 @@ Generate priority-based frames from JSON data.
 
 **Returns:**
 
-- Array of frames ordered by priority (highest first)
+- A skeleton frame, one patch frame per priority level (highest first), then a complete frame
+- Each value is delivered once. A value below `minPriority` is absent from both the patches and the skeleton, including a non-object root
 
 **Throws:**
 
@@ -301,12 +302,8 @@ wasm-pack build --target bundler --release
 # Run Rust tests
 cargo test
 
-# Run WASM tests in browser
-wasm-pack test --chrome
-wasm-pack test --firefox
-
-# Run WASM tests in Node.js
-wasm-pack test --node
+# Run WASM tests in Node.js, as CI does (from the repository root)
+wasm-pack test --node crates/pjs-wasm
 ```
 
 ## Performance Considerations

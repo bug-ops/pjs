@@ -12,23 +12,15 @@
  *
  * @example
  * ```typescript
- * import { PJSClient, TransportType } from '@pjs/client';
+ * import { PJSClient, TransportType } from '@pjson/node';
  *
- * const client = new PJSClient({
- *   baseUrl: 'wasm://local', // Special URL for WASM backend
- *   transport: TransportType.WASM
- * });
- *
- * // Stream JSON data locally (no network)
- * const data = await client.stream('embedded-data', {
- *   jsonData: largeJsonString,
- *   onRender: (partial) => updateUI(partial)
- * });
+ * const client = new PJSClient({ baseUrl: 'wasm://local', transport: TransportType.WASM });
+ * const data = await client.stream('/', { data: { users: [{ id: 1 }] } });
  * ```
  */
 
 import { ConnectResult, StreamOptions, Transport } from './base.js';
-import { Frame, FrameType, PJSClientConfig, PJSError, PJSErrorType, Priority } from '../types/index.js';
+import { Frame, FrameType, PJSError, PJSErrorType, Priority, ResolvedClientConfig } from '../types/index.js';
 import { loadWasmModule } from '../utils/wasm-loader.js';
 import type { FrameData, PriorityStream, StreamStats } from 'pjs-wasm';
 
@@ -37,13 +29,13 @@ import type { FrameData, PriorityStream, StreamStats } from 'pjs-wasm';
  */
 export interface WasmStreamOptions extends StreamOptions {
   /**
-   * JSON data to stream (required for WASM backend)
+   * JSON text to stream; takes precedence over `data`. One of the two is required.
    */
-  jsonData: string;
+  jsonData?: string;
 
   /**
    * Minimum priority threshold (1-255)
-   * @default 1
+   * @default the configured `priorityThreshold`
    */
   minPriority?: number;
 }
@@ -58,7 +50,7 @@ export class WasmBackend extends Transport {
   private currentStream: PriorityStream | null = null;
   private wasmAvailable = false;
 
-  constructor(config: Required<PJSClientConfig>) {
+  constructor(config: ResolvedClientConfig) {
     super(config);
   }
 
@@ -126,7 +118,7 @@ export class WasmBackend extends Transport {
    * Start streaming JSON data locally using WASM
    *
    * @param endpoint - Stream identifier (not used for network, just for tracking)
-   * @param options - Stream options including jsonData
+   * @param options - Stream options including `jsonData` or `data`
    */
   async startStream(endpoint: string, options: WasmStreamOptions): Promise<void> {
     if (!this.isConnected) {
@@ -136,10 +128,12 @@ export class WasmBackend extends Transport {
       );
     }
 
-    if (!options.jsonData) {
+    const jsonData = options.jsonData
+      ?? (options.data === undefined ? undefined : JSON.stringify(options.data));
+    if (!jsonData) {
       throw new PJSError(
         PJSErrorType.ValidationError,
-        'jsonData is required for WASM backend streaming'
+        'jsonData is required for WASM backend streaming (or pass data)'
       );
     }
 
@@ -163,7 +157,7 @@ export class WasmBackend extends Transport {
       const stream = new PriorityStream();
       this.currentStream = stream;
 
-      const minPriority = options.minPriority ?? 1;
+      const minPriority = options.minPriority ?? this.config.priorityThreshold;
       stream.setMinPriority(minPriority);
 
       // The module's own total is not the number of frames this backend emits.
@@ -196,7 +190,7 @@ export class WasmBackend extends Transport {
         const pjsError = new PJSError(
           PJSErrorType.StreamError,
           `WASM streaming error: ${error}`,
-          { endpoint, jsonLength: options.jsonData.length }
+          { endpoint, jsonLength: jsonData.length }
         );
         this.emitError(pjsError);
       });
@@ -205,12 +199,12 @@ export class WasmBackend extends Transport {
       if (this.config.debug) {
         console.log('[PJS WASM Backend] Starting stream:', {
           endpoint,
-          jsonLength: options.jsonData.length,
+          jsonLength: jsonData.length,
           minPriority
         });
       }
 
-      stream.start(options.jsonData);
+      stream.start(jsonData);
 
     } catch (error) {
       const pjsError = error instanceof PJSError
@@ -340,9 +334,18 @@ export class WasmBackend extends Transport {
  *
  * @example
  * ```typescript
+ * import { createWasmBackend, Priority, TransportType } from '@pjson/node';
+ *
  * const backend = await createWasmBackend({
  *   baseUrl: 'wasm://local',
- *   debug: true
+ *   transport: TransportType.WASM,
+ *   sessionId: 'local',
+ *   headers: {},
+ *   timeout: 30000,
+ *   debug: true,
+ *   priorityThreshold: Priority.Background,
+ *   maxStreamBytes: 16 * 1024 * 1024,
+ *   stateDelivery: 'live'
  * });
  *
  * backend.on('frame', (frame) => {
@@ -350,14 +353,14 @@ export class WasmBackend extends Transport {
  * });
  *
  * await backend.startStream('my-data', {
- *   jsonData: '{"users": [...]}',
+ *   jsonData: '{"users": [{"id": 1}]}',
  *   sessionId: 'local',
  *   streamId: 'stream-1'
  * });
  * ```
  */
 export async function createWasmBackend(
-  config: Required<PJSClientConfig>
+  config: ResolvedClientConfig
 ): Promise<WasmBackend> {
   const backend = new WasmBackend(config);
   await backend.connect();

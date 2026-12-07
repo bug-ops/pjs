@@ -1,5 +1,5 @@
-//! Acceptance tests for #667: a non-object root (array or scalar) must survive
-//! WASM frame generation through a single CRITICAL root `set` patch.
+//! Acceptance tests for #667 and #886: a non-object root (array or scalar) is
+//! delivered through a single root `set` patch, subject to the threshold.
 //!
 //! Frame generation is crate-private, so this file is a test-only module of the
 //! crate (see `lib.rs`), like `frame_generation_acceptance.rs`.
@@ -8,7 +8,8 @@ use crate::frame_generation::payload_data;
 use crate::{PjsParser, PriorityStream};
 use pjson_rs_domain::entities::Frame;
 use pjson_rs_domain::entities::frame::FrameType;
-use pjson_rs_domain::value_objects::{JsonData, Priority, StreamId};
+use pjson_rs_domain::services::{PriorityHeuristicConfig, ValueShape, compute_priority};
+use pjson_rs_domain::value_objects::{JsonData, JsonPath, Priority, StreamId};
 use serde_json::json;
 
 fn non_object_roots() -> Vec<(&'static str, serde_json::Value)> {
@@ -102,51 +103,29 @@ fn test_generate_frames_reconstructs_non_object_root_at_background() {
 }
 
 #[test]
-fn test_generate_frames_non_object_root_survives_any_min_priority() {
+fn test_generate_frames_non_object_root_follows_the_threshold() {
     for (case, input) in non_object_roots() {
         let input = JsonData::from(input);
+        let priority = compute_priority(
+            &PriorityHeuristicConfig::default(),
+            &JsonPath::root(),
+            ValueShape::from(&input),
+        );
         for min in min_priorities() {
-            assert_eq!(
-                reconstruct_root_only(&stream_frames(&input, min)),
-                input,
-                "{case}: PriorityStream min={}",
-                min.value()
-            );
-            assert_eq!(
-                reconstruct_root_only(&parser_frames(&input, min)),
-                input,
-                "{case}: PjsParser min={}",
-                min.value()
-            );
-        }
-    }
-}
-
-#[test]
-fn test_generate_frames_non_object_root_emits_one_critical_root_set_frame() {
-    for (case, input) in non_object_roots() {
-        let input = JsonData::from(input);
-        for min in min_priorities() {
-            let frames = stream_frames(&input, min);
-
-            assert_eq!(frames.len(), 3, "{case}: skeleton, root patch, completion");
-            assert!(matches!(frames[0].frame_type(), FrameType::Skeleton));
-            assert!(matches!(frames[1].frame_type(), FrameType::Patch));
-            assert!(matches!(frames[2].frame_type(), FrameType::Complete));
-            assert_eq!(frames[1].priority(), Priority::CRITICAL, "{case}");
-            let patches = patches_of(&frames[1]);
-            assert_eq!(patches.len(), 1, "{case}: exactly one root patch");
-            assert_eq!(
-                patches[0].get("path").and_then(JsonData::as_str),
-                Some("$"),
-                "{case}"
-            );
-            assert_eq!(
-                patches[0].get("operation").and_then(JsonData::as_str),
-                Some("set"),
-                "{case}"
-            );
-            assert_eq!(patches[0].get("value"), Some(&input), "{case}");
+            for frames in [stream_frames(&input, min), parser_frames(&input, min)] {
+                let patches = patch_frames(&frames);
+                if priority < min {
+                    assert!(patches.is_empty(), "{case} min={}", min.value());
+                    assert_eq!(payload_data(&frames[0]), JsonData::Null, "{case}");
+                } else {
+                    assert_eq!(frames.len(), 3, "{case}: skeleton, root patch, completion");
+                    assert_eq!(patches[0].priority(), priority, "{case}");
+                    let root = patches_of(patches[0]);
+                    assert_eq!(root.len(), 1, "{case}: exactly one root patch");
+                    assert_eq!(reconstruct_root_only(&frames), input, "{case}");
+                    assert_eq!(root[0].get("value"), Some(&input), "{case}");
+                }
+            }
         }
     }
 }

@@ -1,0 +1,86 @@
+---
+aliases:
+  - wss client
+tags:
+  - sdd
+  - spec
+  - websocket
+  - security
+created: 2026-12-07
+status: implemented
+priority: P2
+issue: "#826"
+related:
+  - "[[constitution]]"
+  - "[[MOC-specs]]"
+code:
+  - crates/pjs-core/src/infrastructure/websocket/tls.rs
+  - crates/pjs-core/src/infrastructure/websocket/client.rs
+  - crates/pjs-core/src/infrastructure/websocket/upgrade.rs
+verified: 2026-12-07
+---
+
+# Spec 080: WebSocket `wss` client
+
+## Overview
+
+**Problem.** The Rust client had no defined TLS behaviour and no post-quantum key exchange guarantee.
+
+**Goal.** `PjsWebSocketClient` connects to `wss` URLs over TLS 1.3, preferring `X25519MLKEM768`.
+
+**Out of scope.** Server-side TLS, certificate pinning, an insecure-verifier option.
+
+## User Stories
+
+- As a consumer I connect to `wss://` with platform roots or my private CA.
+
+## Functional Requirements
+
+### FR-001 TLS configuration
+
+TLS is part of `websocket-client`. The client builds its own rustls `ClientConfig` with the aws-lc-rs provider, restricted to TLS 1.3 (also when other crates enable TLS 1.2), lazily on the first `wss` connect, and caches it. The `ws` path is unchanged.
+
+### FR-002 Trust roots
+
+`with_trust_roots(TrustRoots)`: `Platform` (default, loaded off the async worker) or `Custom(CustomRoots)` built by `from_der` or `from_pem` from raw bytes; at least one anchor must parse. No rustls type appears in the public API.
+
+### FR-003 Failure
+
+TLS failures surface as `ConnectionFailed` with a redacted URL and a typed source. There is no plaintext fallback and no redirect following. TCP, TLS and upgrade share `connect_timeout` (default 30 s).
+
+## Non-Functional Requirements
+
+### NFR-SEC-001
+
+No application byte is sent before a verified TLS 1.3 handshake. `ring` stays out of the dependency graph.
+
+### NFR-SEC-002
+
+Residual post-quantum risk: peers without ML-KEM get a classical key exchange, and web PKI certificate signatures are classical (#904).
+
+## Edge Cases and Errors
+
+| Case | Behaviour |
+|---|---|
+| TLS 1.2-only server | connection fails |
+| Unknown CA | `ConnectionFailed`, TLS source |
+| Scheme other than `ws`/`wss` | `InvalidUrl` |
+| Empty or unparsable custom roots | `TrustRootsError` |
+
+## Success Criteria
+
+- `tests/batch25_wss_acceptance.rs`: a server accepting only `X25519MLKEM768` completes the handshake.
+
+## Agent Boundaries
+
+- Always: keep the explicit provider and the TLS 1.3 restriction.
+- Ask first: adding trust options.
+- Never: add an option that disables certificate verification.
+
+## Open Questions
+
+- A strict hybrid-only mode (#904).
+
+## See Also
+
+[[080-websocket-wss-client/plan|plan]], [[068-websocket-client/spec|068]], [[081-websocket-upgrade-auth-subprotocol/spec|081]]

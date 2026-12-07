@@ -37,7 +37,7 @@ flowchart LR
 - `DictionaryStore` is intentionally outside `gat` and uses boxed futures to avoid `async-trait`.
 
 ## Public API surface
-`pjson_rs::domain::ports::*`: traits listed in spec FR-003..FR-006, `FrameStorePage`, `Pagination`, `SessionPagination`, `SessionSortField`, `SortOrder`, `SessionQueryCriteria`, `SessionQueryResult`, `SessionHealthSnapshot`, `StreamFilter`, `StreamTransition`, `StreamStatistics`, `DictionaryStore`, `DictionaryFuture`, `NoopDictionaryStore`, `TimeProvider`, `SystemTimeProvider`. At crate root only `EventPublisherGat`, `StreamRepositoryGat`, `StreamStoreGat` are re-exported.
+`pjson_rs::domain::ports::*`: traits listed in spec FR-003..FR-006, `FrameStorePage`, `Pagination`, `SessionPagination`, `SessionSortField`, `SortOrder`, `SessionQueryCriteria`, `SessionQueryResult`, `OwnerFilter`, `DictionaryStore`, `DictionaryFuture`, `NoopDictionaryStore`, `TimeProvider`, `SystemTimeProvider`. At crate root only `EventPublisherGat`, `StreamRepositoryGat` are re-exported.
 
 ## Contracts
 
@@ -47,7 +47,7 @@ flowchart LR
 | `create_stream_atomic` | session exists and is active; below `max_concurrent_streams` | new `StreamId`; all pending events drained | errors: `SessionNotFound`, `InvalidSessionState`, `TooManyStreams` |
 | `complete_stream_atomic` | stream is `Streaming` | stats updated, pending events drained | other callers' events may be in the returned vector |
 | `create_stream_patch_frames_atomic` | stream `Streaming` | at most `max_frames` frames, stats and `FramesBatched` event committed | extraction runs on a snapshot; commit re-checks state |
-| `batch_generate_frames_atomic` | session active | frames across `Streaming` streams in descending priority, at most `max_frames` | a stream leaving `Streaming` between extract and commit is skipped |
+| `begin_stream_delivery_atomic` / `complete_stream_delivery_atomic` | session active, stream `Streaming` | as [[053-stream-session-aggregate/spec\|053]] FR-005 | none |
 | `FrameStoreGat::get_frames` | none | frames ascending by sequence; `total_matching` is count before `limit` | `limit = None` is unbounded for the port (handler caps it) |
 | `Pagination::new` | none | `Ok` iff limit in 1..=1000, offset <= 1_000_000 | `sort_by`/`sort_order` unchecked by design |
 | `DictionaryStore::train_if_ready` | none (not feature-gated) | corpus grows, trains once at `N_TRAIN` samples | best-effort: oversized or over-budget samples are skipped |

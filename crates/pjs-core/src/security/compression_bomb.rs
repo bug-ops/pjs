@@ -51,6 +51,101 @@ pub enum CompressionBombError {
     },
 }
 
+impl CompressionBombError {
+    /// Name of the limit that tripped, for messages that must not repeat this error's text.
+    pub(crate) fn limit_name(&self) -> &'static str {
+        match self {
+            Self::RatioExceeded { .. } => "ratio",
+            Self::SizeExceeded { .. } => "decompressed size",
+            Self::CompressedSizeExceeded { .. } => "compressed size",
+            Self::DepthExceeded { .. } => "nesting depth",
+        }
+    }
+}
+
+/// Upper bound on `decompressed_size / compressed_size`: a finite number of at least `1.0`.
+///
+/// A raw `f64` would let `NaN` or infinity silently disable the ratio check, and a bound below
+/// `1.0` would reject verbatim data; neither can be built, also not through deserialization.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs::security::compression_bomb::CompressionRatio;
+///
+/// assert_eq!(CompressionRatio::new(20.0)?.get(), 20.0);
+/// assert!(CompressionRatio::new(f64::NAN).is_err());
+/// # Ok::<(), pjson_rs::security::compression_bomb::InvalidCompressionRatio>(())
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "f64", into = "f64")]
+pub struct CompressionRatio(f64);
+
+impl CompressionRatio {
+    // 300x is permissive enough for real brotli on repetitive JSON (200x+ ratios are normal)
+    // while still blocking realistic compression bombs.
+    const DEFAULT: Self = Self(300.0);
+    const HIGH_SECURITY: Self = Self(20.0);
+    const LOW_MEMORY: Self = Self(50.0);
+    const HIGH_THROUGHPUT: Self = Self(1000.0);
+
+    /// Validates a ratio limit.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidCompressionRatio`] unless `value` is finite and at least `1.0`.
+    pub const fn new(value: f64) -> std::result::Result<Self, InvalidCompressionRatio> {
+        if value.is_finite() && value >= 1.0 {
+            Ok(Self(value))
+        } else {
+            Err(InvalidCompressionRatio(value))
+        }
+    }
+
+    /// The limit as a number.
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+
+    /// The single ratio rule shared by compression and decompression, so both agree.
+    fn check(
+        self,
+        compressed_size: usize,
+        decompressed_size: usize,
+    ) -> std::result::Result<(), CompressionBombError> {
+        if compressed_size == 0 {
+            return Ok(());
+        }
+        let ratio = decompressed_size as f64 / compressed_size as f64;
+        if ratio > self.0 {
+            return Err(CompressionBombError::RatioExceeded {
+                ratio,
+                max_ratio: self.0,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl TryFrom<f64> for CompressionRatio {
+    type Error = InvalidCompressionRatio;
+
+    fn try_from(value: f64) -> std::result::Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl From<CompressionRatio> for f64 {
+    fn from(ratio: CompressionRatio) -> Self {
+        ratio.0
+    }
+}
+
+/// A value that cannot serve as a [`CompressionRatio`].
+#[derive(Error, Debug, Clone, Copy, PartialEq)]
+#[error("compression ratio limit must be finite and at least 1.0, got {0}")]
+pub struct InvalidCompressionRatio(f64);
+
 /// Configuration for compression bomb protection.
 ///
 /// `max_ratio` is a security parameter: it limits how much the decompressed output may exceed
@@ -61,7 +156,7 @@ pub enum CompressionBombError {
 pub struct CompressionBombConfig {
     /// Maximum allowed compression ratio (decompressed_size / compressed_size).
     /// This is a security parameter — see struct-level note.
-    pub max_ratio: f64,
+    pub max_ratio: CompressionRatio,
     /// Maximum allowed decompressed size in bytes.
     pub max_decompressed_size: usize,
     /// Maximum compressed input size in bytes. Reject inputs larger than this before decoding.
@@ -77,9 +172,7 @@ pub struct CompressionBombConfig {
 impl Default for CompressionBombConfig {
     fn default() -> Self {
         Self {
-            // 300x is permissive enough for real brotli on repetitive JSON (200x+ ratios are
-            // normal) while still blocking realistic compression bombs.
-            max_ratio: 300.0,
+            max_ratio: CompressionRatio::DEFAULT,
             max_decompressed_size: 100 * 1024 * 1024, // 100 MiB
             max_compressed_size: 100 * 1024 * 1024,   // 100 MiB
             max_compression_depth: 3,
@@ -92,7 +185,7 @@ impl CompressionBombConfig {
     /// Configuration for high-security environments.
     pub fn high_security() -> Self {
         Self {
-            max_ratio: 20.0,
+            max_ratio: CompressionRatio::HIGH_SECURITY,
             max_decompressed_size: 10 * 1024 * 1024, // 10 MiB
             max_compressed_size: 10 * 1024 * 1024,   // 10 MiB
             max_compression_depth: 2,
@@ -103,7 +196,7 @@ impl CompressionBombConfig {
     /// Configuration for low-memory environments.
     pub fn low_memory() -> Self {
         Self {
-            max_ratio: 50.0,
+            max_ratio: CompressionRatio::LOW_MEMORY,
             max_decompressed_size: 5 * 1024 * 1024, // 5 MiB
             max_compressed_size: 5 * 1024 * 1024,   // 5 MiB
             max_compression_depth: 2,
@@ -114,7 +207,7 @@ impl CompressionBombConfig {
     /// Configuration for high-throughput environments.
     pub fn high_throughput() -> Self {
         Self {
-            max_ratio: 1000.0,
+            max_ratio: CompressionRatio::HIGH_THROUGHPUT,
             max_decompressed_size: 500 * 1024 * 1024, // 500 MiB
             max_compressed_size: 500 * 1024 * 1024,   // 500 MiB
             max_compression_depth: 5,
@@ -182,18 +275,9 @@ impl<R: Read> CompressionBombProtector<R> {
             });
         }
 
-        // Check compression ratio (avoid division by zero)
-        if self.compressed_size > 0 && self.decompressed_size > 0 {
-            let ratio = self.decompressed_size as f64 / self.compressed_size as f64;
-            if ratio > self.config.max_ratio {
-                return Err(CompressionBombError::RatioExceeded {
-                    ratio,
-                    max_ratio: self.config.max_ratio,
-                });
-            }
-        }
-
-        Ok(())
+        self.config
+            .max_ratio
+            .check(self.compressed_size, self.decompressed_size)
     }
 
     /// Get current compression statistics
@@ -305,6 +389,17 @@ impl CompressionBombDetector {
         Ok(())
     }
 
+    /// Bound `decompressed_size / compressed_size` by `max_ratio`.
+    pub(crate) fn check_ratio(
+        &self,
+        compressed_size: usize,
+        decompressed_size: usize,
+    ) -> std::result::Result<(), CompressionBombError> {
+        self.config
+            .max_ratio
+            .check(compressed_size, decompressed_size)
+    }
+
     /// Create protected reader for safe decompression
     pub fn protect_reader<R: Read>(
         &self,
@@ -334,18 +429,7 @@ impl CompressionBombDetector {
             .into());
         }
 
-        if compressed_size > 0 {
-            let ratio = decompressed_size as f64 / compressed_size as f64;
-            if ratio > self.config.max_ratio {
-                return Err(CompressionBombError::RatioExceeded {
-                    ratio,
-                    max_ratio: self.config.max_ratio,
-                }
-                .into());
-            }
-        }
-
-        Ok(())
+        Ok(self.check_ratio(compressed_size, decompressed_size)?)
     }
 }
 
@@ -356,10 +440,14 @@ mod tests {
     use core::assert_matches;
     use std::io::Cursor;
 
+    fn ratio(value: f64) -> CompressionRatio {
+        CompressionRatio::new(value).unwrap()
+    }
+
     #[test]
     fn test_compression_bomb_config() {
         let config = CompressionBombConfig::default();
-        assert!(config.max_ratio > 0.0);
+        assert!(config.max_ratio.get() >= 1.0);
         assert!(config.max_decompressed_size > 0);
 
         let high_sec = CompressionBombConfig::high_security();
@@ -401,7 +489,7 @@ mod tests {
     #[test]
     fn test_ratio_limit_exceeded() {
         let config = CompressionBombConfig {
-            max_ratio: 10.0,
+            max_ratio: ratio(10.0),
             ..Default::default()
         };
         let detector = CompressionBombDetector::new(config);
@@ -750,7 +838,7 @@ mod tests {
     fn test_boundary_max_ratio() {
         let max_ratio = 50.0;
         let config = CompressionBombConfig {
-            max_ratio,
+            max_ratio: ratio(max_ratio),
             ..Default::default()
         };
         let detector = CompressionBombDetector::new(config);
@@ -825,7 +913,7 @@ mod tests {
         let config = CompressionBombConfig {
             max_decompressed_size: 500,
             check_interval_bytes: check_interval,
-            max_ratio: 10.0,
+            max_ratio: ratio(10.0),
             ..Default::default()
         };
 
@@ -863,7 +951,7 @@ mod tests {
     #[test]
     fn test_ratio_calculation_with_large_numbers() {
         let detector = CompressionBombDetector::new(CompressionBombConfig {
-            max_ratio: 100.0,
+            max_ratio: ratio(100.0),
             ..Default::default()
         });
 
@@ -947,7 +1035,7 @@ mod tests {
     #[test]
     fn test_config_serialization_roundtrip() {
         let config = CompressionBombConfig {
-            max_ratio: 123.45,
+            max_ratio: ratio(123.45),
             max_decompressed_size: 999_888,
             max_compressed_size: 512_000,
             max_compression_depth: 7,
@@ -1123,7 +1211,7 @@ mod tests {
     #[test]
     fn test_check_limits_ratio_ok_branch() {
         let config = CompressionBombConfig {
-            max_ratio: 100.0,
+            max_ratio: ratio(100.0),
             max_decompressed_size: 10_000,
             check_interval_bytes: 50,
             ..Default::default()

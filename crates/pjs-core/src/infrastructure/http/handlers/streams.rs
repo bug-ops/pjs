@@ -2,7 +2,7 @@
 
 use axum::{
     Json,
-    extract::{Path as AxumPath, Query, State},
+    extract::{Path as AxumPath, Query, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     response::Response,
 };
@@ -22,37 +22,35 @@ use crate::{
     },
     domain::{
         entities::Frame,
-        ports::{EventPublisherGat, StreamRepositoryGat, StreamStoreGat},
+        ports::{EventPublisherGat, FrameStoreGat, StreamRepositoryGat},
         value_objects::{Priority, StreamId},
     },
-    infrastructure::{
-        adapters::InMemoryFrameStore,
-        http::{
-            axum_adapter::{
-                FrameQueryParams, GenerateFramesRequest, GenerateFramesResponse, PjsAppState,
-                PjsError, StartStreamRequest, parse_session_and_stream_id, parse_session_id,
-            },
-            headers,
-            streaming::{
-                BatchFrameStream, StreamFormat, create_streaming_response,
-                create_streaming_response_with_content_type,
-            },
+    infrastructure::http::{
+        axum_adapter::{
+            FrameQueryParams, GenerateFramesRequest, GenerateFramesResponse, PjsAppState, PjsError,
+            StartStreamRequest, parse_stream_id,
+        },
+        extract::AuthorizedSession,
+        headers,
+        streaming::{
+            BatchFrameStream, StreamFormat, create_streaming_response,
+            create_streaming_response_with_content_type,
         },
     },
 };
 
 /// Create a new stream within a session
-pub(crate) async fn create_stream<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
-    AxumPath(session_id): AxumPath<String>,
-    Json(request): Json<StartStreamRequest>,
+pub(crate) async fn create_stream<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    AuthorizedSession(session_id): AuthorizedSession,
+    request: Result<Json<StartStreamRequest>, JsonRejection>,
 ) -> Result<Json<serde_json::Value>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let session_id = parse_session_id(session_id)?;
+    let Json(request) = request?;
 
     let command = CreateStreamCommand {
         session_id: session_id.into(),
@@ -71,16 +69,17 @@ where
 }
 
 /// Start streaming for a specific stream
-pub(crate) async fn start_stream<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
-    AxumPath((session_id, stream_id)): AxumPath<(String, String)>,
+pub(crate) async fn start_stream<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    AuthorizedSession(session_id): AuthorizedSession,
+    AxumPath((_, stream_id)): AxumPath<(String, String)>,
 ) -> Result<Json<serde_json::Value>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let (session_id, stream_id) = parse_session_and_stream_id(session_id, stream_id)?;
+    let stream_id = parse_stream_id(stream_id)?;
 
     let command = StartStreamCommand {
         session_id: session_id.into(),
@@ -104,17 +103,18 @@ where
 /// [`PjsAppState::with_dictionary_store`]). Without this route the
 /// `GET /pjs/sessions/{id}/dictionary` endpoint stays at `404 Not Found` for
 /// HTTP-only clients regardless of how many sessions and streams they create.
-pub(crate) async fn generate_frames<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
-    AxumPath((session_id, stream_id)): AxumPath<(String, String)>,
+pub(crate) async fn generate_frames<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    AuthorizedSession(session_id): AuthorizedSession,
+    AxumPath((_, stream_id)): AxumPath<(String, String)>,
     request: Option<Json<GenerateFramesRequest>>,
 ) -> Result<Json<GenerateFramesResponse>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let (session_id, stream_id) = parse_session_and_stream_id(session_id, stream_id)?;
+    let stream_id = parse_stream_id(stream_id)?;
 
     let Json(request) = request.unwrap_or_default();
 
@@ -148,16 +148,17 @@ where
 }
 
 /// Cancel an active stream, releasing its slot in the session.
-pub(crate) async fn cancel_stream<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
-    AxumPath((session_id, stream_id)): AxumPath<(String, String)>,
+pub(crate) async fn cancel_stream<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    AuthorizedSession(session_id): AuthorizedSession,
+    AxumPath((_, stream_id)): AxumPath<(String, String)>,
 ) -> Result<StatusCode, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let (session_id, stream_id) = parse_session_and_stream_id(session_id, stream_id)?;
+    let stream_id = parse_stream_id(stream_id)?;
 
     let command = CancelStreamCommand {
         session_id: session_id.into(),
@@ -172,43 +173,46 @@ where
 }
 
 /// Get stream information
-pub(crate) async fn get_stream<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
-    AxumPath((session_id, stream_id)): AxumPath<(String, String)>,
+pub(crate) async fn get_stream<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    AuthorizedSession(session_id): AuthorizedSession,
+    AxumPath((_, stream_id)): AxumPath<(String, String)>,
 ) -> Result<Json<StreamResponse>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let (session_id, stream_id) = parse_session_and_stream_id(session_id, stream_id)?;
+    let stream_id = parse_stream_id(stream_id)?;
 
     let query = GetStreamQuery {
         session_id: session_id.into(),
         stream_id: stream_id.into(),
     };
 
-    let response = <StreamQueryHandler<R, S, InMemoryFrameStore> as QueryHandlerGat<
-        GetStreamQuery,
-    >>::handle(&*state.stream_query_handler, query)
+    let response = <StreamQueryHandler<R, F> as QueryHandlerGat<GetStreamQuery>>::handle(
+        &*state.stream_query_handler,
+        query,
+    )
     .await
     .map_err(PjsError::Application)?;
 
     Ok(Json(response))
 }
 
-/// Get frames for a stream (currently returns empty; no persistent frame store exists yet)
-pub(crate) async fn get_stream_frames<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
-    AxumPath((session_id, stream_id)): AxumPath<(String, String)>,
+/// Returns a filtered page of the frames kept in the frame store for a stream.
+pub(crate) async fn get_stream_frames<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    AuthorizedSession(session_id): AuthorizedSession,
+    AxumPath((_, stream_id)): AxumPath<(String, String)>,
     Query(params): Query<FrameQueryParams>,
 ) -> Result<Json<FramesResponse>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let (session_id, stream_id) = parse_session_and_stream_id(session_id, stream_id)?;
+    let stream_id = parse_stream_id(stream_id)?;
 
     let priority_filter = params
         .priority
@@ -224,9 +228,10 @@ where
         limit: params.limit,
     };
 
-    let response = <StreamQueryHandler<R, S, InMemoryFrameStore> as QueryHandlerGat<
-        GetStreamFramesQuery,
-    >>::handle(&*state.stream_query_handler, query)
+    let response = <StreamQueryHandler<R, F> as QueryHandlerGat<GetStreamFramesQuery>>::handle(
+        &*state.stream_query_handler,
+        query,
+    )
     .await
     .map_err(PjsError::Application)?;
 
@@ -276,18 +281,19 @@ where
 ///
 /// The response carries `X-Total-Count`, mirroring [`FramesResponse::total_count`],
 /// since a frame-delimited stream has no envelope to carry it in-body.
-pub(crate) async fn stream_stream_frames<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
-    AxumPath((session_id, stream_id)): AxumPath<(String, String)>,
+pub(crate) async fn stream_stream_frames<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
+    AuthorizedSession(session_id): AuthorizedSession,
+    AxumPath((_, stream_id)): AxumPath<(String, String)>,
     Query(params): Query<FrameQueryParams>,
     headers: HeaderMap,
 ) -> Result<Response, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let (session_id, stream_id) = parse_session_and_stream_id(session_id, stream_id)?;
+    let stream_id = parse_stream_id(stream_id)?;
 
     let priority_filter = params
         .priority
@@ -303,9 +309,10 @@ where
         limit: params.limit,
     };
 
-    let response = <StreamQueryHandler<R, S, InMemoryFrameStore> as QueryHandlerGat<
-        GetStreamFramesQuery,
-    >>::handle(&*state.stream_query_handler, query)
+    let response = <StreamQueryHandler<R, F> as QueryHandlerGat<GetStreamFramesQuery>>::handle(
+        &*state.stream_query_handler,
+        query,
+    )
     .await
     .map_err(PjsError::Application)?;
 

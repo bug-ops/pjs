@@ -459,10 +459,8 @@ if (!validationResult.valid) {
 # Test domain logic
 cargo test -p pjs-domain
 
-# Test WASM bindings (headless browser)
-cd crates/pjs-wasm
-wasm-pack test --headless --firefox
-wasm-pack test --headless --chrome
+# Test WASM bindings (Node.js, from the repository root)
+wasm-pack test --node crates/pjs-wasm
 ```
 
 ### Integration Tests (pjs-js-client)
@@ -524,8 +522,7 @@ jobs:
 
       - name: Run WASM tests
         run: |
-          cd crates/pjs-wasm
-          wasm-pack test --headless --firefox
+          wasm-pack test --node crates/pjs-wasm
 
       - name: Test pjs-js-client with WASM
         run: |

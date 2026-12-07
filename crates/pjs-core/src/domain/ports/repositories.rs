@@ -6,15 +6,10 @@
 //!
 //! async_trait-based repository traits have been removed. Use GAT equivalents from `super::gat`:
 //! - `StreamRepositoryGat` - Session storage
-//! - `StreamStoreGat` - Stream storage
 
-use crate::domain::{
-    DomainResult, SessionState, aggregates::StreamSession, entities::stream::StreamState,
-    value_objects::SessionId,
-};
+use crate::domain::{DomainResult, SessionState, aggregates::StreamSession, principal::Principal};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
 
 // ============================================================================
 // Supporting Types
@@ -24,28 +19,52 @@ use std::collections::HashMap;
 
 // Supporting types for query operations
 
+/// Whose sessions a query may see.
+///
+/// Required by every [`SessionQueryCriteria`], so a query cannot forget to scope
+/// itself to its caller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OwnerFilter {
+    /// Sessions of every owner; for operator-wide views such as metrics.
+    Any,
+    /// Only the sessions of this principal.
+    Only(Principal),
+}
+
+impl OwnerFilter {
+    fn admits(&self, owner: &Principal) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Only(wanted) => wanted == owner,
+        }
+    }
+}
+
 /// Criteria for session queries
 ///
 /// Built through [`SessionQueryCriteria::builder`], which rejects inconsistent
-/// combinations, so every value of this type is already valid.
+/// combinations, so every value of this type is already valid. An [`OwnerFilter`]
+/// is always required.
 ///
 /// # Examples
 ///
 /// ```
 /// use pjson_rs::domain::SessionState;
-/// use pjson_rs::domain::ports::SessionQueryCriteria;
+/// use pjson_rs::domain::ports::{OwnerFilter, SessionQueryCriteria};
 ///
-/// let criteria = SessionQueryCriteria::builder()
+/// let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
 ///     .states(vec![SessionState::Active])
 ///     .exclude_expired(true)
 ///     .build()?;
 /// assert!(criteria.exclude_expired());
 ///
-/// assert!(SessionQueryCriteria::builder().states(vec![]).build().is_err());
+/// let empty = SessionQueryCriteria::builder(OwnerFilter::Any).states(vec![]);
+/// assert!(empty.build().is_err());
 /// # Ok::<(), pjson_rs::domain::DomainError>(())
 /// ```
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct SessionQueryCriteria {
+    owner: OwnerFilter,
     states: Option<Vec<SessionState>>,
     created_after: Option<Timestamp>,
     created_before: Option<Timestamp>,
@@ -57,6 +76,28 @@ pub struct SessionQueryCriteria {
 }
 
 impl SessionQueryCriteria {
+    /// Criteria that filter by owner only.
+    #[must_use]
+    pub fn new(owner: OwnerFilter) -> Self {
+        Self {
+            owner,
+            states: None,
+            created_after: None,
+            created_before: None,
+            client_info_pattern: None,
+            has_active_streams: None,
+            min_stream_count: None,
+            max_stream_count: None,
+            exclude_expired: false,
+        }
+    }
+
+    /// Whose sessions match.
+    #[must_use]
+    pub fn owner(&self) -> &OwnerFilter {
+        &self.owner
+    }
+
     /// Whether `session` satisfies every configured filter.
     ///
     /// The one definition of the filter rules, so that all repository
@@ -69,10 +110,10 @@ impl SessionQueryCriteria {
     /// use pjson_rs::domain::aggregates::StreamSession;
     /// use pjson_rs::domain::aggregates::stream_session::SessionConfig;
     /// use pjson_rs::domain::events::SessionState;
-    /// use pjson_rs::domain::ports::SessionQueryCriteria;
+    /// use pjson_rs::domain::ports::{OwnerFilter, SessionQueryCriteria};
     ///
     /// let session = StreamSession::new(SessionConfig::default());
-    /// let criteria = SessionQueryCriteria::builder()
+    /// let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
     ///     .states(vec![SessionState::Initializing])
     ///     .build()
     ///     .unwrap();
@@ -81,8 +122,10 @@ impl SessionQueryCriteria {
     #[must_use]
     pub fn matches(&self, session: &StreamSession) -> bool {
         let stream_count = session.streams().len();
-        self.states()
-            .is_none_or(|states| states.contains(session.state()))
+        self.owner.admits(session.owner())
+            && self
+                .states()
+                .is_none_or(|states| states.contains(session.state()))
             && !(self.exclude_expired() && session.is_expired())
             && self
                 .created_after()
@@ -111,8 +154,10 @@ impl SessionQueryCriteria {
 
     /// Starts a builder with no filters set.
     #[must_use]
-    pub fn builder() -> SessionQueryCriteriaBuilder {
-        SessionQueryCriteriaBuilder::default()
+    pub fn builder(owner: OwnerFilter) -> SessionQueryCriteriaBuilder {
+        SessionQueryCriteriaBuilder {
+            criteria: Self::new(owner),
+        }
     }
 
     /// Match sessions whose state is one of these values.
@@ -165,7 +210,7 @@ impl SessionQueryCriteria {
 }
 
 /// Builder for [`SessionQueryCriteria`]; validation happens in [`Self::build`].
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SessionQueryCriteriaBuilder {
     criteria: SessionQueryCriteria,
 }
@@ -436,220 +481,6 @@ pub struct SessionQueryResult {
     pub scan_limit_reached: bool,
 }
 
-/// Snapshot of session health
-#[derive(Debug, Clone)]
-pub struct SessionHealthSnapshot {
-    /// Identifier of the session this snapshot describes.
-    pub session_id: SessionId,
-    /// Aggregate health flag derived from rates and recent activity.
-    pub is_healthy: bool,
-    /// Number of streams currently in an active state.
-    pub active_streams: usize,
-    /// Total number of frames emitted by the session.
-    pub total_frames: u64,
-    /// Timestamp of the most recent activity within the session.
-    pub last_activity: Timestamp,
-    /// Fraction of recent operations that returned errors, in `[0.0, 1.0]`.
-    pub error_rate: f64,
-    /// Free-form named metrics captured at snapshot time.
-    ///
-    /// No key is contractually guaranteed across implementations, but
-    /// [`GatInMemoryStreamRepository`](crate::infrastructure::adapters::GatInMemoryStreamRepository)
-    /// currently populates:
-    /// - `"active_streams"` — same value as [`Self::active_streams`], as `f64`.
-    /// - `"total_bytes"` — `SessionStats::total_bytes`, as `f64`.
-    /// - `"recent_avg_duration_ms"` — `SessionStats::recent_avg_duration_ms`
-    ///   (the recency-weighted EMA, deliberately *not*
-    ///   `SessionStats::average_stream_duration_ms`'s lifetime mean — see #458);
-    ///   named to match the `SessionStats` field it mirrors so it reads
-    ///   unambiguously next to `GET /pjs/sessions/{id}/stats`'s response,
-    ///   which serializes `SessionStats` (and both duration fields) verbatim.
-    pub metrics: HashMap<String, f64>,
-}
-
-/// Non-empty set of stream states for a [`StreamFilter`].
-///
-/// An empty list would be ambiguous (match nothing or everything), so it is
-/// unrepresentable; leave the filter unset to match any state.
-///
-/// # Examples
-///
-/// ```
-/// use pjson_rs::domain::entities::stream::StreamState;
-/// use pjson_rs::domain::ports::repositories::NonEmptyStatuses;
-///
-/// let statuses = NonEmptyStatuses::new(vec![StreamState::Streaming])?;
-/// assert_eq!(statuses.as_slice(), [StreamState::Streaming]);
-/// assert!(NonEmptyStatuses::new(vec![]).is_err());
-/// # Ok::<(), pjson_rs::domain::DomainError>(())
-/// ```
-#[derive(Debug, Clone, PartialEq)]
-pub struct NonEmptyStatuses(Vec<StreamState>);
-
-impl NonEmptyStatuses {
-    /// Wraps `statuses`.
-    ///
-    /// # Errors
-    ///
-    /// Returns `DomainError::InvalidInput` if `statuses` is empty.
-    pub fn new(statuses: Vec<StreamState>) -> DomainResult<Self> {
-        if statuses.is_empty() {
-            return Err(crate::domain::DomainError::InvalidInput(
-                "statuses filter cannot be empty (leave it unset for no filter)".to_string(),
-            ));
-        }
-        Ok(Self(statuses))
-    }
-
-    /// The statuses, never empty.
-    #[must_use]
-    pub fn as_slice(&self) -> &[StreamState] {
-        &self.0
-    }
-}
-
-/// Whether a stream must have emitted frames.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FramePresence {
-    /// Match streams with at least one frame.
-    WithFrames,
-    /// Match streams with no frames.
-    WithoutFrames,
-}
-
-/// Filter for stream queries
-///
-/// Built through [`StreamFilter::builder`]; the default value matches every stream.
-///
-/// # Examples
-///
-/// ```
-/// use pjson_rs::domain::entities::stream::StreamState;
-/// use pjson_rs::domain::ports::repositories::{FramePresence, StreamFilter};
-///
-/// let filter = StreamFilter::builder()
-///     .statuses(vec![StreamState::Streaming])
-///     .has_frames(FramePresence::WithFrames)
-///     .build()?;
-/// assert_eq!(filter.has_frames(), Some(FramePresence::WithFrames));
-/// # Ok::<(), pjson_rs::domain::DomainError>(())
-/// ```
-#[derive(Debug, Clone, Default)]
-pub struct StreamFilter {
-    statuses: Option<NonEmptyStatuses>,
-    created_after: Option<Timestamp>,
-    has_frames: Option<FramePresence>,
-}
-
-impl StreamFilter {
-    /// Starts a builder with no filters set.
-    #[must_use]
-    pub fn builder() -> StreamFilterBuilder {
-        StreamFilterBuilder::default()
-    }
-
-    /// Accepted stream statuses, if filtered.
-    #[must_use]
-    pub fn statuses(&self) -> Option<&NonEmptyStatuses> {
-        self.statuses.as_ref()
-    }
-
-    /// Lower bound on stream creation time, if filtered.
-    #[must_use]
-    pub fn created_after(&self) -> Option<Timestamp> {
-        self.created_after
-    }
-
-    /// Required frame presence, if filtered.
-    #[must_use]
-    pub fn has_frames(&self) -> Option<FramePresence> {
-        self.has_frames
-    }
-}
-
-/// Builder for [`StreamFilter`]; validation happens in [`Self::build`].
-#[derive(Debug, Default)]
-pub struct StreamFilterBuilder {
-    statuses: Option<Vec<StreamState>>,
-    created_after: Option<Timestamp>,
-    has_frames: Option<FramePresence>,
-}
-
-impl StreamFilterBuilder {
-    /// Sets the accepted stream statuses.
-    #[must_use]
-    pub fn statuses(mut self, statuses: Vec<StreamState>) -> Self {
-        self.statuses = Some(statuses);
-        self
-    }
-
-    /// Sets the lower bound on stream creation time.
-    #[must_use]
-    pub fn created_after(mut self, at: Timestamp) -> Self {
-        self.created_after = Some(at);
-        self
-    }
-
-    /// Requires streams to have (or not have) frames.
-    #[must_use]
-    pub fn has_frames(mut self, presence: FramePresence) -> Self {
-        self.has_frames = Some(presence);
-        self
-    }
-
-    /// Validates the filter and returns it.
-    ///
-    /// # Errors
-    ///
-    /// Returns `DomainError::InvalidInput` if `statuses` was set to an empty list.
-    pub fn build(self) -> DomainResult<StreamFilter> {
-        Ok(StreamFilter {
-            statuses: self.statuses.map(NonEmptyStatuses::new).transpose()?,
-            created_after: self.created_after,
-            has_frames: self.has_frames,
-        })
-    }
-}
-
-/// A requested lifecycle transition for a stream, applied by
-/// [`StreamStoreGat::update_stream_status`](super::gat::StreamStoreGat::update_stream_status).
-///
-/// Each variant maps to exactly one `Stream` lifecycle method, so only
-/// transitions the entity can perform are representable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StreamTransition {
-    /// Start streaming a prepared stream.
-    Start,
-    /// Mark a streaming stream as completed.
-    Complete,
-    /// Fail an active stream, recording `reason` verbatim.
-    Fail {
-        /// Why the stream failed.
-        reason: String,
-    },
-    /// Cancel an active stream.
-    Cancel,
-}
-
-/// Stream statistics
-#[derive(Debug, Clone)]
-pub struct StreamStatistics {
-    /// Total number of frames emitted by the stream.
-    pub total_frames: u64,
-    /// Total number of payload bytes emitted by the stream.
-    pub total_bytes: u64,
-    /// Distribution of frames across priority buckets.
-    pub priority_distribution: PriorityDistribution,
-    /// Average payload size per frame, in bytes.
-    pub avg_frame_size: f64,
-    /// Timestamp when the stream was created.
-    pub creation_time: Timestamp,
-    /// Timestamp when the stream completed, if it has.
-    pub completion_time: Option<Timestamp>,
-    /// Total processing duration from start to completion, if completed.
-    pub processing_duration: Option<std::time::Duration>,
-}
-
 // Use the canonical PriorityDistribution from events
 pub use crate::domain::events::PriorityDistribution;
 
@@ -658,7 +489,6 @@ mod tests {
     use super::*;
     use crate::domain::DomainError;
     use core::assert_matches;
-    use std::time::Duration;
 
     // Tests for Pagination
     #[test]
@@ -808,7 +638,7 @@ mod tests {
     // Tests for SessionQueryCriteria
     #[test]
     fn test_session_query_criteria_default() {
-        let criteria = SessionQueryCriteria::default();
+        let criteria = SessionQueryCriteria::new(OwnerFilter::Any);
         assert!(criteria.states.is_none());
         assert!(criteria.created_after.is_none());
         assert!(criteria.created_before.is_none());
@@ -822,7 +652,7 @@ mod tests {
     fn test_session_query_criteria_with_states() {
         let criteria = SessionQueryCriteria {
             states: Some(vec![SessionState::Active, SessionState::Initializing]),
-            ..Default::default()
+            ..SessionQueryCriteria::new(OwnerFilter::Any)
         };
         assert!(criteria.states.is_some());
         let states = criteria.states.unwrap();
@@ -836,7 +666,7 @@ mod tests {
         let criteria = SessionQueryCriteria {
             created_after: Some(now - jiff::SignedDuration::from_hours(1)),
             created_before: Some(now),
-            ..Default::default()
+            ..SessionQueryCriteria::new(OwnerFilter::Any)
         };
         assert!(criteria.created_after.is_some());
         assert!(criteria.created_before.is_some());
@@ -848,7 +678,7 @@ mod tests {
             min_stream_count: Some(1),
             max_stream_count: Some(10),
             has_active_streams: Some(true),
-            ..Default::default()
+            ..SessionQueryCriteria::new(OwnerFilter::Any)
         };
         assert_eq!(criteria.min_stream_count, Some(1));
         assert_eq!(criteria.max_stream_count, Some(10));
@@ -857,7 +687,7 @@ mod tests {
 
     #[test]
     fn test_session_query_criteria_debug() {
-        let criteria = SessionQueryCriteria::default();
+        let criteria = SessionQueryCriteria::new(OwnerFilter::Any);
         let debug = format!("{:?}", criteria);
         assert!(debug.contains("SessionQueryCriteria"));
     }
@@ -867,7 +697,7 @@ mod tests {
         let criteria = SessionQueryCriteria {
             states: Some(vec![SessionState::Active]),
             client_info_pattern: Some("test*".to_string()),
-            ..Default::default()
+            ..SessionQueryCriteria::new(OwnerFilter::Any)
         };
         let cloned = criteria.clone();
         assert_eq!(cloned.states, criteria.states);
@@ -877,7 +707,7 @@ mod tests {
     // Tests for SessionQueryCriteria validation
     #[test]
     fn test_criteria_build_min_greater_than_max_rejected() {
-        let err = SessionQueryCriteria::builder()
+        let err = SessionQueryCriteria::builder(OwnerFilter::Any)
             .min_stream_count(10)
             .max_stream_count(5)
             .build()
@@ -889,7 +719,7 @@ mod tests {
     #[test]
     fn test_criteria_build_after_greater_than_before_rejected() {
         let now = Timestamp::now();
-        let err = SessionQueryCriteria::builder()
+        let err = SessionQueryCriteria::builder(OwnerFilter::Any)
             .created_after(now)
             .created_before(now - jiff::SignedDuration::from_hours(1))
             .build()
@@ -899,7 +729,7 @@ mod tests {
 
     #[test]
     fn test_criteria_build_empty_states_rejected() {
-        let err = SessionQueryCriteria::builder()
+        let err = SessionQueryCriteria::builder(OwnerFilter::Any)
             .states(vec![])
             .build()
             .unwrap_err();
@@ -909,7 +739,7 @@ mod tests {
     #[test]
     fn test_criteria_build_valid_criteria_accepted() {
         let now = Timestamp::now();
-        let criteria = SessionQueryCriteria::builder()
+        let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
             .states(vec![SessionState::Active])
             .created_after(now - jiff::SignedDuration::from_hours(1))
             .created_before(now)
@@ -919,59 +749,6 @@ mod tests {
             .unwrap();
         assert_eq!(criteria.states(), Some([SessionState::Active].as_slice()));
         assert_eq!(criteria.min_stream_count(), Some(1));
-    }
-
-    // Tests for StreamFilter
-    #[test]
-    fn test_stream_filter_default() {
-        let filter = StreamFilter::default();
-        assert!(filter.statuses().is_none());
-        assert!(filter.created_after().is_none());
-        assert!(filter.has_frames().is_none());
-    }
-
-    #[test]
-    fn test_stream_filter_build_empty_statuses_rejected() {
-        let err = StreamFilter::builder()
-            .statuses(vec![])
-            .build()
-            .unwrap_err();
-        assert_matches!(err, DomainError::InvalidInput(_));
-        assert!(format!("{}", err).contains("empty"));
-    }
-
-    #[test]
-    fn test_stream_filter_build_keeps_statuses_in_order() {
-        let filter = StreamFilter::builder()
-            .statuses(vec![StreamState::Streaming, StreamState::Preparing])
-            .build()
-            .unwrap();
-        assert_eq!(
-            filter.statuses().unwrap().as_slice(),
-            [StreamState::Streaming, StreamState::Preparing]
-        );
-    }
-
-    #[test]
-    fn test_stream_filter_clone() {
-        let filter = StreamFilter::builder()
-            .has_frames(FramePresence::WithFrames)
-            .created_after(Timestamp::now())
-            .build()
-            .unwrap();
-        let cloned = filter.clone();
-        assert_eq!(cloned.has_frames(), filter.has_frames());
-        assert_eq!(cloned.created_after(), filter.created_after());
-    }
-
-    // Tests for StreamTransition
-    #[test]
-    fn test_stream_transition_fail_keeps_reason() {
-        let transition = StreamTransition::Fail {
-            reason: "boom".to_string(),
-        };
-        assert_eq!(transition.clone(), transition);
-        assert_ne!(transition, StreamTransition::Cancel);
     }
 
     // Tests for SessionQueryResult
@@ -1020,117 +797,6 @@ mod tests {
         assert_eq!(cloned.scan_limit_reached, result.scan_limit_reached);
     }
 
-    // Tests for SessionHealthSnapshot
-    #[test]
-    fn test_session_health_snapshot() {
-        let mut metrics = HashMap::new();
-        metrics.insert("cpu_usage".to_string(), 0.5);
-        metrics.insert("memory_usage".to_string(), 0.75);
-
-        let session_id = SessionId::new();
-        let snapshot = SessionHealthSnapshot {
-            session_id,
-            is_healthy: true,
-            active_streams: 5,
-            total_frames: 1000,
-            last_activity: Timestamp::now(),
-            error_rate: 0.01,
-            metrics,
-        };
-
-        assert_eq!(snapshot.session_id, session_id);
-        assert!(snapshot.is_healthy);
-        assert_eq!(snapshot.active_streams, 5);
-        assert_eq!(snapshot.total_frames, 1000);
-        assert_eq!(snapshot.error_rate, 0.01);
-        assert_eq!(snapshot.metrics.len(), 2);
-    }
-
-    #[test]
-    fn test_session_health_snapshot_unhealthy() {
-        let snapshot = SessionHealthSnapshot {
-            session_id: SessionId::new(),
-            is_healthy: false,
-            active_streams: 0,
-            total_frames: 0,
-            last_activity: Timestamp::now(),
-            error_rate: 0.5,
-            metrics: HashMap::new(),
-        };
-        assert!(!snapshot.is_healthy);
-        assert_eq!(snapshot.error_rate, 0.5);
-    }
-
-    #[test]
-    fn test_session_health_snapshot_clone() {
-        let mut metrics = HashMap::new();
-        metrics.insert("test".to_string(), 1.0);
-        let snapshot = SessionHealthSnapshot {
-            session_id: SessionId::new(),
-            is_healthy: true,
-            active_streams: 3,
-            total_frames: 500,
-            last_activity: Timestamp::now(),
-            error_rate: 0.0,
-            metrics,
-        };
-        let cloned = snapshot.clone();
-        assert_eq!(cloned.session_id, snapshot.session_id);
-        assert_eq!(cloned.is_healthy, snapshot.is_healthy);
-        assert_eq!(cloned.active_streams, snapshot.active_streams);
-    }
-
-    // Tests for StreamStatistics
-    #[test]
-    fn test_stream_statistics() {
-        let stats = StreamStatistics {
-            total_frames: 100,
-            total_bytes: 1024 * 1024,
-            priority_distribution: PriorityDistribution::default(),
-            avg_frame_size: 10240.0,
-            creation_time: Timestamp::now(),
-            completion_time: Some(Timestamp::now()),
-            processing_duration: Some(Duration::from_secs(60)),
-        };
-        assert_eq!(stats.total_frames, 100);
-        assert_eq!(stats.total_bytes, 1024 * 1024);
-        assert_eq!(stats.avg_frame_size, 10240.0);
-        assert!(stats.completion_time.is_some());
-        assert!(stats.processing_duration.is_some());
-    }
-
-    #[test]
-    fn test_stream_statistics_in_progress() {
-        let stats = StreamStatistics {
-            total_frames: 50,
-            total_bytes: 512 * 1024,
-            priority_distribution: PriorityDistribution::default(),
-            avg_frame_size: 10485.76,
-            creation_time: Timestamp::now(),
-            completion_time: None,
-            processing_duration: None,
-        };
-        assert!(stats.completion_time.is_none());
-        assert!(stats.processing_duration.is_none());
-    }
-
-    #[test]
-    fn test_stream_statistics_clone() {
-        let stats = StreamStatistics {
-            total_frames: 25,
-            total_bytes: 256 * 1024,
-            priority_distribution: PriorityDistribution::default(),
-            avg_frame_size: 10485.76,
-            creation_time: Timestamp::now(),
-            completion_time: None,
-            processing_duration: None,
-        };
-        let cloned = stats.clone();
-        assert_eq!(cloned.total_frames, stats.total_frames);
-        assert_eq!(cloned.total_bytes, stats.total_bytes);
-        assert_eq!(cloned.avg_frame_size, stats.avg_frame_size);
-    }
-
     #[test]
     fn matches_applies_every_rule() {
         use crate::domain::aggregates::{ClientInfo, stream_session::SessionConfig};
@@ -1146,7 +812,7 @@ mod tests {
         let created = session.created_at();
         let second = jiff::SignedDuration::from_secs(1);
         let matches = |build: fn(SessionQueryCriteriaBuilder) -> SessionQueryCriteriaBuilder| {
-            build(SessionQueryCriteria::builder())
+            build(SessionQueryCriteria::builder(OwnerFilter::Any))
                 .build()
                 .unwrap()
                 .matches(&session)
@@ -1159,16 +825,16 @@ mod tests {
         assert!(!matches(|c| c.states(vec![SessionState::Expired])));
         assert!(matches(|c| c.exclude_expired(true)));
         assert!(at(
-            SessionQueryCriteria::builder().created_after(created - second)
+            SessionQueryCriteria::builder(OwnerFilter::Any).created_after(created - second)
         ));
         assert!(!at(
-            SessionQueryCriteria::builder().created_after(created + second)
+            SessionQueryCriteria::builder(OwnerFilter::Any).created_after(created + second)
         ));
         assert!(at(
-            SessionQueryCriteria::builder().created_before(created + second)
+            SessionQueryCriteria::builder(OwnerFilter::Any).created_before(created + second)
         ));
         assert!(!at(
-            SessionQueryCriteria::builder().created_before(created - second)
+            SessionQueryCriteria::builder(OwnerFilter::Any).created_before(created - second)
         ));
         assert!(matches(|c| c.has_active_streams(true)));
         assert!(!matches(|c| c.has_active_streams(false)));

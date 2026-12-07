@@ -3,7 +3,7 @@
 use crate::domain::value_objects::JsonData;
 use axum::{
     Json, Router,
-    extract::{DefaultBodyLimit, Request},
+    extract::{DefaultBodyLimit, Request, rejection::JsonRejection},
     http::{
         HeaderValue, Method, StatusCode,
         header::{AUTHORIZATION, CONTENT_TYPE, RETRY_AFTER},
@@ -39,7 +39,7 @@ use crate::{
         entities::Frame,
         ports::{
             DictionaryStore, EventPublisherGat, FrameStoreGat, NoopDictionaryStore,
-            SessionSortField, StreamRepositoryGat, StreamStoreGat,
+            SessionSortField, StreamRepositoryGat,
         },
         value_objects::{SessionId, StreamId},
     },
@@ -218,27 +218,25 @@ pub(crate) fn build_cors_layer_from_origins(
 /// All fields are `pub(crate)` so the route handlers in
 /// [`crate::infrastructure::http::handlers`] can access them without
 /// exposing them as public API.
-pub struct PjsAppState<R, P, S, F = InMemoryFrameStore>
+pub struct PjsAppState<R, P, F = InMemoryFrameStore>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
     F: FrameStoreGat + Send + Sync + 'static,
 {
     pub(crate) command_handler: Arc<SessionCommandHandler<R, P, F>>,
     pub(crate) session_query_handler: Arc<SessionQueryHandler<R>>,
-    pub(crate) stream_query_handler: Arc<StreamQueryHandler<R, S, F>>,
+    pub(crate) stream_query_handler: Arc<StreamQueryHandler<R, F>>,
     pub(crate) system_handler: Arc<SystemQueryHandler<R>>,
     pub(crate) dictionary_store: Arc<dyn DictionaryStore>,
     #[cfg(feature = "metrics")]
     pub(crate) metrics_throttle: Arc<crate::infrastructure::http::metrics::GaugeRefreshThrottle>,
 }
 
-impl<R, P, S, F> Clone for PjsAppState<R, P, S, F>
+impl<R, P, F> Clone for PjsAppState<R, P, F>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
     F: FrameStoreGat + Send + Sync + 'static,
 {
     fn clone(&self) -> Self {
@@ -254,11 +252,10 @@ where
     }
 }
 
-impl<R, P, S> PjsAppState<R, P, S, InMemoryFrameStore>
+impl<R, P> PjsAppState<R, P, InMemoryFrameStore>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
 {
     /// Create a new application state with default [`NoopDictionaryStore`] and
     /// an in-memory frame store.
@@ -268,13 +265,8 @@ where
     /// implementation such as [`crate::infrastructure::repositories::InMemoryDictionaryStore`].
     ///
     /// Records the current instant as the process start time for uptime reporting.
-    pub fn new(repository: Arc<R>, event_publisher: Arc<P>, stream_store: Arc<S>) -> Self {
-        Self::with_dictionary_store(
-            repository,
-            event_publisher,
-            stream_store,
-            Arc::new(NoopDictionaryStore),
-        )
+    pub fn new(repository: Arc<R>, event_publisher: Arc<P>) -> Self {
+        Self::with_dictionary_store(repository, event_publisher, Arc::new(NoopDictionaryStore))
     }
 
     /// Create a new application state with a custom [`DictionaryStore`] and an
@@ -285,24 +277,21 @@ where
     pub fn with_dictionary_store(
         repository: Arc<R>,
         event_publisher: Arc<P>,
-        stream_store: Arc<S>,
         dictionary_store: Arc<dyn DictionaryStore>,
     ) -> Self {
         Self::with_stores(
             repository,
             event_publisher,
-            stream_store,
             dictionary_store,
             Arc::new(InMemoryFrameStore::new()),
         )
     }
 }
 
-impl<R, P, S, F> PjsAppState<R, P, S, F>
+impl<R, P, F> PjsAppState<R, P, F>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
     F: FrameStoreGat + Send + Sync + 'static,
 {
     /// Create a new application state with custom [`DictionaryStore`] and
@@ -310,7 +299,6 @@ where
     pub fn with_stores(
         repository: Arc<R>,
         event_publisher: Arc<P>,
-        stream_store: Arc<S>,
         dictionary_store: Arc<dyn DictionaryStore>,
         frame_store: Arc<F>,
     ) -> Self {
@@ -325,7 +313,6 @@ where
             session_query_handler: Arc::new(SessionQueryHandler::new(repository.clone())),
             stream_query_handler: Arc::new(StreamQueryHandler::new(
                 repository.clone(),
-                stream_store,
                 frame_store,
             )),
             system_handler: Arc::new(SystemQueryHandler::with_start_time(repository, started_at)),
@@ -364,18 +351,18 @@ pub struct CreateSessionResponse {
     pub expires_at: jiff::Timestamp,
 }
 
-/// Request to start streaming data
+/// Request to create a stream.
+///
+/// Unknown fields are rejected with `400 Bad Request`; frame selection belongs to
+/// [`GenerateFramesRequest`].
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StartStreamRequest {
     /// JSON payload to be decomposed into priority frames.
     ///
-    /// A `null` payload is rejected with `400 Bad Request` before the
-    /// session is looked up.
+    /// A `null` payload is rejected with `400 Bad Request`, after the caller's
+    /// access to the session is checked and before any stream is created.
     pub data: JsonData,
-    /// Minimum frame priority to emit; lower-priority frames are dropped.
-    pub priority_threshold: Option<u8>,
-    /// Maximum number of frames to emit before the stream is closed.
-    pub max_frames: Option<usize>,
 }
 
 /// Stream response parameters
@@ -465,13 +452,13 @@ impl From<SessionHealth> for SessionHealthResponse {
     clippy::expect_used,
     reason = "the default HttpServerConfig always yields a valid CORS layer"
 )]
-pub fn create_pjs_router<R, P, S>() -> Router<PjsAppState<R, P, S>>
+pub fn create_pjs_router<R, P, F>() -> Router<PjsAppState<R, P, F>>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    create_pjs_router_with_config::<R, P, S>(&HttpServerConfig::default())
+    create_pjs_router_with_config::<R, P, F>(&HttpServerConfig::default())
         .expect("default HttpServerConfig must always produce a valid CORS layer")
 }
 
@@ -489,17 +476,17 @@ where
 /// use pjson_rs::infrastructure::http::{HttpServerConfig, create_pjs_router_with_config};
 ///
 /// let config = HttpServerConfig::new(vec!["https://app.example.com".to_string()]);
-/// let router = create_pjs_router_with_config::<R, P, S>(&config)?;
+/// let router = create_pjs_router_with_config::<R, P, F>(&config)?;
 /// ```
-pub fn create_pjs_router_with_config<R, P, S>(
+pub fn create_pjs_router_with_config<R, P, F>(
     config: &HttpServerConfig,
-) -> Result<Router<PjsAppState<R, P, S>>, PjsError>
+) -> Result<Router<PjsAppState<R, P, F>>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let all_routes = public_routes::<R, P, S>().merge(protected_routes::<R, P, S>());
+    let all_routes = public_routes::<R, P, F>().merge(protected_routes::<R, P, F>());
     apply_common_layers(all_routes, config, None)
 }
 
@@ -526,15 +513,15 @@ where
     clippy::expect_used,
     reason = "the default HttpServerConfig always yields a valid CORS layer"
 )]
-pub fn create_pjs_router_with_rate_limit<R, P, S>(
+pub fn create_pjs_router_with_rate_limit<R, P, F>(
     rate_limit_middleware: RateLimitMiddleware,
-) -> Router<PjsAppState<R, P, S>>
+) -> Router<PjsAppState<R, P, F>>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    create_pjs_router_with_rate_limit_and_config::<R, P, S>(
+    create_pjs_router_with_rate_limit_and_config::<R, P, F>(
         &HttpServerConfig::default(),
         rate_limit_middleware,
     )
@@ -551,16 +538,16 @@ where
 /// # Errors
 ///
 /// Returns [`PjsError::HttpError`] if `config` contains invalid CORS origins.
-pub fn create_pjs_router_with_rate_limit_and_config<R, P, S>(
+pub fn create_pjs_router_with_rate_limit_and_config<R, P, F>(
     config: &HttpServerConfig,
     rate_limit_middleware: RateLimitMiddleware,
-) -> Result<Router<PjsAppState<R, P, S>>, PjsError>
+) -> Result<Router<PjsAppState<R, P, F>>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    let all_routes = public_routes::<R, P, S>().merge(protected_routes::<R, P, S>());
+    let all_routes = public_routes::<R, P, F>().merge(protected_routes::<R, P, F>());
     apply_common_layers(all_routes, config, Some(rate_limit_middleware))
 }
 
@@ -583,21 +570,22 @@ where
 ///     HttpServerConfig, auth::{ApiKeyConfig, ApiKeyAuthLayer},
 ///     create_pjs_router_with_auth,
 /// };
+/// use pjson_rs::domain::principal::PrincipalName;
 ///
-/// let api_config = ApiKeyConfig::new(&["my-api-key"])?;
+/// let api_config = ApiKeyConfig::new([(PrincipalName::new("alice")?, "my-api-key")])?;
 /// let auth_layer = ApiKeyAuthLayer::new(api_config);
 /// let config = HttpServerConfig::default();
-/// let router = create_pjs_router_with_auth::<R, P, S, _>(&config, auth_layer)?;
+/// let router = create_pjs_router_with_auth::<R, P, F, _>(&config, auth_layer)?;
 /// ```
 #[cfg(feature = "http-server")]
-pub fn create_pjs_router_with_auth<R, P, S, L>(
+pub fn create_pjs_router_with_auth<R, P, F, L>(
     config: &HttpServerConfig,
     auth: L,
-) -> Result<Router<PjsAppState<R, P, S>>, PjsError>
+) -> Result<Router<PjsAppState<R, P, F>>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
     L: Layer<Route> + Clone + Send + Sync + 'static,
     L::Service: Service<Request> + Clone + Send + Sync + 'static,
     <L::Service as Service<Request>>::Response: IntoResponse + 'static,
@@ -606,8 +594,8 @@ where
 {
     // Auth wraps only the protected sub-router. Public routes (health, metrics) are
     // merged separately so there is zero path-string comparison logic in the auth layer.
-    let protected = protected_routes::<R, P, S>().layer(auth);
-    let merged = public_routes::<R, P, S>().merge(protected);
+    let protected = protected_routes::<R, P, F>().layer(auth);
+    let merged = public_routes::<R, P, F>().merge(protected);
     apply_common_layers(merged, config, None)
 }
 
@@ -645,23 +633,23 @@ where
 ///
 /// Returns [`PjsError::HttpError`] if `config` contains invalid CORS origins.
 #[cfg(feature = "http-server")]
-pub fn create_pjs_router_with_rate_limit_and_auth<R, P, S, L>(
+pub fn create_pjs_router_with_rate_limit_and_auth<R, P, F, L>(
     config: &HttpServerConfig,
     rate_limit: RateLimitMiddleware,
     auth: L,
-) -> Result<Router<PjsAppState<R, P, S>>, PjsError>
+) -> Result<Router<PjsAppState<R, P, F>>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
     L: Layer<Route> + Clone + Send + Sync + 'static,
     L::Service: Service<Request> + Clone + Send + Sync + 'static,
     <L::Service as Service<Request>>::Response: IntoResponse + 'static,
     <L::Service as Service<Request>>::Error: Into<Infallible> + 'static,
     <L::Service as Service<Request>>::Future: Send + 'static,
 {
-    let protected = protected_routes::<R, P, S>().layer(auth);
-    let merged = public_routes::<R, P, S>().merge(protected);
+    let protected = protected_routes::<R, P, F>().layer(auth);
+    let merged = public_routes::<R, P, F>().merge(protected);
     apply_common_layers(merged, config, Some(rate_limit))
 }
 
@@ -670,81 +658,81 @@ where
 /// Routes that are always public — no authentication applied.
 ///
 /// Currently: `/pjs/health` and (when the `metrics` feature is enabled) `/metrics`.
-fn public_routes<R, P, S>() -> Router<PjsAppState<R, P, S>>
+fn public_routes<R, P, F>() -> Router<PjsAppState<R, P, F>>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
     let router = Router::new().route("/pjs/health", get(system_health));
 
     #[cfg(feature = "metrics")]
     let router = router.route(
         "/metrics",
-        get(crate::infrastructure::http::metrics::metrics_handler::<R, P, S>),
+        get(crate::infrastructure::http::metrics::metrics_handler::<R, P, F>),
     );
 
     router
 }
 
 /// Routes that require authentication when an auth layer is applied.
-fn protected_routes<R, P, S>() -> Router<PjsAppState<R, P, S>>
+fn protected_routes<R, P, F>() -> Router<PjsAppState<R, P, F>>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
     let router = Router::new()
-        .route("/pjs/sessions", post(create_session::<R, P, S>))
-        .route("/pjs/sessions/{session_id}", get(get_session::<R, P, S>))
+        .route("/pjs/sessions", post(create_session::<R, P, F>))
+        .route("/pjs/sessions/{session_id}", get(get_session::<R, P, F>))
         .route(
             "/pjs/sessions/{session_id}/health",
-            get(session_health::<R, P, S>),
+            get(session_health::<R, P, F>),
         )
         .route(
             "/pjs/sessions/{session_id}/stats",
-            get(get_session_stats::<R, P, S>),
+            get(get_session_stats::<R, P, F>),
         )
         .route(
             "/pjs/sessions/{session_id}/streams",
-            post(create_stream::<R, P, S>),
+            post(create_stream::<R, P, F>),
         )
         .route(
             "/pjs/sessions/{session_id}/streams/{stream_id}/start",
-            post(start_stream::<R, P, S>),
+            post(start_stream::<R, P, F>),
         )
         .route(
             "/pjs/sessions/{session_id}/streams/{stream_id}/generate-frames",
-            post(generate_frames::<R, P, S>),
+            post(generate_frames::<R, P, F>),
         )
         .route(
             "/pjs/sessions/{session_id}/streams/{stream_id}",
-            get(get_stream::<R, P, S>),
+            get(get_stream::<R, P, F>),
         )
         .route(
             "/pjs/sessions/{session_id}/streams/{stream_id}/frames",
-            get(get_stream_frames::<R, P, S>),
+            get(get_stream_frames::<R, P, F>),
         )
         .route(
             "/pjs/sessions/{session_id}/streams/{stream_id}/frames/stream",
-            get(stream_stream_frames::<R, P, S>),
+            get(stream_stream_frames::<R, P, F>),
         )
         .route(
             "/pjs/sessions/{session_id}/streams/{stream_id}/cancel",
-            post(cancel_stream::<R, P, S>),
+            post(cancel_stream::<R, P, F>),
         )
         .route(
             "/pjs/sessions/{session_id}/close",
-            post(close_session::<R, P, S>),
+            post(close_session::<R, P, F>),
         )
-        .route("/pjs/sessions/search", get(search_sessions::<R, P, S>))
-        .route("/pjs/sessions", get(list_sessions::<R, P, S>))
-        .route("/pjs/stats", get(get_system_stats::<R, P, S>));
+        .route("/pjs/sessions/search", get(search_sessions::<R, P, F>))
+        .route("/pjs/sessions", get(list_sessions::<R, P, F>))
+        .route("/pjs/stats", get(get_system_stats::<R, P, F>));
 
     #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
     let router = router.route(
         "/pjs/sessions/{session_id}/dictionary",
-        get(get_session_dictionary::<R, P, S>),
+        get(get_session_dictionary::<R, P, F>),
     );
 
     router
@@ -865,15 +853,15 @@ const RESPONSE_BODY_IDLE_TIMEOUT: Duration = Duration::from_mins(1);
 /// before the next `.layer()` call ever sees it, so each `.layer()` call always
 /// observes a plain, `Default`-implementing `axum::body::Body`, regardless of what
 /// came before it in this list.
-fn apply_common_layers<R, P, S>(
-    router: Router<PjsAppState<R, P, S>>,
+fn apply_common_layers<R, P, F>(
+    router: Router<PjsAppState<R, P, F>>,
     config: &HttpServerConfig,
     rate_limit: Option<RateLimitMiddleware>,
-) -> Result<Router<PjsAppState<R, P, S>>, PjsError>
+) -> Result<Router<PjsAppState<R, P, F>>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
     let cors = build_cors_layer(config)?;
     #[cfg(feature = "metrics")]
@@ -905,16 +893,9 @@ pub(crate) fn parse_session_id(raw: String) -> Result<SessionId, PjsError> {
     SessionId::from_string(&raw).map_err(|_| PjsError::InvalidSessionId(raw))
 }
 
-/// Parse raw `(session_id, stream_id)` path segments, mapping failures to the matching
-/// [`PjsError::InvalidSessionId`] / [`PjsError::InvalidStreamId`] variant.
-pub(crate) fn parse_session_and_stream_id(
-    session_raw: String,
-    stream_raw: String,
-) -> Result<(SessionId, StreamId), PjsError> {
-    let session_id = parse_session_id(session_raw)?;
-    let stream_id =
-        StreamId::from_string(&stream_raw).map_err(|_| PjsError::InvalidStreamId(stream_raw))?;
-    Ok((session_id, stream_id))
+/// Parse a raw path segment into a [`StreamId`], mapping failure to [`PjsError::InvalidStreamId`].
+pub(crate) fn parse_stream_id(raw: String) -> Result<StreamId, PjsError> {
+    StreamId::from_string(&raw).map_err(|_| PjsError::InvalidStreamId(raw))
 }
 
 /// Parse a raw `state` query-string value into a [`SessionState`], mapping failure to
@@ -1057,6 +1038,13 @@ pub enum PjsError {
     #[error("Invalid sort order: {0} (expected one of: asc, ascending, desc, descending)")]
     InvalidSortOrder(String),
 
+    /// The request body was not accepted.
+    ///
+    /// A body that does not match the request type (such as one with an unknown
+    /// field) answers `400`; other rejections keep their own status.
+    #[error("Invalid request body: {}", .0.body_text())]
+    InvalidBody(#[from] JsonRejection),
+
     /// Generic HTTP-layer error not covered by other variants.
     ///
     /// # Invariant
@@ -1133,6 +1121,10 @@ impl IntoResponse for PjsError {
             PjsError::InvalidSessionState(_) => (StatusCode::BAD_REQUEST, self.to_string()),
             PjsError::InvalidSortField(_) => (StatusCode::BAD_REQUEST, self.to_string()),
             PjsError::InvalidSortOrder(_) => (StatusCode::BAD_REQUEST, self.to_string()),
+            PjsError::InvalidBody(JsonRejection::JsonDataError(_)) => {
+                (StatusCode::BAD_REQUEST, self.to_string())
+            }
+            PjsError::InvalidBody(rejection) => (rejection.status(), self.to_string()),
             PjsError::HttpError(_) => (StatusCode::INTERNAL_SERVER_ERROR, self.to_string()),
         };
 
@@ -1229,7 +1221,7 @@ mod tests {
         );
     }
 
-    // --- parse_session_id / parse_session_and_stream_id unit tests ---
+    // --- parse_session_id / parse_stream_id unit tests ---
 
     #[test]
     fn parse_session_id_valid_roundtrips() {
@@ -1249,34 +1241,18 @@ mod tests {
     }
 
     #[test]
-    fn parse_session_and_stream_id_valid_roundtrips() {
-        let session_id = SessionId::new();
+    fn parse_stream_id_valid_roundtrips() {
         let stream_id = StreamId::new();
-        let (parsed_session, parsed_stream) =
-            parse_session_and_stream_id(session_id.to_string(), stream_id.to_string())
-                .expect("valid uuids must parse");
-        assert_eq!(parsed_session, session_id);
-        assert_eq!(parsed_stream, stream_id);
+        let parsed = parse_stream_id(stream_id.to_string()).expect("valid uuid must parse");
+        assert_eq!(parsed, stream_id);
     }
 
     #[test]
-    fn parse_session_and_stream_id_invalid_session_short_circuits() {
-        let raw_session = "bad-session".to_string();
-        let err = parse_session_and_stream_id(raw_session.clone(), StreamId::new().to_string())
-            .unwrap_err();
+    fn parse_stream_id_invalid_returns_invalid_stream_id_error() {
+        let raw = "bad-stream".to_string();
+        let err = parse_stream_id(raw.clone()).unwrap_err();
         match err {
-            PjsError::InvalidSessionId(msg) => assert_eq!(msg, raw_session),
-            other => panic!("expected InvalidSessionId, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_session_and_stream_id_invalid_stream_returns_invalid_stream_id_error() {
-        let raw_stream = "bad-stream".to_string();
-        let err = parse_session_and_stream_id(SessionId::new().to_string(), raw_stream.clone())
-            .unwrap_err();
-        match err {
-            PjsError::InvalidStreamId(msg) => assert_eq!(msg, raw_stream),
+            PjsError::InvalidStreamId(msg) => assert_eq!(msg, raw),
             other => panic!("expected InvalidStreamId, got {other:?}"),
         }
     }
@@ -1284,7 +1260,7 @@ mod tests {
     // --- existing integration tests ---
 
     use crate::domain::value_objects::{SessionId, StreamId};
-    use crate::test_support::{MockRepository, NoopEventPublisher, NoopStreamStore};
+    use crate::test_support::{MockRepository, NoopEventPublisher};
 
     #[test]
     fn domain_errors_map_to_their_status() {
@@ -1354,9 +1330,8 @@ mod tests {
     async fn test_app_state_creation() {
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
 
-        let _state = PjsAppState::new(repository, event_publisher, stream_store);
+        let _state = PjsAppState::new(repository, event_publisher);
     }
 
     #[tokio::test]
@@ -1372,7 +1347,7 @@ mod tests {
         let handler = SystemQueryHandler::with_start_time(repository, started_at);
 
         let query = GetSystemStatsQuery {
-            include_historical: false,
+            scope: crate::application::queries::StatsScope::All,
         };
         let result = QueryHandlerGat::handle(&handler, query).await.unwrap();
 
@@ -1418,11 +1393,12 @@ mod tests {
     fn test_metrics_router_has_metrics_route() {
         // Verify that the router includes /metrics by exercising the route builder.
         // We check this at compile time through the feature-gated code path.
-        let _router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build successfully with metrics feature");
+        let _router = create_pjs_router_with_config::<
+            MockRepository,
+            NoopEventPublisher,
+            InMemoryFrameStore,
+        >(&HttpServerConfig::default())
+        .expect("router should build successfully with metrics feature");
     }
 
     /// Also guards the genuinely-absent `sort_by` path: omitting the query param
@@ -1437,15 +1413,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let req = Request::builder()
             .uri("/pjs/sessions/search")
@@ -1466,15 +1440,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let req = Request::builder()
             .uri("/pjs/sessions/search?state=Active")
@@ -1500,15 +1472,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let req = Request::builder()
             .uri("/pjs/sessions/search?state=active")
@@ -1548,15 +1518,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let req = Request::builder()
             .uri("/pjs/sessions/search?sort_by=created_at")
@@ -1579,15 +1547,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let req = Request::builder()
             .uri("/pjs/sessions/search?sort_by=bogus")
@@ -1628,15 +1594,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let req = Request::builder()
             .uri("/pjs/sessions/search?sort_by=createdat")
@@ -1658,15 +1622,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let req = Request::builder()
             .uri("/pjs/sessions/search?sort_by=")
@@ -1687,15 +1649,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         for value in ["asc", "ascending", "desc", "descending"] {
             let req = Request::builder()
@@ -1724,15 +1684,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let req = Request::builder()
             .uri("/pjs/sessions/search?sort_order=bogus")
@@ -1772,15 +1730,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let req = Request::builder()
             .uri("/pjs/sessions/search?sort_order=")
@@ -1801,15 +1757,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let req = Request::builder()
             .uri("/pjs/sessions/search?sort_order=decs")
@@ -1830,15 +1784,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let req = Request::builder()
             .uri("/pjs/sessions/search?sort_order=ASC")
@@ -1865,15 +1817,13 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let create_session = Request::builder()
             .method(Method::POST)
@@ -1956,24 +1906,18 @@ mod tests {
 
         let repository = Arc::new(MockRepository::new());
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
         let dictionary_store = Arc::new(InMemoryDictionaryStore::new(
             Arc::new(CompressionBombDetector::default()),
             64 * 1024,
         ));
-        let state = PjsAppState::with_dictionary_store(
-            repository,
-            event_publisher,
-            stream_store,
-            dictionary_store,
-        );
+        let state =
+            PjsAppState::with_dictionary_store(repository, event_publisher, dictionary_store);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
         let create_session = Request::builder()
             .method(Method::POST)
@@ -2087,18 +2031,18 @@ mod tests {
         use tower::ServiceExt;
 
         let repository = Arc::new(MockRepository::new());
+        let session = crate::domain::aggregates::StreamSession::new(Default::default());
+        let sid = session.id();
+        repository.add_session(session);
         let event_publisher = Arc::new(NoopEventPublisher);
-        let stream_store = Arc::new(NoopStreamStore);
-        let state = PjsAppState::new(repository, event_publisher, stream_store);
+        let state = PjsAppState::new(repository, event_publisher);
 
-        let router =
-            create_pjs_router_with_config::<MockRepository, NoopEventPublisher, NoopStreamStore>(
-                &HttpServerConfig::default(),
-            )
-            .expect("router should build")
-            .with_state(state);
+        let router = create_pjs_router_with_config::<MockRepository, NoopEventPublisher, _>(
+            &HttpServerConfig::default(),
+        )
+        .expect("router should build")
+        .with_state(state);
 
-        let sid = SessionId::new();
         let stream_id = StreamId::new();
         let req = Request::builder()
             .method(Method::POST)

@@ -10,7 +10,7 @@ pub mod rate_limit;
 
 pub use compression_bomb::{
     CompressionBombConfig, CompressionBombDetector, CompressionBombError, CompressionBombProtector,
-    CompressionStats,
+    CompressionRatio, CompressionStats, InvalidCompressionRatio,
 };
 pub use rate_limit::{
     ClientRateLimiter, RateLimitConfig, RateLimitError, RateLimitGuard, RateLimitStats,

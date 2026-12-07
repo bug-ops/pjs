@@ -3,12 +3,11 @@
 //! These tests ensure that the port interfaces are well-defined and
 //! that supporting types behave correctly.
 
-use pjson_rs::domain::entities::stream::StreamState;
+use pjson_rs::domain::ports::OwnerFilter;
 use pjson_rs::domain::ports::{
-    FramePresence, SessionPagination, SessionQueryCriteria, SessionQueryResult, SessionSortField,
-    SortOrder, StreamFilter, StreamStatistics, SystemTimeProvider, TimeProvider,
+    SessionPagination, SessionQueryCriteria, SessionQueryResult, SessionSortField, SortOrder,
+    SystemTimeProvider, TimeProvider,
 };
-use std::time::Duration;
 
 // TimeProvider tests
 
@@ -123,7 +122,7 @@ fn test_sort_order_debug() {
 
 #[test]
 fn test_session_query_criteria_default() {
-    let criteria = SessionQueryCriteria::builder()
+    let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
         .exclude_expired(false)
         .build()
         .unwrap();
@@ -136,7 +135,7 @@ fn test_session_query_criteria_default() {
 fn test_session_query_criteria_with_filters() {
     let now = jiff::Timestamp::now();
 
-    let criteria = SessionQueryCriteria::builder()
+    let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
         .states(vec![
             pjson_rs::domain::SessionState::Active,
             pjson_rs::domain::SessionState::Initializing,
@@ -158,7 +157,7 @@ fn test_session_query_criteria_with_filters() {
 
 #[test]
 fn test_session_query_criteria_clone() {
-    let criteria = SessionQueryCriteria::builder()
+    let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
         .states(vec![pjson_rs::domain::SessionState::Active])
         .client_info_pattern("pattern".to_string())
         .has_active_streams(true)
@@ -171,43 +170,6 @@ fn test_session_query_criteria_clone() {
     let cloned = criteria.clone();
     assert_eq!(cloned.states().unwrap().len(), 1);
     assert_eq!(cloned.min_stream_count(), Some(5));
-}
-
-// StreamFilter tests
-
-#[test]
-fn test_stream_filter_empty() {
-    let filter = StreamFilter::builder().build().unwrap();
-
-    assert!(filter.statuses().is_none());
-    assert!(filter.created_after().is_none());
-}
-
-#[test]
-fn test_stream_filter_with_criteria() {
-    let filter = StreamFilter::builder()
-        .statuses(vec![StreamState::Streaming, StreamState::Completed])
-        .created_after(jiff::Timestamp::now())
-        .has_frames(FramePresence::WithFrames)
-        .build()
-        .unwrap();
-
-    assert_eq!(filter.statuses().unwrap().as_slice().len(), 2);
-    assert!(filter.created_after().is_some());
-    assert_eq!(filter.has_frames(), Some(FramePresence::WithFrames));
-}
-
-#[test]
-fn test_stream_filter_clone() {
-    let filter = StreamFilter::builder()
-        .statuses(vec![StreamState::Streaming])
-        .has_frames(FramePresence::WithoutFrames)
-        .build()
-        .unwrap();
-
-    let cloned = filter.clone();
-    assert_eq!(cloned.statuses().unwrap().as_slice().len(), 1);
-    assert_eq!(cloned.has_frames(), Some(FramePresence::WithoutFrames));
 }
 
 // SessionQueryResult tests
@@ -254,63 +216,4 @@ fn test_session_query_result_debug() {
 
     let debug_str = format!("{:?}", result);
     assert!(debug_str.contains("SessionQueryResult"));
-}
-
-// StreamStatistics tests
-
-#[test]
-fn test_stream_statistics_creation() {
-    let now = jiff::Timestamp::now();
-
-    let stats = StreamStatistics {
-        total_frames: 100,
-        total_bytes: 1024 * 1024,
-        priority_distribution: pjson_rs::domain::events::PriorityDistribution::default(),
-        avg_frame_size: 10240.0,
-        creation_time: now,
-        completion_time: Some(now + jiff::SignedDuration::from_secs(60)),
-        processing_duration: Some(Duration::from_secs(60)),
-    };
-
-    assert_eq!(stats.total_frames, 100);
-    assert_eq!(stats.total_bytes, 1024 * 1024);
-    assert_eq!(stats.avg_frame_size, 10240.0);
-    assert!(stats.completion_time.is_some());
-}
-
-#[test]
-fn test_stream_statistics_clone() {
-    let now = jiff::Timestamp::now();
-
-    let stats = StreamStatistics {
-        total_frames: 50,
-        total_bytes: 512 * 1024,
-        priority_distribution: pjson_rs::domain::events::PriorityDistribution::default(),
-        avg_frame_size: 10240.0,
-        creation_time: now,
-        completion_time: None,
-        processing_duration: None,
-    };
-
-    let cloned = stats.clone();
-    assert_eq!(cloned.total_frames, 50);
-    assert!(cloned.completion_time.is_none());
-}
-
-#[test]
-fn test_stream_statistics_debug() {
-    let now = jiff::Timestamp::now();
-
-    let stats = StreamStatistics {
-        total_frames: 10,
-        total_bytes: 1024,
-        priority_distribution: pjson_rs::domain::events::PriorityDistribution::default(),
-        avg_frame_size: 102.4,
-        creation_time: now,
-        completion_time: None,
-        processing_duration: None,
-    };
-
-    let debug_str = format!("{:?}", stats);
-    assert!(debug_str.contains("StreamStatistics"));
 }

@@ -15,7 +15,7 @@ status: moc
 > [!abstract]
 > Map of Content for all PJS specifications. Specs 001-037 were originally written as issue-driven specs and were re-verified against the code on 2026-11-15; specs 038-079 document existing functionality as built (living specs). Status values: `implemented`, `partial`, `draft`, `obsolete`.
 
-Counts across 79 spec folders: 56 implemented, 17 partial, 0 draft, 6 obsolete.
+Counts across 81 spec folders: 59 implemented, 16 partial, 0 draft, 6 obsolete.
 
 ## Project Foundation
 
@@ -59,7 +59,7 @@ Counts across 79 spec folders: 56 implemented, 17 partial, 0 draft, 6 obsolete.
 | 054 | [[054-domain-services/spec\|Domain Services]] | partial |  |  |
 | 055 | [[055-application-commands/spec\|Application Commands and Command Handlers]] | implemented |  |  |
 | 056 | [[056-application-queries-dto/spec\|Application Queries, Query Handlers, Pagination and DTOs]] | implemented |  |  |
-| 057 | [[057-in-memory-repositories/spec\|In-Memory Repository, Stream Store, Frame Store and Limits]] | implemented |  |  |
+| 057 | [[057-in-memory-repositories/spec\|In-Memory Repository, Frame Store and Limits]] | implemented |  |  |
 | 058 | [[058-event-metrics-dictionary-adapters/spec\|Event Publisher and Dictionary Store Adapters]] | implemented |  |  |
 | 059 | [[059-crate-api-errors-features/spec\|Crate Public API Surface, `pjson_rs::Error` and Feature-Flag Matrix]] | implemented |  |  |
 
@@ -85,7 +85,7 @@ Counts across 79 spec folders: 56 implemented, 17 partial, 0 draft, 6 obsolete.
 
 | ID | Spec | Status | Priority | Issue |
 |----|------|--------|----------|-------|
-| 007 | [[007-http-auth-middleware/spec\|HTTP Authentication Middleware for PJS Endpoints]] | partial | P3 | #135 |
+| 007 | [[007-http-auth-middleware/spec\|HTTP Authentication Middleware for PJS Endpoints]] | implemented | P3 | #135 |
 | 009 | [[009-realtime-metrics-observability/spec\|Real-time Metrics and Observability]] | partial | P2 | #142 |
 | 012 | [[012-websocket-integration-test-infra/spec\|WebSocket Integration Test Infrastructure]] | implemented | P2 | #158 |
 | 014 | [[014-stream-poll-waker-contract/spec\|Stream poll_next Waker Contract (Detection and Prevention)]] | obsolete | P2 | #161 |
@@ -108,6 +108,8 @@ Counts across 79 spec folders: 56 implemented, 17 partial, 0 draft, 6 obsolete.
 | 067 | [[067-websocket-wire-protocol/spec\|WebSocket wire protocol (`WsMessage`)]] | implemented | P2 |  |
 | 068 | [[068-websocket-client/spec\|`PjsWebSocketClient`: client sessions, caps and TTL]] | partial | P2 |  |
 | 069 | [[069-transport-features-and-limits/spec\|Transport feature flags and limits catalog]] | implemented | P3 |  |
+| 080 | [[080-websocket-wss-client/spec\|WebSocket `wss` client with post-quantum key exchange]] | implemented | P2 | #826 |
+| 081 | [[081-websocket-upgrade-auth-subprotocol/spec\|WebSocket upgrade authentication and `pjs.v1`]] | implemented | P2 | #827, #835 |
 
 ## Clients and tooling
 
@@ -139,7 +141,6 @@ Specs whose work is not complete (`draft` or `partial`); see each Verification c
 | ID | Spec | Status |
 |----|------|--------|
 | 004 | [[004-partial-json-streaming/spec\|Partial JSON Parsing for Streaming Frames]] | partial |
-| 007 | [[007-http-auth-middleware/spec\|HTTP Authentication Middleware for PJS Endpoints]] | partial |
 | 008 | [[008-cursor-pagination-active-sessions/spec\|Pagination for GetActiveSessionsQuery]] | partial |
 | 009 | [[009-realtime-metrics-observability/spec\|Real-time Metrics and Observability]] | partial |
 | 010 | [[010-wasm-typescript-type-generation/spec\|Typed TypeScript Definitions for pjs-wasm via tsify]] | partial |

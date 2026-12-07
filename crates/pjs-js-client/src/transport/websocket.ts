@@ -5,6 +5,9 @@
  * server answers with `StreamPatch` messages and a final `StreamComplete`,
  * which this transport maps to Skeleton, Patch and Complete frames. There is
  * no automatic reconnection.
+ *
+ * The upgrade offers the `pjs.v1` subprotocol, which the server must select,
+ * plus `pjs.ticket.<ticket>` when `webSocketTicket` is configured.
  */
 
 import { ConnectResult, StreamOptions, Transport } from './base.js';
@@ -27,6 +30,25 @@ const MAX_FRAME_SIZE = 64 * 1024;
 
 /** Close code for a deliberate client disconnect. */
 const CLOSE_NORMAL = 1000;
+
+/** Protocol version offered on the upgrade. */
+const SUBPROTOCOL = 'pjs.v1';
+
+/** Prefix of the subprotocol entry that carries a ticket. */
+const TICKET_PROTOCOL_PREFIX = 'pjs.ticket.';
+
+/** Keeps a ticket a legal subprotocol token of bounded length. */
+const TICKET_PATTERN = /^[A-Za-z0-9_-]{1,512}$/;
+
+/** The WebSocket API cannot send request headers, so asking for them is an error, not a silent drop. */
+function assertNoHeaders(headers: Record<string, string> | undefined): void {
+  if (headers && Object.keys(headers).length > 0) {
+    throw new PJSError(
+      PJSErrorType.ConfigurationError,
+      'The WebSocket transport cannot send custom headers; authenticate with webSocketTicket'
+    );
+  }
+}
 
 /** A stream the transport is currently driving. */
 interface ActiveStream {
@@ -109,68 +131,111 @@ export class WebSocketTransport extends Transport {
 
   async connect(): Promise<ConnectResult> {
     this.dropSocket('Superseded by a new connect()');
+    assertNoHeaders(this.config.headers);
     return new Promise((resolve, reject) => {
-      const wsUrl = `${this.config.baseUrl.replace(/^http/, 'ws').replace(/\/$/, '')}/ws`;
-      let socket: WebSocket;
-      try {
-        socket = new WebSocket(wsUrl);
-      } catch (error) {
+      this.rejectPendingConnect = reject;
+      const ticketProvider = this.config.webSocketTicket;
+      // Without a provider the socket is opened synchronously.
+      if (!ticketProvider) {
+        this.openSocket([SUBPROTOCOL], resolve, reject);
+        return;
+      }
+      // A disconnect() or newer connect() while the ticket is pending has already rejected this one.
+      const isSuperseded = (): boolean => this.rejectPendingConnect !== reject;
+      const fail = (message: string, cause?: Error): void => {
+        this.rejectPendingConnect = undefined;
+        reject(new PJSError(PJSErrorType.ConnectionError, message, undefined, cause));
+      };
+      new Promise<string>((issue) => issue(ticketProvider())).then(
+        (ticket) => {
+          if (isSuperseded()) return;
+          if (typeof ticket !== 'string' || !TICKET_PATTERN.test(ticket)) {
+            fail('webSocketTicket returned a value that is not a valid ticket');
+            return;
+          }
+          this.openSocket([SUBPROTOCOL, `${TICKET_PROTOCOL_PREFIX}${ticket}`], resolve, reject);
+        },
+        (error: unknown) => {
+          if (!isSuperseded()) fail('Failed to obtain a WebSocket ticket', error as Error);
+        }
+      );
+    });
+  }
+
+  private openSocket(
+    protocols: string[],
+    resolve: (result: ConnectResult) => void,
+    reject: (error: PJSError) => void
+  ): void {
+    const wsUrl = `${this.config.baseUrl.replace(/^http/, 'ws').replace(/\/$/, '')}/ws`;
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(wsUrl, protocols);
+    } catch (error) {
+      this.rejectPendingConnect = undefined;
+      reject(new PJSError(
+        PJSErrorType.ConnectionError,
+        'Failed to create WebSocket connection',
+        undefined,
+        error as Error
+      ));
+      return;
+    }
+    this.ws = socket;
+
+    socket.onopen = () => {
+      if (this.ws !== socket) return;
+      this.rejectPendingConnect = undefined;
+      if (socket.protocol !== SUBPROTOCOL) {
+        this.ws = undefined;
+        socket.close(CLOSE_NORMAL, 'Unsupported subprotocol');
         reject(new PJSError(
-          PJSErrorType.ConnectionError,
-          'Failed to create WebSocket connection',
-          undefined,
-          error as Error
+          PJSErrorType.ProtocolError,
+          `Server did not select the ${SUBPROTOCOL} subprotocol`
         ));
         return;
       }
-      this.ws = socket;
-      this.rejectPendingConnect = reject;
+      this.isConnected = true;
+      if (this.config.debug) {
+        console.log('[PJS WebSocket] Connected to:', wsUrl);
+      }
+      resolve({ sessionId: undefined, supportedFeatures: ['patch-framing'] });
+    };
 
-      socket.onopen = () => {
-        if (this.ws !== socket) return;
+    socket.onmessage = (event) => {
+      if (this.ws !== socket) return;
+      this.handleMessage(event.data);
+    };
+
+    socket.onerror = (error) => {
+      if (this.ws !== socket) return;
+      const pjsError = new PJSError(
+        PJSErrorType.ConnectionError,
+        'WebSocket connection error',
+        { error }
+      );
+      if (!this.isConnected) {
         this.rejectPendingConnect = undefined;
-        this.isConnected = true;
-        if (this.config.debug) {
-          console.log('[PJS WebSocket] Connected to:', wsUrl);
-        }
-        resolve({ sessionId: undefined, supportedFeatures: ['patch-framing'] });
-      };
+        reject(pjsError);
+      } else {
+        this.emitError(pjsError);
+      }
+    };
 
-      socket.onmessage = (event) => {
-        if (this.ws !== socket) return;
-        this.handleMessage(event.data);
-      };
-
-      socket.onerror = (error) => {
-        if (this.ws !== socket) return;
-        const pjsError = new PJSError(
-          PJSErrorType.ConnectionError,
-          'WebSocket connection error',
-          { error }
-        );
-        if (!this.isConnected) {
-          this.rejectPendingConnect = undefined;
-          reject(pjsError);
-        } else {
-          this.emitError(pjsError);
-        }
-      };
-
-      socket.onclose = () => {
-        if (this.ws !== socket) return;
-        const wasConnected = this.isConnected;
-        this.rejectPendingConnect = undefined;
-        this.isConnected = false;
-        this.ws = undefined;
-        const closed = new PJSError(PJSErrorType.ConnectionError, 'WebSocket closed');
-        this.settleActive((stream) => stream.reject(closed));
-        if (wasConnected) {
-          this.emitDisconnect();
-        } else {
-          reject(closed);
-        }
-      };
-    });
+    socket.onclose = () => {
+      if (this.ws !== socket) return;
+      const wasConnected = this.isConnected;
+      this.rejectPendingConnect = undefined;
+      this.isConnected = false;
+      this.ws = undefined;
+      const closed = new PJSError(PJSErrorType.ConnectionError, 'WebSocket closed');
+      this.settleActive((stream) => stream.reject(closed));
+      if (wasConnected) {
+        this.emitDisconnect();
+      } else {
+        reject(closed);
+      }
+    };
   }
 
   async disconnect(): Promise<void> {
@@ -201,6 +266,7 @@ export class WebSocketTransport extends Transport {
    * WebSocket route is fixed. Resolves on `StreamComplete`.
    */
   async startStream(_endpoint: string, options: StreamOptions): Promise<void> {
+    assertNoHeaders(options.headers);
     const socket = this.ws;
     if (!socket || !this.isConnected) {
       throw new PJSError(PJSErrorType.ConnectionError, 'WebSocket not connected');

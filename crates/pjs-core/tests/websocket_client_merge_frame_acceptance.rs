@@ -7,16 +7,19 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
+mod websocket_support;
+
 use std::net::SocketAddr;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
+use websocket_support::accept_pjs;
 
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::time::{sleep, timeout};
-use tokio_tungstenite::{accept_async, tungstenite::Message};
+use tokio_tungstenite::tungstenite::Message;
 
 use pjson_rs::infrastructure::websocket::{
     PjsWebSocketClient, StreamOptions, WebSocketClientConfig,
@@ -27,7 +30,7 @@ async fn spawn_server(payloads: Vec<Value>) -> SocketAddr {
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.expect("accept");
-        let mut ws = accept_async(tcp).await.expect("handshake");
+        let mut ws = accept_pjs(tcp).await.expect("handshake");
         let Some(Ok(Message::Text(init))) = ws.next().await else {
             return;
         };

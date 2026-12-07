@@ -285,17 +285,10 @@ where
 }
 
 // Type aliases for domain-specific stores
-use crate::domain::{
-    aggregates::StreamSession,
-    entities::Stream,
-    value_objects::{SessionId, StreamId},
-};
+use crate::domain::{aggregates::StreamSession, value_objects::SessionId};
 
 /// Session store type alias
 pub type SessionStore = InMemoryStore<SessionId, StreamSession>;
-
-/// Stream store type alias
-pub type StreamStore = InMemoryStore<StreamId, Stream>;
 
 #[cfg(test)]
 mod tests {

@@ -33,7 +33,7 @@
  */
 
 // Main client class
-export { PJSClient } from './core/client.js';
+export { PJSClient, createPJSClient } from './core/client.js';
 
 // Core processing classes
 export { FrameProcessor } from './core/frame-processor.js';
@@ -51,7 +51,7 @@ export type { WasmStreamOptions } from './transport/wasm-backend.js';
 export * from './types/index.js';
 
 // Utility functions
-export { createPJSClient, validateFrame, parseJsonPath } from './utils/index.js';
+export { validateFrame, parseJsonPath } from './utils/index.js';
 
 // Parser module (optional WASM support)
 export { WasmParser, createWasmParser } from './parser/index.js';

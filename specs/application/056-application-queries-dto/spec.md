@@ -32,7 +32,7 @@ verified: 2026-12-07
 # Spec 056: Application Queries, Query Handlers, Pagination and DTOs
 
 > [!info] Verification (2026-11-15)
-> **State: implemented.** Ten queries are served by three handlers (`SessionQueryHandler`, `StreamQueryHandler`, `SystemQueryHandler`). Session listing now runs through `find_sessions_by_criteria` with validated pagination (issue #136 closed). Findings: `GetActiveSessionsQuery` does not filter by state; `SystemStatsResponse` is computed from `find_active_sessions` only.
+> **State: implemented.** Session listing runs through `find_sessions_by_criteria` with validated pagination (#136). List, search and statistics are scoped to the calling principal (#824, #892). `GetActiveSessionsQuery` does not filter by state.
 
 ## 1. Overview
 
@@ -55,31 +55,35 @@ Document queries, response types, handler behaviour (limits, defaults, errors) a
 ## 3. Functional Requirements
 
 ### FR-001 Query set
-The crate shall define `GetSessionQuery`, `GetActiveSessionsQuery { limit, offset }`, `GetStreamQuery`, `GetStreamsForSessionQuery { include_inactive }`, `GetSessionHealthQuery`, `GetStreamFramesQuery { since_sequence, priority_filter, limit }`, `GetSessionStatsQuery`, `GetSystemStatsQuery { include_historical }`, `SearchSessionsQuery { filters: SessionFilters, sort_by, sort_order, limit, offset }`. Responses: `SessionResponse`, `SessionsResponse { sessions, total_count, has_more }`, `StreamResponse`, `StreamsResponse`, `FramesResponse { frames, total_count }`, `HealthResponse`, `SessionStatsResponse`, `SystemStatsResponse`.
+The crate shall define `GetSessionQuery`, `GetActiveSessionsQuery { limit, offset }`, `GetStreamQuery`, `GetStreamsForSessionQuery { include_inactive }`, `GetSessionHealthQuery`, `GetStreamFramesQuery { since_sequence, priority_filter, limit }`, `GetSessionStatsQuery`, `GetSystemStatsQuery { scope: StatsScope }`, `AuthorizeSessionAccessQuery`, `SearchSessionsQuery { filters: SessionFilters, sort_by, sort_order, limit, offset }`. Responses: `SessionResponse`, `SessionsResponse { sessions, total_count, has_more }`, `StreamResponse`, `StreamsResponse`, `FramesResponse { frames, total_count }`, `HealthResponse`, `SessionStatsResponse`, `SystemStatsResponse`.
 Code: `application/queries/mod.rs`.
 
 ### FR-002 QueryHandlerGat
-`QueryHandlerGat<TQuery>` shall mirror `CommandHandlerGat` (`type Response` and `fn handle(&self, query: TQuery) -> impl Future<Output = ApplicationResult<Self::Response>> + Send;`, no `HandleFuture`, #806). `SessionQueryHandler<R>` handles session queries, `StreamQueryHandler<R, S, F>` handles stream and frame queries, `SystemQueryHandler<R>` handles `GetSystemStatsQuery` (`with_start_time` injects the uptime origin).
+`QueryHandlerGat<TQuery>` shall mirror `CommandHandlerGat` (`type Response` and `fn handle(&self, query: TQuery) -> impl Future<Output = ApplicationResult<Self::Response>> + Send;`, no `HandleFuture`, #806). `SessionQueryHandler<R>` handles session queries, `StreamQueryHandler<R, F>` handles stream and frame queries, `SystemQueryHandler<R>` handles `GetSystemStatsQuery` (`with_start_time` injects the uptime origin).
 
 ### FR-003 Single-session queries
 `GetSessionQuery`, `GetSessionHealthQuery`, `GetSessionStatsQuery` shall call `find_session` and return `ApplicationError::NotFound("Session {id} not found")` when absent. Stats response carries `SessionStats`, stream count, active stream count, timestamps and `duration_ms`. Health response is `StreamSession::health_check()`.
 
+### FR-003a Ownership
+
+`AuthorizeSessionAccessQuery` shall read `session_owner(id)` and answer `NotFound` ("Session not found", the same for an unknown session) unless the owner equals the caller. `GetActiveSessionsQuery` and `SearchSessionsQuery` carry the caller and filter with `OwnerFilter::Only(caller)`; totals are counted after the filter. Session responses omit `owner` (#824).
+
 ### FR-004 GetActiveSessions
-The handler shall use `limit = query.limit.unwrap_or(100).min(100)`, `offset = query.offset.unwrap_or(0)`, `SessionQueryCriteria::default()` and ascending unsorted `SessionPagination`, and call `find_sessions_by_criteria`. A `limit` of 0 or an `offset` above `MAX_PAGINATION_OFFSET` is rejected by `Pagination::new` and surfaces as `ApplicationError::Domain(InvalidInput)`.
-Status: done with drift. With default criteria the in-memory adapter matches sessions of **every** state and does not exclude expired ones, although the query is named "active".
+The handler shall use `limit = query.limit.unwrap_or(100).min(100)`, `offset = query.offset.unwrap_or(0)`, criteria filtering on the caller as owner, and ascending unsorted `SessionPagination`, and call `find_sessions_by_criteria`. A `limit` of 0 or an `offset` above `MAX_PAGINATION_OFFSET` is rejected by `Pagination::new` and surfaces as `ApplicationError::Domain(InvalidInput)`.
+Status: done with drift. With no state filter the in-memory adapter matches sessions of **every** state and does not exclude expired ones, although the query is named "active".
 
 ### FR-005 SearchSessions
 The handler shall clamp `limit` to `1..=100` (default 100) and `offset` to at most `MAX_PAGINATION_OFFSET`, so it never errors on out-of-range paging. With no `filters.state`, criteria shall be `states = [SessionState::Active]`, `exclude_expired = true`; an explicit state matches only the effective state (`Expired` included; session responses report it for an expired session). `created_after`, `created_before`, `client_info` (case-insensitive substring, `None` client info never matches) and `has_active_streams` pass through. `sort_by` is `SessionSortField` (`created_at`, `updated_at`, `stream_count`, `total_bytes`), `sort_order` is the domain `SortOrder` (serde aliases `asc`, `desc`); default ascending.
 Code: `query_handlers.rs`.
 
 ### FR-006 Stream queries
-`GetStreamQuery` and `GetStreamsForSessionQuery` shall read the stream from the owning session (`find_session` then `session.stream(id)`), returning `NotFound` for a missing session or stream. `include_inactive == false` keeps only streams for which `Stream::is_active()` (`Preparing` or `Streaming`). The injected `StreamStoreGat` is accepted by the constructor and not used.
+`GetStreamQuery` and `GetStreamsForSessionQuery` shall read the stream from the owning session (`find_session` then `session.stream(id)`), returning `NotFound` for a missing session or stream. `include_inactive == false` keeps only streams for which `Stream::is_active()` (`Preparing` or `Streaming`).
 
 ### FR-007 GetStreamFrames
 The handler shall verify the stream with `stream_exists` (on `false`, `session_exists` picks the "Session not found" or "Stream not found" `NotFound`), cap `limit` to `MAX_FRAMES_PAGE_SIZE` (1002; `None` becomes the cap), convert `priority_filter` via `Priority::try_from` (0 becomes a `Domain` error), and call `FrameStoreGat::get_frames`. `FramesResponse.total_count` is `FrameStorePage::total_matching`. `since_sequence` is exclusive. An evicted stream is `NotFound`.
 
 ### FR-008 System stats
-`GetSystemStatsQuery` shall call `find_active_sessions` (capped by the adapter at 10 000), then sum `total_streams`, `active_streams`, `total_frames`, `total_bytes` from each session's stats, average the duration of sessions that have `completed_at`, and compute `frames_per_second` and `bytes_per_second` over `uptime_seconds = max(1, elapsed)`. `total_sessions` therefore equals the number of sessions returned by `find_active_sessions`, which are already active (expired sessions excluded), so `total_sessions == active_sessions`. `include_historical` is ignored.
+`GetSystemStatsQuery` shall call `find_sessions` for `StatsScope::All` or `StatsScope::OwnedBy(principal)` and sum the stats of the sessions the repository retains, closed ones included until removal; they are a snapshot, not lifetime counters, and totals do not drop when a session closes (#892). `GET /pjs/stats` uses `OwnedBy(caller)`; the public `/metrics` gauges use `All`. Rates are computed over `uptime_seconds = max(1, elapsed)`. The adapter caps scans at 10 000 across all owners.
 
 ### FR-009 Id DTO
 `IdDto<T: IdMarker>` shall serialize transparently as a UUID string; aliases `SessionIdDto`, `StreamIdDto`. `From<Id<T>>`/`Into<Id<T>>` are infallible; `from_string` returns `uuid::Error` on a bad UUID; `Display` prints the UUID.
@@ -125,8 +129,8 @@ See FR-001. `SessionFilters { state: Option<SessionState>, created_after, create
 ## 9. Open Questions
 - `GetActiveSessionsQuery` returns all states while `SearchSessions` defaults to `Active` and not expired; align or rename. [NEEDS CLARIFICATION]
 - Offset pagination order is unstable without `sort_by` because the store iterates a `DashMap` (see [[057-in-memory-repositories/spec|057]]); [[008-cursor-pagination-active-sessions/spec|008]] remains the place for cursor semantics.
-- `SystemStatsResponse` reports only active sessions and ignores `include_historical`; `find_active_sessions` is capped at 10 000 so large deployments get truncated sums.
-- `GetStreamsForSessionQuery` and `StreamStoreGat` are not used by any HTTP route; `StreamQueryHandler` keeps a phantom `S` type parameter.
+- The 10 000 scan cap applies across all tenants before the owner filter, so large deployments get truncated listings and sums (documented in SECURITY.md).
+- `GetStreamsForSessionQuery` is not used by any HTTP route.
 - `SessionResponse`/`StreamResponse` embed full domain entities (`StreamSession`, `Stream`, including `pending_events` and `source_data`, which is `null` for finished streams) in the response, leaking domain shape through the serialization boundary.
 - `ValidationErrorDto.error_type`, `SchemaRegistrationDto.id`, `ValidationRequestDto.schema_id` are `String` (stringly typed); `PriorityDto` deserialization is unvalidated.
 - Schema DTOs and `ValidationService` ([[054-domain-services/spec|054]]) are not wired to any endpoint.

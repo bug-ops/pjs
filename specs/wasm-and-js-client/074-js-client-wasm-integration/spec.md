@@ -48,16 +48,16 @@ Part of [[MOC-specs]]; see [[constitution]].
 ## Functional Requirements
 
 ### FR-001 Module loading
-`loadWasmModule()` shall: in Node (`process.versions.node`) read `pjs-wasm/package.json` via `require.resolve`, read the `main` glue file, evaluate it as CommonJS (`evaluateEsmGlueAsCjs`: strips `export` statements, rewrites `import.meta.url`, injects `TextEncoder`/`TextDecoder` from `util`, runs under `'use strict'` via `new Function`), read `<main without .js>_bg.wasm` into a cached `Buffer`, and call `init({ module_or_path: buffer })`; in browsers `await import('pjs-wasm')` then `default()`. The in-flight promise is cached so concurrent callers share one instance; a failure clears the cache and rethrows with `cause`.
+`loadWasmModule()` shall: in Node (`process.versions.node`) read `pjs-wasm/package.json` via `require.resolve`, read the `main` glue file, evaluate it as CommonJS (`require` comes from the CJS scope or, in the ESM bundle, `createRequire(import.meta.url)`; `evaluateEsmGlueAsCjs`: strips `export` statements, rewrites `import.meta.url`, injects `TextEncoder`/`TextDecoder` from `util`, runs under `'use strict'` via `new Function`), read `<main without .js>_bg.wasm` into a cached `Buffer`, and call `init({ module_or_path: buffer })`; in browsers `await import('pjs-wasm')` then `default()`. The in-flight promise is cached so concurrent callers share one instance; a failure clears the cache and rethrows with `cause`.
 Code: `wasm-loader.ts`.
 Status: done.
 
 ### FR-002 Loader failure modes
-The loader shall throw explicit errors when `require` is unavailable (pure ESM Node), `main` is missing or not a string, or the glue file lacks a trailing `export { ... }` statement.
+The loader shall throw explicit errors when no `require` can be obtained, `main` is missing or not a string, or the glue file lacks a trailing `export { ... }` statement.
 Status: done.
 
 ### FR-003 WasmBackend transport
-`WasmBackend extends Transport` shall: `connect()` load the module and return `sessionId: 'wasm-local'` with features `['wasm','local-streaming','priority-streaming']` (idempotent when connected; failure becomes `PJSError(InitializationError)`); `startStream(endpoint, {jsonData, minPriority?})` require a connected backend, non-empty `jsonData`, and no active stream, then build a `PriorityStream`, `setMinPriority(minPriority ?? 1)`, wire callbacks and call `start(jsonData)`; `stopStream()` and `disconnect()` `free()` the active stream.
+`WasmBackend extends Transport` shall: `connect()` load the module and return `sessionId: 'wasm-local'` with features `['wasm','local-streaming','priority-streaming']` (idempotent when connected; failure becomes `PJSError(InitializationError)`); `startStream(endpoint, {jsonData?, data?, minPriority?})` require a connected backend, a document (`jsonData`, else serialized `data`), and no active stream, then build a `PriorityStream`, `setMinPriority(minPriority ?? config.priorityThreshold)`, wire callbacks and call `start(jsonData)`; `stopStream()` and `disconnect()` `free()` the active stream.
 Code: `wasm-backend.ts`.
 Status: done.
 
@@ -90,14 +90,14 @@ Status: done.
 
 ## Data Model
 
-`WasmStreamOptions extends StreamOptions { jsonData: string; minPriority?: number }`; `WasmParserOptions { debug?, preferNative? }`; `StreamingCallbacks { onFrame?, onComplete?, onError? }`.
+`WasmStreamOptions extends StreamOptions { jsonData?: string; minPriority?: number }`; `WasmParserOptions { debug?, preferNative? }`; `StreamingCallbacks { onFrame?, onComplete?, onError? }`.
 
 ## Edge Cases and Errors
 
 | Condition | Error type |
 |-----------|-----------|
 | `startStream` before `connect` | `ConnectionError` |
-| empty `jsonData` | `ValidationError` |
+| no `jsonData` and no `data` | `ValidationError` |
 | second `startStream` while one is active | `StreamError` |
 | unknown frame type from WASM | `ValidationError` |
 | payload not JSON | `ParseError` |
@@ -116,7 +116,7 @@ Status: done.
 
 ## Open Questions
 
-- `PJSClient` configured with `TransportType.WASM` cannot stream: `PJSClient` calls `transport.startStream(endpoint, {sessionId, streamId, queryParams, headers})` and never supplies `jsonData`, so `WasmBackend` throws `ValidationError`. The WASM transport is usable only when `WasmBackend` is driven directly.
+- `PJSClient.stream()` works over WASM, also repeatedly: it releases the previous finished stream and yields one microtask before a new stream registers its handlers, so a call from a frame callback does not free the running stream.
 - `WasmBackend.onFrame` converts the Rust `complete` frame to a `Complete` frame and `onComplete` emits a second `Complete` frame, so consumers can receive two.
 - `currentStream` is cleared only by `stopStream`/`disconnect`; after a normal completion the next `startStream` fails with "A stream is already active" until `stopStream()` is called.
 - `mapFrameType` has no `error` case although Rust `FrameData.type` can be `"error"`.

@@ -31,7 +31,6 @@ async fn test_list_sessions_limit_zero_with_real_repository_returns_bad_request(
     let state = PjsAppState::new(
         Arc::new(GatInMemoryStreamRepository::new()),
         Arc::new(common::MockEventPublisher::new()),
-        Arc::new(common::MockStreamStore::new()),
     );
     let response = create_pjs_router()
         .with_state(state)

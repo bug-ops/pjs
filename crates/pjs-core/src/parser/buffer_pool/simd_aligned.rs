@@ -20,6 +20,10 @@ impl SimdAligned {
         Self { align }
     }
 
+    pub(super) const fn alignment(self) -> SimdAlignment {
+        self.align
+    }
+
     pub(super) const fn align(self) -> usize {
         self.align.get()
     }

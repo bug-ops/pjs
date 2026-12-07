@@ -10,11 +10,13 @@
 //!
 //! # Verification rules
 //!
-//! - The header `alg` must equal the key's algorithm exactly; there is no negotiation.
+//! - The header `alg` must equal the selected key's algorithm exactly; there is no
+//!   negotiation. A named key set selects the key by the header `kid`.
 //!   A `crit` header member rejects the token.
 //! - Only compact JWS with three unpadded base64url segments is accepted, up to
 //!   16 KiB in total.
 //! - The signature is checked over the first two segments before the payload is parsed.
+//! - `sub` is required and names the caller.
 //! - `exp` is required. `nbf`, `iss` and `aud` are checked when present or configured.
 //!   The default leeway is 60 seconds.
 //!
@@ -30,15 +32,18 @@
 //! let token = issuer.sign(&json!({ "sub": "alice", "exp": 4_102_444_800_u64 }))?;
 //!
 //! let verifier = MlDsaVerifier::new(issuer.public_key());
-//! assert_eq!(verifier.verify(&token), Ok(()));
+//! assert_eq!(verifier.verify(&token)?.subject().as_str(), "alice");
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 mod jose;
 
 use self::jose::ClaimPolicy;
-use super::{TokenRejected, TokenVerifier};
+use super::{
+    KeyId, KeyRotation, KeySet, KeySetError, TokenRejected, TokenVerifier, key_set::MAX_KEYS,
+};
 use crate::domain::ports::{SystemTimeProvider, TimeProvider};
+use crate::domain::principal::TokenSubject;
 use aws_lc_rs::{
     encoding::AsDer,
     signature::{
@@ -51,7 +56,7 @@ use serde::Serialize;
 use std::{fmt, sync::Arc, time::Duration};
 
 /// Default clock skew tolerated for `exp` and `nbf`, matching `jsonwebtoken`.
-const DEFAULT_LEEWAY: Duration = Duration::from_secs(60);
+const DEFAULT_LEEWAY: Duration = Duration::from_mins(1);
 
 /// ML-DSA parameter set, named as in RFC 9964.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,6 +174,56 @@ pub enum MlDsaSignError {
     /// The signing primitive failed.
     #[error("signing failed")]
     Signing,
+}
+
+/// Failure to build a key set from an AKP JWK Set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum JwksError {
+    /// The input is not a JSON object with a `keys` array, or exceeds 256 KiB.
+    #[error("not a JWK Set")]
+    NotJwkSet,
+    /// A key has no `kid`, or an unusable one.
+    #[error("every key of a JWK Set needs a visible ASCII `kid`")]
+    BadKeyId,
+    /// A key is not an acceptable ML-DSA public JWK.
+    #[error(transparent)]
+    Key(#[from] MlDsaKeyError),
+    /// The keys do not form a valid set.
+    #[error(transparent)]
+    Set(#[from] KeySetError),
+}
+
+impl KeySet<MlDsaPublicKey> {
+    /// Imports an AKP JWK Set (RFC 9964); every key needs a `kid`.
+    ///
+    /// # Errors
+    ///
+    /// [`JwksError`] when the set or one of its keys is unacceptable.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs::infrastructure::http::auth::{KeySet, MlDsaPublicKey};
+    ///
+    /// assert!(KeySet::<MlDsaPublicKey>::from_jwks(r#"{"keys":[]}"#).is_err());
+    /// ```
+    pub fn from_jwks(jwks: &str) -> Result<Self, JwksError> {
+        let keys = jose::parse_jwk_set(jwks).ok_or(JwksError::NotJwkSet)?;
+        // One more than a set holds is enough for `with_ids` to refuse it.
+        let entries = keys
+            .iter()
+            .take(MAX_KEYS + 1)
+            .map(|jwk| {
+                let kid = jwk
+                    .get("kid")
+                    .and_then(|kid| kid.as_str())
+                    .and_then(|kid| KeyId::new(kid).ok())
+                    .ok_or(JwksError::BadKeyId)?;
+                Ok((kid, MlDsaPublicKey::from_jwk(&jwk.to_string())?))
+            })
+            .collect::<Result<Vec<_>, JwksError>>()?;
+        Ok(Self::with_ids(entries)?)
+    }
 }
 
 /// An ML-DSA public key bound to its parameter set.
@@ -422,13 +477,19 @@ impl fmt::Debug for MlDsaSigningKey {
 
 /// [`TokenVerifier`] for ML-DSA signed compact JWS tokens (RFC 9964).
 ///
+/// `sub` (required) and `iss` (optional) become the caller's principal. When
+/// tokens of several issuers are accepted, require one with
+/// [`with_issuer`](Self::with_issuer) per verifier; see the [`TokenVerifier`]
+/// contract.
+///
 /// # Verification rules
 ///
-/// - The header `alg` must equal the key's algorithm exactly; there is no negotiation.
-///   A `crit` header member rejects the token.
+/// - The header `alg` must equal the selected key's algorithm exactly; there is no
+///   negotiation. A named key set selects the key by the header `kid`. A `crit` header member rejects the token.
 /// - Only compact JWS with three unpadded base64url segments is accepted, up to
 ///   16 KiB in total.
 /// - The signature is checked over the first two segments before the payload is parsed.
+/// - `sub` is required and becomes the caller's principal.
 /// - `exp` is required. `nbf` is checked when present, `iss` and `aud` when configured.
 ///   The default leeway is 60 seconds.
 ///
@@ -452,7 +513,7 @@ impl fmt::Debug for MlDsaSigningKey {
 /// ```
 #[derive(Clone)]
 pub struct MlDsaVerifier {
-    key: MlDsaPublicKey,
+    keys: KeyRotation<MlDsaPublicKey>,
     issuer: Option<String>,
     audience: Option<String>,
     leeway: Duration,
@@ -462,7 +523,7 @@ pub struct MlDsaVerifier {
 impl fmt::Debug for MlDsaVerifier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("MlDsaVerifier")
-            .field("key", &self.key)
+            .field("keys", &self.keys)
             .field("issuer", &self.issuer)
             .field("audience", &self.audience)
             .field("leeway", &self.leeway)
@@ -474,8 +535,14 @@ impl MlDsaVerifier {
     /// Accepts tokens signed by `key`, with a 60 second leeway and no `iss` or `aud`
     /// requirement.
     pub fn new(key: MlDsaPublicKey) -> Self {
+        Self::with_rotating_keys(KeyRotation::new(KeySet::single(key)))
+    }
+
+    /// Like [`new`](Self::new) with a key set selected by the token header `kid` and
+    /// replaceable at runtime.
+    pub fn with_rotating_keys(keys: KeyRotation<MlDsaPublicKey>) -> Self {
         Self {
-            key,
+            keys,
             issuer: None,
             audience: None,
             leeway: DEFAULT_LEEWAY,
@@ -525,17 +592,16 @@ impl MlDsaVerifier {
         self
     }
 
-    fn accepts(&self, token: &str) -> Option<()> {
+    fn accepts(&self, token: &str) -> Option<TokenSubject> {
         let jws = jose::split_compact(token)?;
-        let header = jose::decode_segment(jws.header)?;
-        if !jose::header_matches(&header, self.key.algorithm) {
+        let header = jose::parse_header(&jose::decode_segment(jws.header)?)?;
+        let keys = self.keys.current();
+        let key = keys.select(|| header.kid.as_deref())?;
+        if header.alg != key.algorithm.jose_name() {
             return None;
         }
         let signature = jose::decode_segment(jws.signature)?;
-        if !self
-            .key
-            .verify_signature(jws.signing_input.as_bytes(), &signature)
-        {
+        if !key.verify_signature(jws.signing_input.as_bytes(), &signature) {
             return None;
         }
         let payload = jose::decode_segment(jws.payload)?;
@@ -544,12 +610,15 @@ impl MlDsaVerifier {
             audience: self.audience.as_deref(),
             leeway: self.leeway,
         };
-        jose::claims_acceptable(&payload, &policy, self.clock.now().as_second()).then_some(())
+        if !jose::claims_acceptable(&payload, &policy, self.clock.now().as_second()) {
+            return None;
+        }
+        jose::subject(&payload)
     }
 }
 
 impl TokenVerifier for MlDsaVerifier {
-    fn verify(&self, token: &str) -> Result<(), TokenRejected> {
+    fn verify(&self, token: &str) -> Result<TokenSubject, TokenRejected> {
         self.accepts(token).ok_or(TokenRejected)
     }
 }

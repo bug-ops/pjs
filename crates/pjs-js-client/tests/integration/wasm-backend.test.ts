@@ -11,14 +11,14 @@
 
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { WasmBackend, WasmStreamOptions } from '../../src/transport/wasm-backend.js';
-import { PJSClientConfig, FrameType, Frame, PJSError, Priority } from '../../src/types/index.js';
+import { ResolvedClientConfig, FrameType, Frame, PJSError, Priority } from '../../src/types/index.js';
 import { loadWasmModule } from '../../src/utils/wasm-loader.js';
 import * as wasmLoader from '../../src/utils/wasm-loader.js';
 import { describeWasmPkg, wasmPkgVersion } from './wasm-pkg.js';
 
 describeWasmPkg('WasmBackend Integration Tests', () => {
   let backend: WasmBackend;
-  let config: Required<PJSClientConfig>;
+  let config: ResolvedClientConfig;
   let restorePriorityStream: (() => void) | null = null;
 
   // `loadWasmModule()` returns a cached singleton module object, and

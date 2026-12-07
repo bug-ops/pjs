@@ -14,16 +14,12 @@ pub mod repositories;
 pub use dictionary_store::{DictionaryFuture, DictionaryStore, NoopDictionaryStore};
 
 // GAT traits (canonical interfaces)
-pub use gat::{
-    EventPublisherGat, FrameStoreGat, FrameStorePage, StreamRepositoryGat, StreamStoreGat,
-};
+pub use gat::{EventPublisherGat, FrameStoreGat, FrameStorePage, StreamRepositoryGat};
 
 // Supporting types only (no async_trait traits)
 pub use repositories::{
-    FramePresence, NonEmptyStatuses, Pagination, PriorityDistribution, SessionHealthSnapshot,
-    SessionPagination, SessionQueryCriteria, SessionQueryCriteriaBuilder, SessionQueryResult,
-    SessionSortField, SortOrder, StreamFilter, StreamFilterBuilder, StreamStatistics,
-    StreamTransition,
+    OwnerFilter, Pagination, PriorityDistribution, SessionPagination, SessionQueryCriteria,
+    SessionQueryCriteriaBuilder, SessionQueryResult, SessionSortField, SortOrder,
 };
 
 // Legacy async_trait implementations removed - use GAT versions instead

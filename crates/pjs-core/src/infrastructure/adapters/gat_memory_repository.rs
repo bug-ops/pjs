@@ -4,149 +4,52 @@
 //!
 //! # Concurrency Model
 //!
-//! These repositories store their primary data in [`InMemoryStore`](super::InMemoryStore),
-//! accessed through the [`SessionStore`] and [`StreamStore`] type aliases
-//! (`InMemoryStore<SessionId, StreamSession>` and `InMemoryStore<StreamId, Stream>`
-//! respectively). `InMemoryStore` is backed by `DashMap` for lock-free concurrent
-//! access. See `generic_store.rs` for detailed consistency guarantees.
+//! The repository stores sessions in [`InMemoryStore`](super::InMemoryStore),
+//! accessed through the [`SessionStore`] alias. `InMemoryStore` is backed by
+//! `DashMap`; see `generic_store.rs` for detailed consistency guarantees.
 //!
-//! `GatInMemoryStreamRepository` additionally holds `stats_cache`, a separate raw
-//! `DashMap<SessionId, CachedSessionStats>` TTL cache for aggregated session
-//! statistics. It is not part of `InMemoryStore` and is not a substitute for it:
-//! it relies on `DashMap`'s `entry().and_modify().or_insert_with()` upsert.
-//! `InMemoryStore` exposes atomic read-modify-write via `update_with`, but no
-//! insert-if-absent variant, so `stats_cache` stays a plain `DashMap` rather than
-//! adding an upsert method to `InMemoryStore` for this one caller.
-//!
-//! The `*_atomic` methods on [`StreamRepositoryGat`] (`create_stream_atomic`,
-//! `start_stream_atomic`, `complete_stream_atomic`,
-//! `generate_stream_frames_atomic`, `batch_generate_frames_atomic`,
-//! `close_session_atomic`) are the one exception to "lock-free": each holds
-//! `update_with`'s per-key `DashMap`
-//! shard write lock — which blocks every other session hashing to the same
-//! shard, not just the target session — for the duration of its mutation
-//! (see #457). That closure never `.await`s, so the hold is always CPU-bound,
-//! not I/O-bound. `generate_stream_frames_atomic` and
-//! `batch_generate_frames_atomic` narrow this further: both extract patches
-//! (a traversal proportional to the source payload, not to `max_frames`)
-//! from a snapshot taken *before* acquiring the lock — the latter doing so
-//! once per stream — but the commit step that still runs under the lock is
-//! itself proportional to the total patches extracted (it clones and
-//! re-chunks all of them into frames), not to `max_frames`/`batch_size` —
-//! see [`StreamSession::commit_priority_frames`]'s docs (#477).
+//! The `*_atomic` methods on [`StreamRepositoryGat`] hold `update_with`'s per-key
+//! `DashMap` shard write lock — which blocks every other session hashing to the
+//! same shard, not just the target session — for the duration of their mutation
+//! (see #457). That closure never `.await`s, so the hold is always CPU-bound.
+//! `begin_stream_delivery_atomic` prepares the frames, a traversal proportional to
+//! the source payload, outside the lock.
 //!
 //! # Iteration Consistency
 //!
 //! Query methods that iterate over multiple items (`find_sessions_by_criteria`,
-//! `find_active_sessions`, `list_streams_for_session`, etc.) provide weakly
-//! consistent results. Items added or removed during query execution may or may
-//! not be included in the results. For authoritative checks on specific items,
-//! use single-key lookups (`find_session`, `get_stream`, `session_exists`).
+//! `find_sessions`) provide weakly consistent results. Items added or removed
+//! during query execution may or may not be included in the results. For
+//! authoritative checks on specific items, use single-key lookups
+//! (`find_session`, `session_exists`).
 
 use std::cmp::Ordering;
-use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::Instant;
-
-use dashmap::DashMap;
 
 use crate::domain::{
     DomainError, DomainResult,
-    aggregates::StreamSession,
-    entities::{Frame, Stream, stream::StreamConfig},
+    aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
+    entities::{Frame, stream::StreamConfig},
     events::DomainEvent,
     ports::{
-        FramePresence, PriorityDistribution, SessionHealthSnapshot, SessionPagination,
-        SessionQueryCriteria, SessionQueryResult, SessionSortField, SortOrder, StreamFilter,
-        StreamRepositoryGat, StreamStatistics, StreamStoreGat, StreamTransition,
+        SessionPagination, SessionQueryCriteria, SessionQueryResult, SessionSortField, SortOrder,
+        StreamRepositoryGat,
     },
+    principal::Principal,
     value_objects::{JsonData, Priority, SessionId, StreamId},
 };
 
-use super::generic_store::{SessionStore, StreamStore};
-use super::limits::{MAX_HEALTH_METRICS, MAX_RESULTS_LIMIT, MAX_SCAN_LIMIT};
-
-// ============================================================================
-// Session Stats Cache (MEM-002)
-// ============================================================================
-
-/// Cache TTL for session statistics in seconds.
-///
-/// This value balances freshness vs. computation overhead for health checks.
-/// A 5-second TTL prevents excessive recalculation while maintaining reasonable
-/// accuracy for monitoring dashboards.
-const STATS_CACHE_TTL_SECS: u64 = 5;
-
-/// Cached session statistics for efficient health checks.
-///
-/// Reduces computation overhead by caching aggregated statistics at the session
-/// level. The cache uses a TTL-based invalidation strategy for simplicity.
-#[derive(Debug)]
-struct CachedSessionStats {
-    total_frames: AtomicU64,
-    computed_at_secs: AtomicU64,
-}
-
-impl Clone for CachedSessionStats {
-    fn clone(&self) -> Self {
-        Self {
-            total_frames: AtomicU64::new(self.total_frames.load(AtomicOrdering::Relaxed)),
-            computed_at_secs: AtomicU64::new(self.computed_at_secs.load(AtomicOrdering::Relaxed)),
-        }
-    }
-}
-
-impl CachedSessionStats {
-    fn new(total_frames: u64) -> Self {
-        Self {
-            total_frames: AtomicU64::new(total_frames),
-            computed_at_secs: AtomicU64::new(current_timestamp_secs()),
-        }
-    }
-
-    fn is_valid(&self) -> bool {
-        let now = current_timestamp_secs();
-        let computed_at = self.computed_at_secs.load(AtomicOrdering::Relaxed);
-        now.saturating_sub(computed_at) < STATS_CACHE_TTL_SECS
-    }
-
-    fn get_total_frames(&self) -> u64 {
-        self.total_frames.load(AtomicOrdering::Relaxed)
-    }
-
-    fn update(&self, total_frames: u64) {
-        self.total_frames
-            .store(total_frames, AtomicOrdering::Relaxed);
-        self.computed_at_secs
-            .store(current_timestamp_secs(), AtomicOrdering::Relaxed);
-    }
-}
-
-fn current_timestamp_secs() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
+use super::generic_store::SessionStore;
+use super::limits::{MAX_RESULTS_LIMIT, MAX_SCAN_LIMIT};
 
 // ============================================================================
 // Session Repository
 // ============================================================================
 
 /// GAT-based in-memory implementation of StreamRepositoryGat
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct GatInMemoryStreamRepository {
     store: SessionStore,
-    stats_cache: DashMap<SessionId, CachedSessionStats>,
-}
-
-impl Clone for GatInMemoryStreamRepository {
-    fn clone(&self) -> Self {
-        Self {
-            store: self.store.clone(),
-            // Clone the cache to preserve cached statistics
-            stats_cache: self.stats_cache.clone(),
-        }
-    }
 }
 
 impl Default for GatInMemoryStreamRepository {
@@ -160,7 +63,6 @@ impl GatInMemoryStreamRepository {
     pub fn new() -> Self {
         Self {
             store: SessionStore::new(),
-            stats_cache: DashMap::new(),
         }
     }
 
@@ -172,7 +74,6 @@ impl GatInMemoryStreamRepository {
     /// Clear all sessions (for testing)
     pub fn clear(&self) {
         self.store.clear();
-        self.stats_cache.clear();
     }
 
     /// Get all session IDs (for testing)
@@ -188,39 +89,6 @@ impl GatInMemoryStreamRepository {
             SessionSortField::StreamCount => a.streams().len().cmp(&b.streams().len()),
             SessionSortField::TotalBytes => a.stats().total_bytes.cmp(&b.stats().total_bytes),
         }
-    }
-
-    /// Get cached or compute total frames for a session (MEM-002).
-    ///
-    /// Uses TTL-based caching to reduce iteration overhead for health checks.
-    fn get_cached_total_frames(&self, session: &StreamSession) -> u64 {
-        let session_id = session.id();
-
-        // Fast path: use cached stats if present and still valid
-        if let Some(cached) = self.stats_cache.get(&session_id)
-            && cached.is_valid()
-        {
-            return cached.get_total_frames();
-        }
-
-        // The session counter, not a sum over streams: evicted streams would
-        // make a sum decrease.
-        let total_frames = session.stats().total_frames;
-
-        // Update or insert cache entry atomically using DashMap's entry API
-        self.stats_cache
-            .entry(session_id)
-            .and_modify(|cached| cached.update(total_frames))
-            .or_insert_with(|| CachedSessionStats::new(total_frames));
-
-        total_frames
-    }
-
-    /// Invalidate stats cache for a session.
-    ///
-    /// Called when session is modified to ensure cache consistency.
-    fn invalidate_stats_cache(&self, session_id: &SessionId) {
-        self.stats_cache.remove(session_id);
     }
 
     /// Apply `f` to the stored session for `session_id` while holding the
@@ -248,10 +116,14 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         Ok(self.store.get(&session_id))
     }
 
+    async fn session_owner(&self, session_id: SessionId) -> DomainResult<Option<Principal>> {
+        Ok(self
+            .store
+            .read_with(&session_id, |session| session.owner().clone()))
+    }
+
     async fn save_session(&self, session: StreamSession) -> DomainResult<()> {
-        let session_id = session.id();
-        self.invalidate_stats_cache(&session_id);
-        self.store.insert(session_id, session);
+        self.store.insert(session.id(), session);
         Ok(())
     }
 
@@ -264,14 +136,10 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         source_data: JsonData,
         config: Option<StreamConfig>,
     ) -> DomainResult<(StreamId, Vec<DomainEvent>)> {
-        let result = self.atomic_session_update(session_id, |session| {
+        self.atomic_session_update(session_id, |session| {
             let stream_id = session.create_stream_with_config(source_data, config)?;
             Ok((stream_id, session.take_events().into_iter().collect()))
-        });
-        if result.is_ok() {
-            self.invalidate_stats_cache(&session_id);
-        }
-        result
+        })
     }
 
     /// Atomically start a stream, holding the `DashMap` shard lock for
@@ -282,14 +150,10 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         session_id: SessionId,
         stream_id: StreamId,
     ) -> DomainResult<Vec<DomainEvent>> {
-        let result = self.atomic_session_update(session_id, |session| {
+        self.atomic_session_update(session_id, |session| {
             session.start_stream(stream_id)?;
             Ok(session.take_events().into_iter().collect())
-        });
-        if result.is_ok() {
-            self.invalidate_stats_cache(&session_id);
-        }
-        result
+        })
     }
 
     /// Atomically complete a stream, holding the `DashMap` shard lock for
@@ -300,14 +164,10 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         session_id: SessionId,
         stream_id: StreamId,
     ) -> DomainResult<Vec<DomainEvent>> {
-        let result = self.atomic_session_update(session_id, |session| {
+        self.atomic_session_update(session_id, |session| {
             session.complete_stream(stream_id)?;
             Ok(session.take_events().into_iter().collect())
-        });
-        if result.is_ok() {
-            self.invalidate_stats_cache(&session_id);
-        }
-        result
+        })
     }
 
     /// Atomically cancel a stream under the same per-session lock as
@@ -317,49 +177,54 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         session_id: SessionId,
         stream_id: StreamId,
     ) -> DomainResult<Vec<DomainEvent>> {
-        let result = self.atomic_session_update(session_id, |session| {
+        self.atomic_session_update(session_id, |session| {
             session.cancel_stream(stream_id)?;
             Ok(session.take_events().into_iter().collect())
-        });
-        if result.is_ok() {
-            self.invalidate_stats_cache(&session_id);
-        }
-        result
+        })
     }
 
-    /// Plans the frames outside any lock, then holds the `DashMap` shard lock
-    /// only for the commit step (#457).
-    ///
-    /// Planning traverses the stream's full `source_data`, so doing it inside
-    /// the critical section would block every session on the same shard. Only
-    /// that one stream is copied out, not the session.
-    /// `source_data` never changes after stream creation, and the commit
-    /// re-checks the session and stream state.
-    async fn generate_stream_frames_atomic(
+    async fn begin_stream_delivery_atomic(
         &self,
         session_id: SessionId,
         stream_id: StreamId,
         priority_threshold: Priority,
         max_frames: std::num::NonZeroUsize,
-    ) -> DomainResult<(Vec<Frame>, Vec<DomainEvent>)> {
-        let stream = self
-            .store
-            .read_with(&session_id, |session| {
-                session.plannable_stream(stream_id).cloned()
-            })
-            .ok_or_else(|| {
-                DomainError::SessionNotFound(format!("Session {session_id} not found"))
-            })??;
-        let plan = stream.plan_frames(priority_threshold)?;
+    ) -> DomainResult<StreamDelivery> {
+        let claim = self.atomic_session_update(session_id, |session| {
+            session.claim_delivery(stream_id, Instant::now())
+        })?;
+        let epoch = claim.epoch();
+        let prepared = claim.prepare(priority_threshold, max_frames);
+        if prepared.is_err() {
+            self.store.update_with(&session_id, |session| {
+                session.abandon_delivery(stream_id, epoch);
+            });
+        }
+        prepared
+    }
 
-        let result = self.atomic_session_update(session_id, |session| {
-            let frames = session.commit_stream_frames(stream_id, plan, max_frames)?;
+    async fn complete_stream_delivery_atomic(
+        &self,
+        session_id: SessionId,
+        delivery: StreamDelivery,
+    ) -> DomainResult<Result<(Vec<Frame>, Vec<DomainEvent>), CompleteRejected>> {
+        let outcome = self.store.update_with(&session_id, |session| {
+            let frames = session.complete_delivery(delivery)?;
             Ok((frames, session.take_events().into_iter().collect()))
         });
-        if result.is_ok() {
-            self.invalidate_stats_cache(&session_id);
-        }
-        result
+        Ok(outcome.unwrap_or(Err(CompleteRejected::StreamNotDeliverable)))
+    }
+
+    async fn abandon_stream_delivery_atomic(
+        &self,
+        session_id: SessionId,
+        stream_id: StreamId,
+        epoch: DeliveryEpoch,
+    ) -> DomainResult<()> {
+        self.store.update_with(&session_id, |session| {
+            session.abandon_delivery(stream_id, epoch);
+        });
+        Ok(())
     }
 
     async fn stream_exists(
@@ -373,74 +238,30 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
             .unwrap_or(false))
     }
 
-    /// Atomically generate priority frames across every `Streaming` stream
-    /// in a session, holding the `DashMap` shard lock for `session_id` for
-    /// the full read-modify-write so a concurrent mutation of the same
-    /// session cannot lose an update (#457, #477). Extracts prioritized
-    /// patches for every stream outside any lock, then holds the `DashMap`
-    /// shard lock only for the commit step — same rationale and pattern as
-    /// [`Self::generate_stream_frames_atomic`], applied per stream
-    /// instead of to a single one. That commit step is proportional to the
-    /// total patches extracted across every `Streaming` stream, not to
-    /// `max_frames`/`batch_size` — see
-    /// [`StreamSession::commit_priority_frames`]'s docs. Streams that
-    /// transition out of `Streaming` between extraction and commit (e.g.
-    /// completed concurrently) are skipped rather than failing the whole
-    /// batch — see that same method's docs for why partial failure must not
-    /// propagate through this per-stream loop.
-    async fn batch_generate_frames_atomic(
-        &self,
-        session_id: SessionId,
-        priority_threshold: Priority,
-        max_frames: usize,
-    ) -> DomainResult<(Vec<Frame>, Vec<DomainEvent>)> {
-        let session = self.store.get(&session_id).ok_or_else(|| {
-            DomainError::SessionNotFound(format!("Session {session_id} not found"))
-        })?;
-        let extracted = session.extract_prioritized_patches_for_active_streams(priority_threshold);
-
-        let result = self.atomic_session_update(session_id, |session| {
-            let frames = session.commit_priority_frames(extracted, max_frames)?;
-            Ok((frames, session.take_events().into_iter().collect()))
-        });
-        if result.is_ok() {
-            self.invalidate_stats_cache(&session_id);
-        }
-        result
-    }
-
     /// Atomically close a session, holding the `DashMap` shard lock for
     /// `session_id` for the full read-modify-write so concurrent commands
     /// on the same session cannot lose an update (#457).
     async fn close_session_atomic(&self, session_id: SessionId) -> DomainResult<Vec<DomainEvent>> {
-        let result = self.atomic_session_update(session_id, |session| {
+        self.atomic_session_update(session_id, |session| {
             session.close()?;
             Ok(session.take_events().into_iter().collect())
-        });
-        if result.is_ok() {
-            self.invalidate_stats_cache(&session_id);
-        }
-        result
+        })
     }
 
     async fn remove_session(&self, session_id: SessionId) -> DomainResult<()> {
-        self.invalidate_stats_cache(&session_id);
         self.store.remove(&session_id);
         Ok(())
     }
 
-    /// Find all active sessions.
-    ///
-    /// # Consistency
-    ///
-    /// Results are weakly consistent. Sessions added or removed during query
-    /// execution may or may not be included. For authoritative checks, use
-    /// `session_exists()` or `find_session()` for single-session lookups.
-    async fn find_active_sessions(&self) -> DomainResult<Vec<StreamSession>> {
-        // Use bounded iteration for find_active_sessions too
-        let (sessions, _) =
-            self.store
-                .filter_limited(|s| s.is_active(), MAX_RESULTS_LIMIT, MAX_SCAN_LIMIT);
+    async fn find_sessions(
+        &self,
+        criteria: SessionQueryCriteria,
+    ) -> DomainResult<Vec<StreamSession>> {
+        let (sessions, _) = self.store.filter_limited(
+            |session| criteria.matches(session),
+            MAX_RESULTS_LIMIT,
+            MAX_SCAN_LIMIT,
+        );
         Ok(sessions)
     }
 
@@ -496,290 +317,16 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         })
     }
 
-    async fn get_session_health(
-        &self,
-        session_id: SessionId,
-    ) -> DomainResult<SessionHealthSnapshot> {
-        match self.store.get(&session_id) {
-            Some(session) => {
-                let health = session.health_check();
-
-                // Use cached stats to reduce iteration overhead (MEM-002)
-                let total_frames = self.get_cached_total_frames(&session);
-
-                // Calculate error rate from failed streams
-                let failed_streams = health.failed_streams as f64;
-                let total_streams = session.streams().len() as f64;
-                let error_rate = if total_streams > 0.0 {
-                    failed_streams / total_streams
-                } else {
-                    0.0
-                };
-
-                // Preallocate for known metrics count (MEM-001 fix)
-                let mut metrics = std::collections::HashMap::with_capacity(MAX_HEALTH_METRICS);
-                metrics.insert("active_streams".to_string(), health.active_streams as f64);
-                metrics.insert(
-                    "total_bytes".to_string(),
-                    session.stats().total_bytes as f64,
-                );
-                // Health monitoring wants a recency-sensitive signal, not the
-                // lifetime mean, so this reads the EMA field (#458). The key is
-                // named to match, so a consumer of both this snapshot and
-                // `GET /pjs/sessions/{id}/stats` (which serializes `SessionStats`
-                // verbatim) sees the same name for the same value instead of
-                // `avg_duration_ms` silently aliasing `recent_avg_duration_ms`.
-                metrics.insert(
-                    "recent_avg_duration_ms".to_string(),
-                    session.stats().recent_avg_duration_ms,
-                );
-
-                debug_assert!(
-                    metrics.len() <= MAX_HEALTH_METRICS,
-                    "Health metrics exceeded MAX_HEALTH_METRICS"
-                );
-
-                Ok(SessionHealthSnapshot {
-                    session_id,
-                    is_healthy: health.is_healthy,
-                    active_streams: health.active_streams,
-                    total_frames,
-                    last_activity: session.updated_at(),
-                    error_rate,
-                    metrics,
-                })
-            }
-            // ERR-001 fix: Return NotFound for non-existent sessions
-            None => Err(DomainError::SessionNotFound(format!(
-                "Session {} not found",
-                session_id
-            ))),
-        }
-    }
-
     #[inline]
     async fn session_exists(&self, session_id: SessionId) -> DomainResult<bool> {
         Ok(self.store.contains_key(&session_id))
     }
 }
 
-// ============================================================================
-// Stream Store
-// ============================================================================
-
-/// GAT-based in-memory implementation of StreamStoreGat
-#[derive(Debug, Clone, Default)]
-pub struct GatInMemoryStreamStore {
-    store: StreamStore,
-}
-
-impl GatInMemoryStreamStore {
-    /// Create an empty in-memory stream store.
-    pub fn new() -> Self {
-        Self {
-            store: StreamStore::new(),
-        }
-    }
-
-    /// Get number of stored streams
-    pub fn stream_count(&self) -> usize {
-        self.store.count()
-    }
-
-    /// Clear all streams (for testing)
-    pub fn clear(&self) {
-        self.store.clear();
-    }
-
-    /// Get all stream IDs (for testing)
-    pub fn all_stream_ids(&self) -> Vec<StreamId> {
-        self.store.all_keys()
-    }
-
-    /// Helper: Check if stream matches filter criteria
-    fn matches_stream_filter(
-        stream: &Stream,
-        session_id: SessionId,
-        filter: &StreamFilter,
-    ) -> bool {
-        // First check session membership
-        if stream.session_id() != session_id {
-            return false;
-        }
-
-        // Apply status filter
-        if let Some(statuses) = filter.statuses()
-            && !statuses.as_slice().contains(stream.state())
-        {
-            return false;
-        }
-
-        // Apply time filter
-        if let Some(after) = filter.created_after()
-            && stream.created_at() < after
-        {
-            return false;
-        }
-
-        // Apply has_frames filter
-        if let Some(presence) = filter.has_frames() {
-            let has_frames = stream.stats().total_frames > 0;
-            if has_frames != (presence == FramePresence::WithFrames) {
-                return false;
-            }
-        }
-
-        true
-    }
-}
-
-impl StreamStoreGat for GatInMemoryStreamStore {
-    async fn store_stream(&self, stream: Stream) -> DomainResult<()> {
-        self.store.insert(stream.id(), stream);
-        Ok(())
-    }
-
-    async fn get_stream(&self, stream_id: StreamId) -> DomainResult<Option<Stream>> {
-        Ok(self.store.get(&stream_id))
-    }
-
-    async fn delete_stream(&self, stream_id: StreamId) -> DomainResult<()> {
-        self.store.remove(&stream_id);
-        Ok(())
-    }
-
-    /// List all streams for a session.
-    ///
-    /// # Consistency
-    ///
-    /// Results are weakly consistent. Streams added or removed during iteration
-    /// may or may not be included. For authoritative checks, use `get_stream()`
-    /// for single-stream lookups.
-    async fn list_streams_for_session(&self, session_id: SessionId) -> DomainResult<Vec<Stream>> {
-        // Use bounded iteration for DOS protection
-        let (streams, _) = self.store.filter_limited(
-            |s| s.session_id() == session_id,
-            MAX_RESULTS_LIMIT,
-            MAX_SCAN_LIMIT,
-        );
-        Ok(streams)
-    }
-
-    /// Find streams matching filter criteria.
-    ///
-    /// # Consistency
-    ///
-    /// Results are weakly consistent. Streams added or removed during iteration
-    /// may or may not be included. For authoritative checks, use `get_stream()`
-    /// for single-stream lookups.
-    async fn find_streams_by_session(
-        &self,
-        session_id: SessionId,
-        filter: StreamFilter,
-    ) -> DomainResult<Vec<Stream>> {
-        // DOS-002 fix: Use bounded iteration
-        let (streams, _) = self.store.filter_limited(
-            |stream| Self::matches_stream_filter(stream, session_id, &filter),
-            MAX_RESULTS_LIMIT,
-            MAX_SCAN_LIMIT,
-        );
-
-        Ok(streams)
-    }
-
-    async fn update_stream_status(
-        &self,
-        stream_id: StreamId,
-        transition: StreamTransition,
-    ) -> DomainResult<()> {
-        // ERR-001 fix: Return NotFound for missing streams
-        match self
-            .store
-            .update_with(&stream_id, |stream| match transition {
-                StreamTransition::Start => stream.start_streaming(),
-                StreamTransition::Complete => stream.complete(),
-                StreamTransition::Fail { reason } => stream.fail(reason),
-                StreamTransition::Cancel => stream.cancel(),
-            }) {
-            Some(result) => result,
-            None => Err(DomainError::StreamNotFound(format!(
-                "Stream {} not found",
-                stream_id
-            ))),
-        }
-    }
-
-    async fn get_stream_statistics(&self, stream_id: StreamId) -> DomainResult<StreamStatistics> {
-        match self.store.get(&stream_id) {
-            Some(stream) => {
-                let stats = stream.stats();
-
-                // Build PriorityDistribution from stream stats with saturating casts
-                let high_frames = if stats.average_frame_size > 0.0 {
-                    // Saturating cast: clamp to u64::MAX to prevent overflow
-                    let ratio = stats.high_priority_bytes as f64 / stats.average_frame_size;
-                    saturating_f64_to_u64(ratio)
-                } else {
-                    0
-                };
-
-                let priority_dist = PriorityDistribution {
-                    critical_frames: stats.skeleton_frames
-                        + stats.complete_frames
-                        + stats.error_frames,
-                    high_frames,
-                    medium_frames: 0, // Would need to track in StreamStats
-                    low_frames: 0,
-                    background_frames: 0,
-                };
-
-                Ok(StreamStatistics {
-                    total_frames: stats.total_frames,
-                    total_bytes: stats.total_bytes,
-                    priority_distribution: priority_dist,
-                    avg_frame_size: stats.average_frame_size,
-                    creation_time: stream.created_at(),
-                    completion_time: stream.completed_at(),
-                    processing_duration: stream.duration().map(|d| {
-                        std::time::Duration::from_millis(d.as_millis().try_into().unwrap_or(0))
-                    }),
-                })
-            }
-            // ERR-001 fix: Return NotFound for non-existent streams
-            None => Err(DomainError::StreamNotFound(format!(
-                "Stream {} not found",
-                stream_id
-            ))),
-        }
-    }
-}
-
-// ============================================================================
-// Helper Functions
-// ============================================================================
-
-/// Safely convert f64 to u64 with saturation at u64::MAX.
-///
-/// Handles edge cases:
-/// - Negative values → 0
-/// - NaN → 0
-/// - Infinity → u64::MAX
-/// - Values > u64::MAX → u64::MAX
-#[inline]
-fn saturating_f64_to_u64(value: f64) -> u64 {
-    if value.is_nan() || value < 0.0 {
-        0
-    } else if value >= u64::MAX as f64 {
-        u64::MAX
-    } else {
-        value as u64
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::entities::stream::StreamState;
+    use crate::domain::ports::OwnerFilter;
     use crate::domain::{
         aggregates::stream_session::{MaxConcurrentStreams, SessionConfig},
         entities::stream::StreamConfig,
@@ -788,25 +335,6 @@ mod tests {
     use core::assert_matches;
     use jiff::{SignedDuration, Timestamp};
     use std::collections::HashMap;
-
-    // ===== Helper function tests =====
-
-    #[test]
-    fn test_saturating_f64_to_u64_normal_values() {
-        assert_eq!(saturating_f64_to_u64(0.0), 0);
-        assert_eq!(saturating_f64_to_u64(1.5), 1);
-        assert_eq!(saturating_f64_to_u64(100.9), 100);
-        assert_eq!(saturating_f64_to_u64(1_000_000.0), 1_000_000);
-    }
-
-    #[test]
-    fn test_saturating_f64_to_u64_edge_cases() {
-        assert_eq!(saturating_f64_to_u64(f64::NAN), 0);
-        assert_eq!(saturating_f64_to_u64(f64::NEG_INFINITY), 0);
-        assert_eq!(saturating_f64_to_u64(-1.0), 0);
-        assert_eq!(saturating_f64_to_u64(f64::INFINITY), u64::MAX);
-        assert_eq!(saturating_f64_to_u64(1e20), u64::MAX);
-    }
 
     // ===== Basic CRUD Tests =====
 
@@ -828,15 +356,6 @@ mod tests {
         assert!(not_found.is_none());
     }
 
-    #[tokio::test]
-    async fn test_gat_store_crud() {
-        let store = GatInMemoryStreamStore::new();
-
-        assert_eq!(store.stream_count(), 0);
-        store.clear();
-        assert_eq!(store.stream_count(), 0);
-    }
-
     // ===== StreamRepositoryGat Tests: find_sessions_by_criteria =====
 
     #[tokio::test]
@@ -844,7 +363,7 @@ mod tests {
         let repo = GatInMemoryStreamRepository::new();
 
         // Empty criteria should return all sessions
-        let criteria = SessionQueryCriteria::default();
+        let criteria = SessionQueryCriteria::new(OwnerFilter::Any);
         let pagination = SessionPagination::default();
 
         let result = repo
@@ -872,7 +391,7 @@ mod tests {
         repo.save_session(inactive_session).await.unwrap();
 
         // Filter by Active state
-        let criteria = SessionQueryCriteria::builder()
+        let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
             .states(vec![crate::domain::events::SessionState::Active])
             .build()
             .unwrap();
@@ -898,7 +417,7 @@ mod tests {
 
         // Filter by time range - should find the session
         let now = Timestamp::now();
-        let criteria = SessionQueryCriteria::builder()
+        let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
             .created_after(now - SignedDuration::from_hours(1))
             .created_before(now + SignedDuration::from_hours(1))
             .build()
@@ -913,7 +432,7 @@ mod tests {
         assert_eq!(result.total_count, 1);
 
         // Filter by future time range - should find nothing
-        let criteria_future = SessionQueryCriteria::builder()
+        let criteria_future = SessionQueryCriteria::builder(OwnerFilter::Any)
             .created_after(now + SignedDuration::from_hours(1))
             .build()
             .unwrap();
@@ -947,7 +466,7 @@ mod tests {
         repo.save_session(session_no_streams).await.unwrap();
 
         // Filter by min_stream_count
-        let criteria = SessionQueryCriteria::builder()
+        let criteria = SessionQueryCriteria::builder(OwnerFilter::Any)
             .min_stream_count(2)
             .build()
             .unwrap();
@@ -960,7 +479,7 @@ mod tests {
         assert_eq!(result.sessions[0].id(), session_with_streams_id);
 
         // Filter by max_stream_count
-        let criteria_max = SessionQueryCriteria::builder()
+        let criteria_max = SessionQueryCriteria::builder(OwnerFilter::Any)
             .max_stream_count(1)
             .build()
             .unwrap();
@@ -987,7 +506,7 @@ mod tests {
         let pagination = SessionPagination::new(2, 2).unwrap();
 
         let result = repo
-            .find_sessions_by_criteria(SessionQueryCriteria::default(), pagination)
+            .find_sessions_by_criteria(SessionQueryCriteria::new(OwnerFilter::Any), pagination)
             .await
             .unwrap();
 
@@ -1028,7 +547,7 @@ mod tests {
             .with_sort(SessionSortField::StreamCount, SortOrder::Descending);
 
         let result = repo
-            .find_sessions_by_criteria(SessionQueryCriteria::default(), pagination)
+            .find_sessions_by_criteria(SessionQueryCriteria::new(OwnerFilter::Any), pagination)
             .await
             .unwrap();
 
@@ -1082,7 +601,7 @@ mod tests {
 
         let ascending = repo
             .find_sessions_by_criteria(
-                SessionQueryCriteria::default(),
+                SessionQueryCriteria::new(OwnerFilter::Any),
                 SessionPagination::new(0, 50)
                     .unwrap()
                     .with_sort(SessionSortField::CreatedAt, SortOrder::Ascending),
@@ -1094,7 +613,7 @@ mod tests {
 
         let descending = repo
             .find_sessions_by_criteria(
-                SessionQueryCriteria::default(),
+                SessionQueryCriteria::new(OwnerFilter::Any),
                 SessionPagination::new(0, 50)
                     .unwrap()
                     .with_sort(SessionSortField::CreatedAt, SortOrder::Descending),
@@ -1131,7 +650,7 @@ mod tests {
 
         let ascending = repo
             .find_sessions_by_criteria(
-                SessionQueryCriteria::default(),
+                SessionQueryCriteria::new(OwnerFilter::Any),
                 SessionPagination::new(0, 50)
                     .unwrap()
                     .with_sort(SessionSortField::UpdatedAt, SortOrder::Ascending),
@@ -1143,7 +662,7 @@ mod tests {
 
         let descending = repo
             .find_sessions_by_criteria(
-                SessionQueryCriteria::default(),
+                SessionQueryCriteria::new(OwnerFilter::Any),
                 SessionPagination::new(0, 50)
                     .unwrap()
                     .with_sort(SessionSortField::UpdatedAt, SortOrder::Descending),
@@ -1191,7 +710,7 @@ mod tests {
 
         let ascending = repo
             .find_sessions_by_criteria(
-                SessionQueryCriteria::default(),
+                SessionQueryCriteria::new(OwnerFilter::Any),
                 SessionPagination::new(0, 50)
                     .unwrap()
                     .with_sort(SessionSortField::TotalBytes, SortOrder::Ascending),
@@ -1203,7 +722,7 @@ mod tests {
 
         let descending = repo
             .find_sessions_by_criteria(
-                SessionQueryCriteria::default(),
+                SessionQueryCriteria::new(OwnerFilter::Any),
                 SessionPagination::new(0, 50)
                     .unwrap()
                     .with_sort(SessionSortField::TotalBytes, SortOrder::Descending),
@@ -1212,57 +731,6 @@ mod tests {
             .unwrap();
         assert_eq!(descending.sessions[0].id(), heavy_id);
         assert_eq!(descending.sessions[1].id(), empty_id);
-    }
-
-    // ===== StreamRepositoryGat Tests: get_session_health =====
-
-    #[tokio::test]
-    async fn test_get_session_health_existing() {
-        let repo = GatInMemoryStreamRepository::new();
-
-        let mut session = StreamSession::new(SessionConfig::default());
-        session.activate().unwrap();
-        let session_id = session.id();
-        repo.save_session(session).await.unwrap();
-
-        let health = repo.get_session_health(session_id).await.unwrap();
-
-        assert_eq!(health.session_id, session_id);
-        assert!(health.is_healthy);
-        assert_eq!(health.active_streams, 0);
-        assert!(health.error_rate == 0.0);
-    }
-
-    #[tokio::test]
-    async fn test_get_session_health_returns_not_found() {
-        let repo = GatInMemoryStreamRepository::new();
-
-        let missing_session_id = SessionId::new();
-        let result = repo.get_session_health(missing_session_id).await;
-
-        assert!(result.is_err());
-        assert_matches!(result.unwrap_err(), DomainError::SessionNotFound(_));
-    }
-
-    #[tokio::test]
-    async fn test_get_session_health_uses_cache() {
-        let repo = GatInMemoryStreamRepository::new();
-
-        let mut session = StreamSession::new(SessionConfig::default());
-        session.activate().unwrap();
-        let session_id = session.id();
-        repo.save_session(session).await.unwrap();
-
-        // First call computes and caches
-        let health1 = repo.get_session_health(session_id).await.unwrap();
-        assert_eq!(health1.total_frames, 0);
-
-        // Second call should use cache
-        let health2 = repo.get_session_health(session_id).await.unwrap();
-        assert_eq!(health2.total_frames, 0);
-
-        // Cache should exist
-        assert!(repo.stats_cache.contains_key(&session_id));
     }
 
     // ===== StreamRepositoryGat Tests: session_exists =====
@@ -1290,341 +758,6 @@ mod tests {
         assert!(!exists);
     }
 
-    // ===== StreamStoreGat Tests: find_streams_by_session =====
-
-    #[tokio::test]
-    async fn test_find_streams_by_session_empty() {
-        let store = GatInMemoryStreamStore::new();
-
-        let session_id = SessionId::new();
-        let filter = StreamFilter::default();
-
-        let result = store
-            .find_streams_by_session(session_id, filter)
-            .await
-            .unwrap();
-
-        assert!(result.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_find_streams_by_session_status_filter() {
-        let store = GatInMemoryStreamStore::new();
-
-        let session_id = SessionId::new();
-
-        // Create a stream in Preparing state
-        let stream = Stream::new(
-            session_id,
-            JsonData::String("test".to_string()),
-            StreamConfig::default(),
-        );
-        let stream_id = stream.id();
-        store.store_stream(stream).await.unwrap();
-
-        // Filter by Created status (matches Preparing state)
-        let filter = StreamFilter::builder()
-            .statuses(vec![StreamState::Preparing])
-            .build()
-            .unwrap();
-
-        let result = store
-            .find_streams_by_session(session_id, filter)
-            .await
-            .unwrap();
-
-        assert_eq!(result.len(), 1);
-        assert_eq!(result[0].id(), stream_id);
-
-        // Filter by Active status (should not match Preparing)
-        let filter_active = StreamFilter::builder()
-            .statuses(vec![StreamState::Streaming])
-            .build()
-            .unwrap();
-
-        let result_active = store
-            .find_streams_by_session(session_id, filter_active)
-            .await
-            .unwrap();
-
-        assert!(result_active.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_find_streams_by_session_time_filter() {
-        let store = GatInMemoryStreamStore::new();
-
-        let session_id = SessionId::new();
-        let stream = Stream::new(
-            session_id,
-            JsonData::String("test".to_string()),
-            StreamConfig::default(),
-        );
-        store.store_stream(stream).await.unwrap();
-
-        let now = Timestamp::now();
-
-        // Filter by created_after in the past - should find stream
-        let filter = StreamFilter::builder()
-            .created_after(now - SignedDuration::from_hours(1))
-            .build()
-            .unwrap();
-
-        let result = store
-            .find_streams_by_session(session_id, filter)
-            .await
-            .unwrap();
-        assert_eq!(result.len(), 1);
-
-        // Filter by created_after in the future - should find nothing
-        let filter_future = StreamFilter::builder()
-            .created_after(now + SignedDuration::from_hours(1))
-            .build()
-            .unwrap();
-
-        let result_future = store
-            .find_streams_by_session(session_id, filter_future)
-            .await
-            .unwrap();
-        assert!(result_future.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_find_streams_by_session_has_frames() {
-        let store = GatInMemoryStreamStore::new();
-
-        let session_id = SessionId::new();
-        let stream = Stream::new(
-            session_id,
-            JsonData::String("test".to_string()),
-            StreamConfig::default(),
-        );
-        store.store_stream(stream).await.unwrap();
-
-        // Filter by has_frames = false (new stream has no frames)
-        let filter = StreamFilter::builder()
-            .has_frames(FramePresence::WithoutFrames)
-            .build()
-            .unwrap();
-
-        let result = store
-            .find_streams_by_session(session_id, filter)
-            .await
-            .unwrap();
-        assert_eq!(result.len(), 1);
-
-        // Filter by has_frames = true (should find nothing)
-        let filter_with_frames = StreamFilter::builder()
-            .has_frames(FramePresence::WithFrames)
-            .build()
-            .unwrap();
-
-        let result_with_frames = store
-            .find_streams_by_session(session_id, filter_with_frames)
-            .await
-            .unwrap();
-        assert!(result_with_frames.is_empty());
-    }
-
-    // ===== StreamStoreGat Tests: update_stream_status =====
-
-    #[tokio::test]
-    async fn test_update_stream_status_to_active() {
-        let store = GatInMemoryStreamStore::new();
-
-        let session_id = SessionId::new();
-        let stream = Stream::new(
-            session_id,
-            JsonData::String("test".to_string()),
-            StreamConfig::default(),
-        );
-        let stream_id = stream.id();
-        store.store_stream(stream).await.unwrap();
-
-        store
-            .update_stream_status(stream_id, StreamTransition::Start)
-            .await
-            .unwrap();
-
-        let updated = store.get_stream(stream_id).await.unwrap().unwrap();
-        assert_matches!(updated.state(), StreamState::Streaming);
-    }
-
-    #[tokio::test]
-    async fn test_update_stream_status_to_completed() {
-        let store = GatInMemoryStreamStore::new();
-
-        let session_id = SessionId::new();
-        let mut stream = Stream::new(
-            session_id,
-            JsonData::String("test".to_string()),
-            StreamConfig::default(),
-        );
-        stream.start_streaming().unwrap(); // Must be streaming to complete
-        let stream_id = stream.id();
-        store.store_stream(stream).await.unwrap();
-
-        store
-            .update_stream_status(stream_id, StreamTransition::Complete)
-            .await
-            .unwrap();
-
-        let updated = store.get_stream(stream_id).await.unwrap().unwrap();
-        assert_matches!(updated.state(), StreamState::Completed);
-    }
-
-    #[tokio::test]
-    async fn test_update_stream_status_returns_not_found() {
-        let store = GatInMemoryStreamStore::new();
-
-        let missing_stream_id = StreamId::new();
-
-        let result = store
-            .update_stream_status(missing_stream_id, StreamTransition::Start)
-            .await;
-
-        assert!(result.is_err());
-        assert_matches!(result.unwrap_err(), DomainError::StreamNotFound(_));
-    }
-
-    #[tokio::test]
-    async fn test_update_stream_status_fail_stores_reason_verbatim() {
-        let store = GatInMemoryStreamStore::new();
-        let stream = Stream::new(
-            SessionId::new(),
-            JsonData::String("test".to_string()),
-            StreamConfig::default(),
-        );
-        let stream_id = stream.id();
-        store.store_stream(stream).await.unwrap();
-
-        store
-            .update_stream_status(
-                stream_id,
-                StreamTransition::Fail {
-                    reason: "upstream reset".to_string(),
-                },
-            )
-            .await
-            .unwrap();
-
-        let updated = store.get_stream(stream_id).await.unwrap().unwrap();
-        assert_matches!(updated.state(), StreamState::Failed);
-        assert_eq!(updated.failure_reason(), Some("upstream reset"));
-    }
-
-    #[tokio::test]
-    async fn test_update_stream_status_cancel_active_stream() {
-        let store = GatInMemoryStreamStore::new();
-        let stream = Stream::new(
-            SessionId::new(),
-            JsonData::String("test".to_string()),
-            StreamConfig::default(),
-        );
-        let stream_id = stream.id();
-        store.store_stream(stream).await.unwrap();
-
-        store
-            .update_stream_status(stream_id, StreamTransition::Cancel)
-            .await
-            .unwrap();
-
-        let updated = store.get_stream(stream_id).await.unwrap().unwrap();
-        assert_matches!(updated.state(), StreamState::Cancelled);
-    }
-
-    #[tokio::test]
-    async fn test_update_stream_status_complete_requires_streaming() {
-        let store = GatInMemoryStreamStore::new();
-        let stream = Stream::new(
-            SessionId::new(),
-            JsonData::String("test".to_string()),
-            StreamConfig::default(),
-        );
-        let stream_id = stream.id();
-        store.store_stream(stream).await.unwrap();
-
-        let result = store
-            .update_stream_status(stream_id, StreamTransition::Complete)
-            .await;
-
-        assert_matches!(result.unwrap_err(), DomainError::InvalidStateTransition(_));
-    }
-
-    #[tokio::test]
-    async fn test_find_streams_by_session_filters_by_failed_state() {
-        let store = GatInMemoryStreamStore::new();
-        let session_id = SessionId::new();
-        let failed = Stream::new(
-            session_id,
-            JsonData::String("a".to_string()),
-            StreamConfig::default(),
-        );
-        let failed_id = failed.id();
-        let preparing = Stream::new(
-            session_id,
-            JsonData::String("b".to_string()),
-            StreamConfig::default(),
-        );
-        store.store_stream(failed).await.unwrap();
-        store.store_stream(preparing).await.unwrap();
-        store
-            .update_stream_status(
-                failed_id,
-                StreamTransition::Fail {
-                    reason: "x".to_string(),
-                },
-            )
-            .await
-            .unwrap();
-
-        let filter = StreamFilter::builder()
-            .statuses(vec![StreamState::Failed])
-            .build()
-            .unwrap();
-        let found = store
-            .find_streams_by_session(session_id, filter)
-            .await
-            .unwrap();
-
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].id(), failed_id);
-    }
-
-    // ===== StreamStoreGat Tests: get_stream_statistics =====
-
-    #[tokio::test]
-    async fn test_get_stream_statistics_existing() {
-        let store = GatInMemoryStreamStore::new();
-
-        let session_id = SessionId::new();
-        let stream = Stream::new(
-            session_id,
-            JsonData::String("test".to_string()),
-            StreamConfig::default(),
-        );
-        let stream_id = stream.id();
-        store.store_stream(stream).await.unwrap();
-
-        let stats = store.get_stream_statistics(stream_id).await.unwrap();
-
-        assert_eq!(stats.total_frames, 0);
-        assert_eq!(stats.total_bytes, 0);
-        assert!(stats.completion_time.is_none());
-        assert!(stats.processing_duration.is_none());
-    }
-
-    #[tokio::test]
-    async fn test_get_stream_statistics_returns_not_found() {
-        let store = GatInMemoryStreamStore::new();
-
-        let missing_stream_id = StreamId::new();
-        let result = store.get_stream_statistics(missing_stream_id).await;
-
-        assert!(result.is_err());
-        assert_matches!(result.unwrap_err(), DomainError::StreamNotFound(_));
-    }
-
     // ===== Bounded iteration tests =====
 
     #[tokio::test]
@@ -1641,7 +774,7 @@ mod tests {
 
         let result = repo
             .find_sessions_by_criteria(
-                SessionQueryCriteria::default(),
+                SessionQueryCriteria::new(OwnerFilter::Any),
                 SessionPagination::default(),
             )
             .await
@@ -1652,7 +785,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_find_active_sessions_uses_bounded_iteration() {
+    async fn test_find_sessions_returns_matching_sessions() {
         let repo = GatInMemoryStreamRepository::new();
 
         for _ in 0..5 {
@@ -1661,64 +794,11 @@ mod tests {
             repo.save_session(session).await.unwrap();
         }
 
-        let sessions = repo.find_active_sessions().await.unwrap();
+        let sessions = repo
+            .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
+            .await
+            .unwrap();
         assert_eq!(sessions.len(), 5);
-    }
-
-    #[tokio::test]
-    async fn test_list_streams_for_session_uses_bounded_iteration() {
-        let store = GatInMemoryStreamStore::new();
-        let session_id = SessionId::new();
-
-        for _ in 0..5 {
-            let stream = Stream::new(
-                session_id,
-                JsonData::String("test".to_string()),
-                StreamConfig::default(),
-            );
-            store.store_stream(stream).await.unwrap();
-        }
-
-        let streams = store.list_streams_for_session(session_id).await.unwrap();
-        assert_eq!(streams.len(), 5);
-    }
-
-    // ===== Stats cache tests =====
-
-    #[tokio::test]
-    async fn test_stats_cache_invalidated_on_save() {
-        let repo = GatInMemoryStreamRepository::new();
-
-        let mut session = StreamSession::new(SessionConfig::default());
-        session.activate().unwrap();
-        let session_id = session.id();
-        repo.save_session(session.clone()).await.unwrap();
-
-        // Get health to populate cache
-        let _ = repo.get_session_health(session_id).await.unwrap();
-        assert!(repo.stats_cache.contains_key(&session_id));
-
-        // Save again should invalidate cache
-        repo.save_session(session).await.unwrap();
-        // Note: The new save creates a new cache entry, but the invalidation happens first
-    }
-
-    #[tokio::test]
-    async fn test_stats_cache_invalidated_on_remove() {
-        let repo = GatInMemoryStreamRepository::new();
-
-        let mut session = StreamSession::new(SessionConfig::default());
-        session.activate().unwrap();
-        let session_id = session.id();
-        repo.save_session(session).await.unwrap();
-
-        // Get health to populate cache
-        let _ = repo.get_session_health(session_id).await.unwrap();
-        assert!(repo.stats_cache.contains_key(&session_id));
-
-        // Remove should invalidate cache
-        repo.remove_session(session_id).await.unwrap();
-        assert!(!repo.stats_cache.contains_key(&session_id));
     }
 
     // ===== complete_stream_atomic concurrency tests (#457, #458) =====
@@ -1936,11 +1016,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_generate_stream_frames_atomic_returns_session_not_found() {
+    async fn test_begin_stream_delivery_atomic_returns_session_not_found() {
         let repo = GatInMemoryStreamRepository::new();
 
         let result = repo
-            .generate_stream_frames_atomic(
+            .begin_stream_delivery_atomic(
                 SessionId::new(),
                 StreamId::new(),
                 Priority::HIGH,
@@ -1952,7 +1032,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_generate_stream_frames_atomic_generates_frames_and_updates_stats() {
+    async fn test_stream_delivery_commits_frames_and_events() {
         let repo = GatInMemoryStreamRepository::new();
 
         let mut session = StreamSession::new(SessionConfig::default());
@@ -1968,14 +1048,19 @@ mod tests {
         let _ = session.take_events();
         repo.save_session(session).await.unwrap();
 
-        let (frames, events) = repo
-            .generate_stream_frames_atomic(
+        let delivery = repo
+            .begin_stream_delivery_atomic(
                 session_id,
                 stream_id,
                 Priority::BACKGROUND,
                 std::num::NonZeroUsize::new(16).unwrap(),
             )
             .await
+            .unwrap();
+        let (frames, events) = repo
+            .complete_stream_delivery_atomic(session_id, delivery)
+            .await
+            .unwrap()
             .unwrap();
 
         assert!(!frames.is_empty());
@@ -2010,210 +1095,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_health_total_frames_survives_stream_eviction() {
-        let repo = GatInMemoryStreamRepository::new();
-        let mut session = StreamSession::new(SessionConfig::default());
-        session.activate().unwrap();
-        let session_id = session.id();
-        let first = session.create_stream(JsonData::Bool(true)).unwrap();
-        session.start_stream(first).unwrap();
-        let plan = session
-            .plan_stream_frames(first, Priority::BACKGROUND)
-            .unwrap();
-        let frames = session
-            .commit_stream_frames(first, plan, std::num::NonZeroUsize::MIN)
-            .unwrap();
-        for _ in 0..crate::domain::config::MAX_FINISHED_STREAMS_PER_SESSION {
-            let id = session.create_stream(JsonData::Null).unwrap();
-            session.cancel_stream(id).unwrap();
-        }
-        assert!(session.stream(first).is_none());
-        repo.save_session(session).await.unwrap();
-
-        let health = repo.get_session_health(session_id).await.unwrap();
-
-        assert_eq!(health.total_frames, frames.len() as u64);
-    }
-
-    // ===== batch_generate_frames_atomic tests (#477) =====
-
-    #[tokio::test]
-    async fn test_batch_generate_frames_atomic_returns_session_not_found() {
-        let repo = GatInMemoryStreamRepository::new();
-
-        let result = repo
-            .batch_generate_frames_atomic(SessionId::new(), Priority::BACKGROUND, 10)
-            .await;
-
-        assert_matches!(result.unwrap_err(), DomainError::SessionNotFound(_));
-    }
-
-    #[tokio::test]
-    async fn test_batch_generate_frames_atomic_generates_frames_and_updates_stats() {
-        let repo = GatInMemoryStreamRepository::new();
-
-        let mut session = StreamSession::new(SessionConfig::default());
-        session.activate().unwrap();
-        let session_id = session.id();
-        let source_data: JsonData = serde_json::json!({
-            "id": "abc",
-            "items": [1, 2, 3, 4, 5]
-        })
-        .into();
-        let stream_id = session.create_stream(source_data).unwrap();
-        session.start_stream(stream_id).unwrap();
-        let _ = session.take_events();
-        repo.save_session(session).await.unwrap();
-
-        let (frames, events) = repo
-            .batch_generate_frames_atomic(session_id, Priority::BACKGROUND, 16)
-            .await
-            .unwrap();
-
-        assert!(!frames.is_empty());
-        assert_eq!(events.len(), 1); // FramesBatched
-
-        let session = repo.find_session(session_id).await.unwrap().unwrap();
-        assert_eq!(session.stats().total_frames, frames.len() as u64);
-        assert!(session.stats().total_bytes > 0);
-    }
-
-    /// Regression test for #498: `batch_generate_frames_atomic`'s
-    /// `priority_threshold` parameter must actually reach and filter
-    /// `StreamSession::extract_prioritized_patches_for_active_streams`, not
-    /// be silently replaced by a hardcoded `Priority::BACKGROUND` — every
-    /// other test in this module above passes `Priority::BACKGROUND`
-    /// itself, which would pass even with the parameter fully ignored. This
-    /// exercises the real `GatInMemoryStreamRepository` adapter, not the
-    /// `StreamRepositoryGat` test mocks. `"logs"` is heuristically
-    /// classified `BACKGROUND` (see `services::priority`), so a `HIGH`
-    /// threshold must drop it entirely.
-    #[tokio::test]
-    async fn test_batch_generate_frames_atomic_priority_threshold_filters_low_priority_patches() {
-        let repo = GatInMemoryStreamRepository::new();
-
-        let mut session = StreamSession::new(SessionConfig::default());
-        session.activate().unwrap();
-        let session_id = session.id();
-        let source_data: JsonData = serde_json::json!({"logs": "background noise"}).into();
-        let stream_id = session.create_stream(source_data).unwrap();
-        session.start_stream(stream_id).unwrap();
-        let _ = session.take_events();
-        repo.save_session(session).await.unwrap();
-
-        let (frames, _events) = repo
-            .batch_generate_frames_atomic(session_id, Priority::HIGH, 16)
-            .await
-            .unwrap();
-
-        assert!(
-            frames.is_empty(),
-            "a HIGH priority_threshold must filter out the BACKGROUND-priority \
-             `logs` patch instead of falling back to Priority::BACKGROUND"
-        );
-    }
-
-    /// Regression test for #477: a `Preparing` stream (created but never
-    /// started) alongside a `Streaming` one must not abort the whole batch
-    /// through the atomic repository call — mirrors
-    /// `StreamSession::test_create_priority_frames_skips_preparing_stream_without_erroring`
-    /// at the repository layer, where the extraction happens on a pre-lock
-    /// snapshot and the commit happens inside `atomic_session_update`.
-    #[tokio::test]
-    async fn test_batch_generate_frames_atomic_skips_preparing_stream() {
-        let repo = GatInMemoryStreamRepository::new();
-
-        let mut session = StreamSession::new(SessionConfig::default());
-        session.activate().unwrap();
-        let session_id = session.id();
-        let streaming_source: JsonData = serde_json::json!({"a": 1, "b": 2}).into();
-        let streaming_id = session.create_stream(streaming_source).unwrap();
-        session.start_stream(streaming_id).unwrap();
-        // Left in `Preparing` — never started.
-        let _preparing_id = session
-            .create_stream(serde_json::json!({"c": 3}).into())
-            .unwrap();
-        let _ = session.take_events();
-        repo.save_session(session).await.unwrap();
-
-        let (frames, events) = repo
-            .batch_generate_frames_atomic(session_id, Priority::BACKGROUND, 16)
-            .await
-            .unwrap();
-
-        assert!(!frames.is_empty());
-        assert!(frames.iter().all(|f| f.stream_id() == streaming_id));
-        assert_eq!(events.len(), 1); // FramesBatched
-
-        let session = repo.find_session(session_id).await.unwrap().unwrap();
-        assert_eq!(session.stats().total_frames, frames.len() as u64);
-    }
-
-    // Same rationale as `test_complete_stream_atomic_concurrent_calls_lose_no_update`:
-    // a real multi-thread runtime plus a `Barrier` is required to force genuine
-    // concurrent entry into `update_with`, since a `current_thread` runtime would
-    // let a racy load-mutate-save implementation pass too.
-    //
-    // `create_priority_frames` is content-idempotent (see `SessionStats::total_bytes`
-    // doc): every call re-derives the same frames from `source_data` rather than
-    // consuming it, so each of the `N` concurrent calls below is guaranteed to
-    // return exactly `max_frames` frames regardless of ordering. What a
-    // load-mutate-save race would lose is the `SessionStats` bookkeeping
-    // (#457/#477) — so the invariant under test is that `total_frames` sums
-    // every call's contribution rather than dropping some of them.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn test_batch_generate_frames_atomic_concurrent_calls_lose_no_update() {
-        use std::sync::Arc;
-
-        let repo = Arc::new(GatInMemoryStreamRepository::new());
-
-        const N: usize = 50;
-        const MAX_FRAMES: usize = 2;
-
-        let mut session = StreamSession::new(SessionConfig::default());
-        session.activate().unwrap();
-        let session_id = session.id();
-        let source_data: JsonData = serde_json::json!({
-            "id": "abc",
-            "name": "Alice",
-            "items": [1, 2, 3]
-        })
-        .into();
-        let stream_id = session.create_stream(source_data).unwrap();
-        session.start_stream(stream_id).unwrap();
-        let _ = session.take_events();
-        repo.save_session(session).await.unwrap();
-
-        let barrier = Arc::new(tokio::sync::Barrier::new(N));
-        let handles: Vec<_> = (0..N)
-            .map(|_| {
-                let repo = Arc::clone(&repo);
-                let barrier = Arc::clone(&barrier);
-                tokio::spawn(async move {
-                    barrier.wait().await;
-                    repo.batch_generate_frames_atomic(session_id, Priority::BACKGROUND, MAX_FRAMES)
-                        .await
-                        .unwrap()
-                })
-            })
-            .collect();
-
-        let mut total_frames = 0usize;
-        let mut total_events = 0usize;
-        for handle in handles {
-            let (frames, events) = handle.await.unwrap();
-            assert_eq!(frames.len(), MAX_FRAMES);
-            total_frames += frames.len();
-            total_events += events.len();
-        }
-        assert_eq!(total_frames, N * MAX_FRAMES);
-        assert_eq!(total_events, N); // one FramesBatched per call
-
-        let session = repo.find_session(session_id).await.unwrap().unwrap();
-        assert_eq!(session.stats().total_frames, (N * MAX_FRAMES) as u64);
-    }
-
-    #[tokio::test]
     async fn test_close_session_atomic_closes_and_returns_events() {
         let repo = GatInMemoryStreamRepository::new();
 
@@ -2240,41 +1121,5 @@ mod tests {
         let result = repo.close_session_atomic(SessionId::new()).await;
 
         assert_matches!(result.unwrap_err(), DomainError::SessionNotFound(_));
-    }
-
-    #[tokio::test]
-    async fn test_session_health_avg_duration_reflects_recency_ema_not_lifetime_mean() {
-        let repo = GatInMemoryStreamRepository::new();
-
-        let mut session = StreamSession::new(SessionConfig::default());
-        session.activate().unwrap();
-        let session_id = session.id();
-        repo.save_session(session).await.unwrap();
-
-        // Sequential completions with non-uniform durations so the lifetime
-        // mean and the recency EMA diverge.
-        for sleep_ms in [15, 60, 15] {
-            let mut session = repo.find_session(session_id).await.unwrap().unwrap();
-            let stream_id = session
-                .create_stream(JsonData::String("test".to_string()))
-                .unwrap();
-            session.start_stream(stream_id).unwrap();
-            repo.save_session(session).await.unwrap();
-
-            tokio::time::sleep(std::time::Duration::from_millis(sleep_ms)).await;
-
-            repo.complete_stream_atomic(session_id, stream_id)
-                .await
-                .unwrap();
-        }
-
-        let session = repo.find_session(session_id).await.unwrap().unwrap();
-        let lifetime_mean = session.stats().average_stream_duration_ms;
-        let recency_ema = session.stats().recent_avg_duration_ms;
-        assert_ne!(lifetime_mean, recency_ema);
-
-        let health = repo.get_session_health(session_id).await.unwrap();
-        assert_eq!(health.metrics["recent_avg_duration_ms"], recency_ema);
-        assert_ne!(health.metrics["recent_avg_duration_ms"], lifetime_mean);
     }
 }

@@ -38,7 +38,7 @@ This document describes the test pyramid as it exists, the CI gates that enforce
 | Fuzz | `fuzz/` (separate workspace, `cargo-fuzz`): `parser_zero_copy`, `parser_partial`, `secure_decompress`, `streaming_decompressor`, `ws_message_decode`, `zstd_dict_codec`, `client_apply_patches`, `planner_round_trip`; committed seeds in `fuzz/seeds/<target>/` | untrusted-input boundaries | build + seed replay (`-runs=0`) gate; exploration is non-gating |
 | Benchmarks | `crates/pjs-bench` (`criterion`): `simple_throughput`, `zero_copy_bench`, `serde_overhead_bench`, `gat_query_benchmarks`, `http_streaming` | perf-critical paths | **no** (manual / continuous-improvement cycle) |
 | WASM native | `crates/pjs-wasm/tests/priority_parity.rs`, `streaming_comprehensive.rs` (plain `#[test]`) | WASM crate logic on the host | yes: `wasm-native-tests` job |
-| WASM in-runtime | 28 `#[wasm_bindgen_test]` in `pjs-wasm/src/parser.rs` (20) and `streaming.rs` (8) | browser/Node runtime behaviour | **no** (run locally: `wasm-pack test --node` / `--headless --chrome`) |
+| WASM in-runtime | `#[wasm_bindgen_test]` modules and `pjs-wasm/tests` | Node runtime behaviour | yes (`wasm-bindgen-tests`; locally `wasm-pack test --node crates/pjs-wasm`) |
 | WASM artefact | `wasm-build` (web, nodejs, bundler), `wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation` | published package shape | yes |
 | JS/TS | Jest + ts-jest in `crates/pjs-js-client/tests/{core,parser,integration,utils}`; `npm run typecheck` | client library, WASM backend | yes: `js-client-test` job |
 | Live / exploratory | continuous-improvement cycles (HTTP demo servers, WebSocket probes, SecurityConfig probes) | end-to-end, cross-interface | manual, outside CI |
@@ -87,7 +87,7 @@ cargo test --workspace --doc --all-features
 RUSTDOCFLAGS="--deny rustdoc::broken_intra_doc_links --deny rustdoc::private_intra_doc_links --deny rustdoc::redundant_explicit_links" cargo doc --no-deps -p pjson-rs -p pjson-rs-domain
 # if crates/pjs-wasm changed:
 wasm-pack build crates/pjs-wasm --target web
-wasm-pack test crates/pjs-wasm --headless --chrome
+wasm-pack test --node crates/pjs-wasm
 ```
 
 Allocator variants are tested separately (`--features mimalloc`); `jemalloc` no longer exists. `pjs-demo` is built with `--manifest-path crates/pjs-demo/Cargo.toml` and the `pjson-rs/`-prefixed feature names.
@@ -140,7 +140,7 @@ Tests that pin a previously fixed defect or a cross-crate invariant. Names are r
 
 - `coverage-status.md` rows still describe `parser/hybrid.rs`, `parser/sonic.rs`, `parser/simple.rs`, `memory/`, `infrastructure/integration/` as live or "Reviewed"; they are deleted (`Removed` rows exist for some). `Parser::parse_partial` no longer exists (the `Parser` type was removed, #486/#488/#495).
 - `process-notes.md` states `pjs-demo` is in the workspace members and that `integration_` filtering is by test name: both true today, but the filter matches no tests. `CLAUDE.md` still says `pjs-demo` is excluded from the workspace; it is a member (not a default member). Only `crates/pjs-js-client` and `fuzz/` are excluded.
-- The "JS: npm test CI job (#180)" claim stands (`js-client-test`); the Chrome-dependent `wasm-pack test` run is local only.
+- The "JS: npm test CI job (#180)" claim stands (`js-client-test`); `wasm-pack test --node` runs in CI (`wasm-bindgen-tests`, #880).
 - Old coverage figure (about 72%, round 13) is obsolete.
 
 ## 8. Open items

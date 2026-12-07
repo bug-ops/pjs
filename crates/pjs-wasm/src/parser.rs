@@ -546,7 +546,8 @@ mod tests {
     }
 }
 
-#[cfg(all(test, target_arch = "wasm32"))]
+#[cfg(test)]
+#[cfg(target_arch = "wasm32")]
 mod wasm_tests {
     use super::*;
     use wasm_bindgen_test::*;
@@ -674,7 +675,7 @@ mod wasm_tests {
         let result = parser.parse(&large_input);
 
         assert!(result.is_err());
-        let err = result.unwrap_err();
+        let err = result.expect_err("input must be rejected");
         let err_str = err.as_string().unwrap_or_default();
         assert!(
             err_str.contains("Security error"),
@@ -693,7 +694,7 @@ mod wasm_tests {
         let result = parser.generate_frames(large_input, 10);
 
         assert!(result.is_err());
-        let err = result.unwrap_err();
+        let err = result.expect_err("input must be rejected");
         let err_str = err.as_string().unwrap_or_default();
         assert!(
             err_str.contains("Security error"),
@@ -717,7 +718,7 @@ mod wasm_tests {
         let result = parser.parse(&large_array);
 
         assert!(result.is_err());
-        let err = result.unwrap_err();
+        let err = result.expect_err("input must be rejected");
         let err_str = err.as_string().unwrap_or_default();
         assert!(
             err_str.contains("Array too large"),
@@ -742,7 +743,7 @@ mod wasm_tests {
         let result = parser.parse(&nested);
 
         assert!(result.is_err());
-        let err = result.unwrap_err();
+        let err = result.expect_err("input must be rejected");
         let err_str = err.as_string().unwrap_or_default();
         assert!(
             err_str.contains("Array too large"),
@@ -759,7 +760,7 @@ mod wasm_tests {
         let result = parser.parse(r#"{"a": 1, "b": 2, "c": 3}"#);
 
         assert!(result.is_err());
-        let err = result.unwrap_err();
+        let err = result.expect_err("input must be rejected");
         let err_str = err.as_string().unwrap_or_default();
         assert!(
             err_str.contains("Object too large"),
@@ -784,7 +785,7 @@ mod wasm_tests {
         let result = parser.generate_frames(&nested, 10);
 
         assert!(result.is_err());
-        let err = result.unwrap_err();
+        let err = result.expect_err("input must be rejected");
         let err_str = err.as_string().unwrap_or_default();
         assert!(
             err_str.contains("Array too large"),
@@ -813,7 +814,7 @@ mod wasm_tests {
         let result = parser.generate_frames(&nested, 10);
 
         assert!(result.is_err());
-        let err = result.unwrap_err();
+        let err = result.expect_err("input must be rejected");
         let err_str = err.as_string().unwrap_or_default();
         assert!(
             err_str.contains("Array too large"),

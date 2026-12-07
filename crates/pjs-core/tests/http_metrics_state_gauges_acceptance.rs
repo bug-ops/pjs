@@ -26,7 +26,6 @@ fn app_over(repository: &Arc<common::MockRepository>) -> Router {
     create_pjs_router().with_state(PjsAppState::new(
         repository.clone(),
         Arc::new(common::MockEventPublisher::new()),
-        Arc::new(common::MockStreamStore::new()),
     ))
 }
 

@@ -27,6 +27,7 @@ use axum::{
     routing::get,
 };
 use core::assert_matches;
+use pjson_rs::domain::principal::{PrincipalName, TokenSubject};
 use pjson_rs::infrastructure::http::{
     HttpServerConfig, RateLimitMiddleware, TrustedProxyConfig,
     auth::{ApiKeyAuthLayer, ApiKeyConfig, AuthConfigError},
@@ -44,13 +45,24 @@ async fn ok_handler() -> impl IntoResponse {
     "OK"
 }
 
+/// Give every key its own principal.
+fn owned<'a>(keys: &[&'a str]) -> Vec<(PrincipalName, &'a str)> {
+    keys.iter()
+        .enumerate()
+        .map(|(i, key)| {
+            let name = PrincipalName::new(&format!("owner-{i}")).expect("name");
+            (name, *key)
+        })
+        .collect()
+}
+
 // ============================================================================
 // AuthConfigError — construction-time validation
 // ============================================================================
 
 #[test]
 fn test_auth_config_error_empty_key_list() {
-    let err = ApiKeyConfig::new(&[]).unwrap_err();
+    let err = ApiKeyConfig::new([]).unwrap_err();
     assert_matches!(
         err,
         AuthConfigError::EmptyKeyList,
@@ -60,7 +72,7 @@ fn test_auth_config_error_empty_key_list() {
 
 #[test]
 fn test_auth_config_error_whitespace_in_key_space() {
-    let err = ApiKeyConfig::new(&["bad key"]).unwrap_err();
+    let err = ApiKeyConfig::new(owned(&["bad key"])).unwrap_err();
     assert_matches!(
         err,
         AuthConfigError::WhitespaceInKey,
@@ -70,7 +82,7 @@ fn test_auth_config_error_whitespace_in_key_space() {
 
 #[test]
 fn test_auth_config_error_whitespace_in_key_tab() {
-    let err = ApiKeyConfig::new(&["bad\tkey"]).unwrap_err();
+    let err = ApiKeyConfig::new(owned(&["bad\tkey"])).unwrap_err();
     assert_matches!(
         err,
         AuthConfigError::WhitespaceInKey,
@@ -80,24 +92,24 @@ fn test_auth_config_error_whitespace_in_key_tab() {
 
 #[test]
 fn test_auth_config_error_whitespace_leading() {
-    let err = ApiKeyConfig::new(&[" leadingspace"]).unwrap_err();
+    let err = ApiKeyConfig::new(owned(&[" leadingspace"])).unwrap_err();
     assert_matches!(err, AuthConfigError::WhitespaceInKey);
 }
 
 #[test]
 fn test_auth_config_error_whitespace_trailing() {
-    let err = ApiKeyConfig::new(&["trailingspace "]).unwrap_err();
+    let err = ApiKeyConfig::new(owned(&["trailingspace "])).unwrap_err();
     assert_matches!(err, AuthConfigError::WhitespaceInKey);
 }
 
 #[test]
 fn test_auth_config_valid_single_key() {
-    assert!(ApiKeyConfig::new(&["valid-key-1"]).is_ok());
+    assert!(ApiKeyConfig::new(owned(&["valid-key-1"])).is_ok());
 }
 
 #[test]
 fn test_auth_config_valid_multiple_keys() {
-    assert!(ApiKeyConfig::new(&["key-a", "key-b", "key-c"]).is_ok());
+    assert!(ApiKeyConfig::new(owned(&["key-a", "key-b", "key-c"])).is_ok());
 }
 
 // ============================================================================
@@ -106,7 +118,7 @@ fn test_auth_config_valid_multiple_keys() {
 
 /// Build a minimal Tower service wrapped with `ApiKeyAuthLayer`.
 fn make_auth_router(key: &str) -> Router {
-    let config = ApiKeyConfig::new(&[key]).expect("valid key");
+    let config = ApiKeyConfig::new(owned(&[key])).expect("valid key");
     let auth_layer = ApiKeyAuthLayer::new(config);
     Router::new()
         .route("/protected", get(ok_handler))
@@ -210,7 +222,7 @@ async fn test_api_key_auth_options_passthrough_without_credentials() {
 
 #[tokio::test]
 async fn test_api_key_auth_multi_key_any_valid_key_passes() {
-    let config = ApiKeyConfig::new(&["key-one", "key-two"]).unwrap();
+    let config = ApiKeyConfig::new(owned(&["key-one", "key-two"])).unwrap();
     let auth_layer = ApiKeyAuthLayer::new(config);
     let app = Router::new()
         .route("/protected", get(ok_handler))
@@ -638,50 +650,37 @@ async fn test_rate_limit_reads_all_forwarded_for_header_lines() {
 
 #[test]
 fn test_create_pjs_router_does_not_panic() {
-    use common::{MockEventPublisher, MockRepository, MockStreamStore};
+    use common::{MockEventPublisher, MockRepository};
 
     let state = common::create_test_app_state();
     // Router construction must not panic — just consuming the result is sufficient.
-    let _router: axum::Router<PjsAppState<MockRepository, MockEventPublisher, MockStreamStore>> =
-        create_pjs_router::<MockRepository, MockEventPublisher, MockStreamStore>()
-            .with_state(state);
+    let _router: axum::Router<PjsAppState<MockRepository, MockEventPublisher>> =
+        create_pjs_router().with_state(state);
 }
 
 // ── Helpers for auth router tests ─────────────────────────────────────────────
 
 fn build_auth_router(api_key: &str) -> Router {
-    use common::{MockEventPublisher, MockRepository, MockStreamStore};
-
     let state = common::create_test_app_state();
-    let config = ApiKeyConfig::new(&[api_key]).expect("valid key");
+    let config = ApiKeyConfig::new(owned(&[api_key])).expect("valid key");
     let auth_layer = ApiKeyAuthLayer::new(config);
     let server_config = HttpServerConfig::default();
 
-    create_pjs_router_with_auth::<MockRepository, MockEventPublisher, MockStreamStore, _>(
-        &server_config,
-        auth_layer,
-    )
-    .expect("router with auth must build with default config")
-    .with_state(state)
+    create_pjs_router_with_auth(&server_config, auth_layer)
+        .expect("router with auth must build with default config")
+        .with_state(state)
 }
 
 fn build_rate_limit_and_auth_router(api_key: &str, rate_limit: RateLimitConfig) -> Router {
-    use common::{MockEventPublisher, MockRepository, MockStreamStore};
-
     let state = common::create_test_app_state();
-    let config = ApiKeyConfig::new(&[api_key]).expect("valid key");
+    let config = ApiKeyConfig::new(owned(&[api_key])).expect("valid key");
     let auth_layer = ApiKeyAuthLayer::new(config);
     let rate_limit_middleware = RateLimitMiddleware::new(rate_limit);
     let server_config = HttpServerConfig::default();
 
-    create_pjs_router_with_rate_limit_and_auth::<
-        MockRepository,
-        MockEventPublisher,
-        MockStreamStore,
-        _,
-    >(&server_config, rate_limit_middleware, auth_layer)
-    .expect("router with rate limit and auth must build with default config")
-    .with_state(state)
+    create_pjs_router_with_rate_limit_and_auth(&server_config, rate_limit_middleware, auth_layer)
+        .expect("router with rate limit and auth must build with default config")
+        .with_state(state)
 }
 
 // ============================================================================
@@ -933,7 +932,7 @@ impl pjson_rs::infrastructure::http::auth::TokenVerifier for DenyAll {
     fn verify(
         &self,
         _token: &str,
-    ) -> Result<(), pjson_rs::infrastructure::http::auth::TokenRejected> {
+    ) -> Result<TokenSubject, pjson_rs::infrastructure::http::auth::TokenRejected> {
         Err(pjson_rs::infrastructure::http::auth::TokenRejected)
     }
 }

@@ -27,7 +27,7 @@ use pjson_rs::domain::{
     value_objects::SessionId,
 };
 use pjson_rs::infrastructure::{
-    adapters::{GatInMemoryStreamRepository, GatInMemoryStreamStore, InMemoryEventPublisher},
+    adapters::{GatInMemoryStreamRepository, InMemoryEventPublisher},
     http::axum_adapter::{PjsAppState, create_pjs_router},
 };
 use pjson_rs_domain::{clock::TimeProvider, value_objects::TrainedDictionary};
@@ -87,7 +87,6 @@ impl Api {
         let state = PjsAppState::with_dictionary_store(
             Arc::clone(&repository),
             Arc::new(InMemoryEventPublisher::new()),
-            Arc::new(GatInMemoryStreamStore::new()),
             Arc::clone(&dictionary) as Arc<dyn DictionaryStore>,
         );
         Self {

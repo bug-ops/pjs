@@ -33,6 +33,7 @@ use base64::{
     Engine,
     engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
 };
+use pjson_rs::domain::principal::{PrincipalName, TokenSubject};
 use pjson_rs::infrastructure::http::auth::{
     JwkProblem, JwtAuthLayer, MlDsaAlgorithm, MlDsaKeyError, MlDsaPublicKey, MlDsaSignError,
     MlDsaSigningKey, MlDsaVerifier, TokenRejected, TokenVerifier,
@@ -92,6 +93,10 @@ fn b64(bytes: impl AsRef<[u8]>) -> String {
 
 fn header(algorithm: MlDsaAlgorithm) -> String {
     json!({"alg": algorithm.jose_name(), "typ": "JWT"}).to_string()
+}
+
+fn alice() -> Result<TokenSubject, TokenRejected> {
+    Ok(PrincipalName::new("alice").expect("name").into())
 }
 
 fn claims(expires_in: i64, extra: Value) -> String {
@@ -295,7 +300,9 @@ fn test_sign_writes_a_compact_jws_with_the_jose_header() {
     for algorithm in ALL {
         let key = MlDsaSigningKey::from_seed(algorithm, &seed(2)).expect("seed");
 
-        let token = key.sign(&json!({"exp": now() + 600})).expect("signs");
+        let token = key
+            .sign(&json!({"exp": now() + 600, "sub": "alice"}))
+            .expect("signs");
 
         let segments: Vec<_> = token.split('.').collect();
         assert_eq!(segments.len(), 3);
@@ -311,14 +318,14 @@ fn test_sign_writes_a_compact_jws_with_the_jose_header() {
 fn test_sign_is_randomized_but_both_tokens_verify() {
     let key = MlDsaSigningKey::from_seed(MlDsaAlgorithm::MlDsa44, &seed(2)).expect("seed");
     let verifier = MlDsaVerifier::new(key.public_key());
-    let claims = json!({"exp": now() + 600});
+    let claims = json!({"exp": now() + 600, "sub": "alice"});
 
     let first = key.sign(&claims).expect("signs");
     let second = key.sign(&claims).expect("signs");
 
     assert_ne!(first, second);
-    assert_eq!(verifier.verify(&first), Ok(()));
-    assert_eq!(verifier.verify(&second), Ok(()));
+    assert_eq!(verifier.verify(&first), alice());
+    assert_eq!(verifier.verify(&second), alice());
 }
 
 #[test]
@@ -359,7 +366,7 @@ fn test_verify_accepts_a_token_signed_by_the_matching_key_at_every_level() {
             "{algorithm:?}: {} bytes",
             token.len()
         );
-        assert_eq!(MlDsaVerifier::new(key.public_key()).verify(&token), Ok(()));
+        assert_eq!(MlDsaVerifier::new(key.public_key()).verify(&token), alice());
     }
 }
 
@@ -368,7 +375,7 @@ fn test_verify_accepts_a_token_minted_outside_the_signer() {
     for algorithm in ALL {
         let token = valid_token(algorithm, &claims(600, json!({})));
 
-        assert_eq!(verifier(algorithm, 1).verify(&token), Ok(()));
+        assert_eq!(verifier(algorithm, 1).verify(&token), alice());
     }
 }
 
@@ -519,11 +526,16 @@ fn test_verify_rejects_an_oversized_token_even_when_it_is_validly_signed() {
 #[test]
 fn test_verify_enforces_exp_with_a_60_second_default_leeway() {
     let verifier = verifier(MlDsaAlgorithm::MlDsa44, 1);
-    let at = |exp: Value| valid_token(MlDsaAlgorithm::MlDsa44, &json!({"exp": exp}).to_string());
+    let at = |exp: Value| {
+        valid_token(
+            MlDsaAlgorithm::MlDsa44,
+            &json!({"exp": exp, "sub": "alice"}).to_string(),
+        )
+    };
     let now = now();
 
-    assert_eq!(verifier.verify(&at(json!(now + 600))), Ok(()));
-    assert_eq!(verifier.verify(&at(json!(now - 30))), Ok(()));
+    assert_eq!(verifier.verify(&at(json!(now + 600))), alice());
+    assert_eq!(verifier.verify(&at(json!(now - 30))), alice());
     assert_rejected(&verifier, &at(json!(now - 3600)));
     assert_rejected(&verifier, &at(json!("soon")));
     assert_rejected(&verifier, &valid_token(MlDsaAlgorithm::MlDsa44, "{}"));
@@ -534,7 +546,7 @@ fn test_with_leeway_zero_rejects_a_token_that_just_expired() {
     let verifier = verifier(MlDsaAlgorithm::MlDsa44, 1).with_leeway(Duration::ZERO);
     let token = valid_token(
         MlDsaAlgorithm::MlDsa44,
-        &json!({"exp": now() - 30}).to_string(),
+        &json!({"exp": now() - 30, "sub": "alice"}).to_string(),
     );
 
     assert_rejected(&verifier, &token);
@@ -543,7 +555,10 @@ fn test_with_leeway_zero_rejects_a_token_that_just_expired() {
 #[test]
 fn test_with_leeway_of_duration_max_does_not_panic() {
     let verifier = verifier(MlDsaAlgorithm::MlDsa44, 1).with_leeway(Duration::MAX);
-    let token = valid_token(MlDsaAlgorithm::MlDsa44, &json!({"exp": 1}).to_string());
+    let token = valid_token(
+        MlDsaAlgorithm::MlDsa44,
+        &json!({"exp": 1, "sub": "alice"}).to_string(),
+    );
 
     let _ = verifier.verify(&token);
 }
@@ -554,11 +569,11 @@ fn test_verify_rejects_a_token_that_is_not_yet_valid() {
     let with_nbf = |nbf: u64| {
         valid_token(
             MlDsaAlgorithm::MlDsa44,
-            &json!({"exp": now() + 7200, "nbf": nbf}).to_string(),
+            &json!({"exp": now() + 7200, "nbf": nbf, "sub": "alice"}).to_string(),
         )
     };
 
-    assert_eq!(verifier.verify(&with_nbf(now() + 30)), Ok(()));
+    assert_eq!(verifier.verify(&with_nbf(now() + 30)), alice());
     assert_rejected(&verifier, &with_nbf(now() + 3600));
 }
 
@@ -567,7 +582,14 @@ fn test_with_issuer_requires_an_exact_match() {
     let verifier = verifier(MlDsaAlgorithm::MlDsa44, 1).with_issuer("pjs-auth".to_owned());
     let with = |extra: Value| valid_token(MlDsaAlgorithm::MlDsa44, &claims(600, extra));
 
-    assert_eq!(verifier.verify(&with(json!({"iss": "pjs-auth"}))), Ok(()));
+    let issuer = PrincipalName::new("pjs-auth").expect("name");
+    assert_eq!(
+        verifier.verify(&with(json!({"iss": "pjs-auth"}))),
+        Ok(TokenSubject::new(
+            Some(issuer),
+            alice().expect("alice").subject().clone()
+        ))
+    );
     assert_rejected(&verifier, &with(json!({"iss": "pjs-auth2"})));
     assert_rejected(&verifier, &with(json!({"iss": ["pjs-auth"]})));
     assert_rejected(&verifier, &with(json!({})));
@@ -578,10 +600,10 @@ fn test_with_audience_accepts_a_string_or_an_array_containing_it() {
     let verifier = verifier(MlDsaAlgorithm::MlDsa44, 1).with_audience("api".to_owned());
     let with = |extra: Value| valid_token(MlDsaAlgorithm::MlDsa44, &claims(600, extra));
 
-    assert_eq!(verifier.verify(&with(json!({"aud": "api"}))), Ok(()));
+    assert_eq!(verifier.verify(&with(json!({"aud": "api"}))), alice());
     assert_eq!(
         verifier.verify(&with(json!({"aud": ["web", "api"]}))),
-        Ok(())
+        alice()
     );
     assert_rejected(&verifier, &with(json!({"aud": "web"})));
     assert_rejected(&verifier, &with(json!({"aud": ["web"]})));
@@ -705,10 +727,12 @@ fn test_signing_key_from_jwk_round_trips_through_a_public_jwk() {
             MlDsaSigningKey::from_jwk(&private_jwk(algorithm, 4).to_string()).expect("imports");
         let public =
             MlDsaPublicKey::from_jwk(&public_jwk(algorithm, 4).to_string()).expect("imports");
-        let token = signer.sign(&json!({"exp": now() + 600})).expect("signs");
+        let token = signer
+            .sign(&json!({"exp": now() + 600, "sub": "alice"}))
+            .expect("signs");
 
         assert_eq!(signer.algorithm(), algorithm);
-        assert_eq!(MlDsaVerifier::new(public).verify(&token), Ok(()));
+        assert_eq!(MlDsaVerifier::new(public).verify(&token), alice());
     }
 }
 
@@ -757,7 +781,9 @@ fn test_signing_key_from_jwk_requires_priv_and_a_32_byte_seed() {
 #[tokio::test]
 async fn test_jwt_auth_layer_serves_a_valid_ml_dsa_token_and_refuses_the_rest() {
     let key = MlDsaSigningKey::from_seed(MlDsaAlgorithm::MlDsa65, &seed(6)).expect("seed");
-    let token = key.sign(&json!({"exp": now() + 600})).expect("signs");
+    let token = key
+        .sign(&json!({"exp": now() + 600, "sub": "alice"}))
+        .expect("signs");
     let mut tampered = token.clone().into_bytes();
     let last = tampered.len() - 5;
     tampered[last] ^= 1;
@@ -795,9 +821,10 @@ proptest! {
             object.insert(format!("k_{key}"), json!(value));
         }
         object.insert("exp".to_owned(), json!(now() + 3600));
+        object.insert("sub".to_owned(), json!("alice"));
         let token = signer.sign(&Value::Object(object)).expect("signs");
         let verifier = MlDsaVerifier::new(signer.public_key());
-        prop_assert_eq!(verifier.verify(&token), Ok(()));
+        prop_assert_eq!(verifier.verify(&token), alice());
 
         let mut bytes = token.into_bytes();
         let at = position.index(bytes.len());
@@ -835,7 +862,9 @@ fn test_verifier_checks_exp_against_the_injected_clock() {
         }
     }
     let key = MlDsaSigningKey::from_seed(MlDsaAlgorithm::MlDsa44, &seed(8)).expect("seed");
-    let token = key.sign(&json!({ "exp": 1_000 })).expect("signs");
+    let token = key
+        .sign(&json!({ "exp": 1_000, "sub": "alice" }))
+        .expect("signs");
     let verify_at = |now| {
         MlDsaVerifier::new(key.public_key())
             .with_leeway(Duration::from_secs(10))
@@ -843,6 +872,6 @@ fn test_verifier_checks_exp_against_the_injected_clock() {
             .verify(&token)
     };
 
-    assert_eq!(verify_at(1_009), Ok(()));
+    assert_eq!(verify_at(1_009), alice());
     assert_eq!(verify_at(1_010), Err(TokenRejected));
 }

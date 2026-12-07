@@ -16,6 +16,7 @@ use axum::{
     extract::ConnectInfo,
     http::{Request, Response, StatusCode, header},
 };
+use pjson_rs::domain::principal::{PrincipalName, TokenSubject};
 use pjson_rs::infrastructure::http::{
     auth::{ApiKeyAuthLayer, ApiKeyConfig, JwtAuthLayer, TokenRejected, TokenVerifier},
     axum_adapter::{
@@ -33,7 +34,9 @@ fn config() -> HttpServerConfig {
 }
 
 fn api_key_layer() -> ApiKeyAuthLayer {
-    ApiKeyAuthLayer::new(ApiKeyConfig::new(&["t"]).expect("key config"))
+    ApiKeyAuthLayer::new(
+        ApiKeyConfig::new([(PrincipalName::new("t").expect("name"), "t")]).expect("key config"),
+    )
 }
 
 fn api_key_router() -> Router {
@@ -125,9 +128,9 @@ async fn test_cors_exposes_rate_limit_and_total_count_headers_on_429() {
 struct ExactToken;
 
 impl TokenVerifier for ExactToken {
-    fn verify(&self, token: &str) -> Result<(), TokenRejected> {
+    fn verify(&self, token: &str) -> Result<TokenSubject, TokenRejected> {
         if token == "t" {
-            Ok(())
+            Ok(PrincipalName::new("t").expect("name").into())
         } else {
             Err(TokenRejected)
         }

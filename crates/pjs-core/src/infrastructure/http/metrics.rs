@@ -26,7 +26,8 @@ use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
 use parking_lot::{Mutex, RwLock};
 
 use crate::{
-    domain::ports::{EventPublisherGat, StreamRepositoryGat, StreamStoreGat},
+    application::queries::StatsScope,
+    domain::ports::{EventPublisherGat, FrameStoreGat, StreamRepositoryGat},
     infrastructure::http::{
         axum_adapter::{PjsAppState, PjsError},
         handlers::health::query_system_stats,
@@ -619,18 +620,18 @@ fn log_recorder_build_failure_once(e: &impl std::fmt::Display) {
 /// installs it if that failed earlier, refreshes the `pjs_active_sessions` and
 /// `pjs_active_streams` gauges from the system-stats query (at most once per
 /// second per [`PjsAppState`]), runs upkeep, and renders. It takes the
-/// application state so it mounts on any `Router<PjsAppState<R, P, S>>`.
+/// application state so it mounts on any `Router<PjsAppState<R, P, F>>`.
 ///
 /// `/metrics` is unauthenticated, so on installation failure the response
 /// body must never expose the underlying error's `Display` text — the
 /// error is logged server-side only and the client gets a generic message.
-pub async fn metrics_handler<R, P, S>(
-    State(state): State<PjsAppState<R, P, S>>,
+pub async fn metrics_handler<R, P, F>(
+    State(state): State<PjsAppState<R, P, F>>,
 ) -> impl axum::response::IntoResponse
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
     match install_global_recorder() {
         Ok(handle) => {
@@ -656,13 +657,13 @@ where
 }
 
 /// Returns whether the gauges were refreshed.
-async fn refresh_state_gauges<R, P, S>(state: &PjsAppState<R, P, S>) -> bool
+async fn refresh_state_gauges<R, P, F>(state: &PjsAppState<R, P, F>) -> bool
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
-    S: StreamStoreGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
 {
-    match query_system_stats(state).await {
+    match query_system_stats(state, StatsScope::All).await {
         Ok(stats) => {
             metrics::gauge!(ACTIVE_SESSIONS).set(stats.active_sessions as f64);
             metrics::gauge!(ACTIVE_STREAMS).set(stats.active_streams as f64);

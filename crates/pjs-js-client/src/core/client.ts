@@ -18,6 +18,7 @@ import {
   PJSEventData,
   Priority,
   ProgressInfo,
+  ResolvedClientConfig,
   StreamOptions,
   StreamStats,
   TransportType
@@ -28,6 +29,7 @@ import { JsonReconstructor } from './json-reconstructor.js';
 import { HttpTransport } from '../transport/http.js';
 import { WebSocketTransport } from '../transport/websocket.js';
 import { SSETransport } from '../transport/sse.js';
+import { WasmBackend } from '../transport/wasm-backend.js';
 import { SHUTDOWN_EVENT, Transport } from '../transport/base.js';
 import { parseMaxStreamBytes } from '../transport/limits.js';
 
@@ -40,7 +42,7 @@ type ClientEvents = { [K in keyof PJSEventData]: [data: PJSEventData[K]] };
  * Main PJS client class providing high-level API for streaming JSON
  */
 export class PJSClient extends Emitter<ClientEvents> {
-  private config: Required<PJSClientConfig>;
+  private config: ResolvedClientConfig;
   private _transport: Transport;
   private get transport(): Transport { return this._transport; }
   private frameProcessor: FrameProcessor;
@@ -244,7 +246,7 @@ export class PJSClient extends Emitter<ClientEvents> {
     }
   }
 
-  private validateAndNormalizeConfig(config: PJSClientConfig): Required<PJSClientConfig> {
+  private validateAndNormalizeConfig(config: PJSClientConfig): ResolvedClientConfig {
     if (!config.baseUrl) {
       throw new PJSError(
         PJSErrorType.ConfigurationError,
@@ -257,6 +259,7 @@ export class PJSClient extends Emitter<ClientEvents> {
       transport: config.transport ?? TransportType.HTTP,
       sessionId: config.sessionId ?? '',
       headers: config.headers ?? {},
+      webSocketTicket: config.webSocketTicket,
       timeout: config.timeout ?? 30000,
       debug: config.debug ?? false,
       priorityThreshold: config.priorityThreshold ?? Priority.Background,
@@ -273,12 +276,8 @@ export class PJSClient extends Emitter<ClientEvents> {
         return new WebSocketTransport(this.config);
       case TransportType.ServerSentEvents:
         return new SSETransport(this.config);
-      case TransportType.WASM: {
-        // Dynamic import to avoid bundling WASM backend if not needed
-        // eslint-disable-next-line @typescript-eslint/no-require-imports -- lazy load keeps the WASM backend out of the default bundle
-        const { WasmBackend } = require('../transport/wasm-backend.js');
+      case TransportType.WASM:
         return new WasmBackend(this.config);
-      }
       default:
         throw new PJSError(
           PJSErrorType.ConfigurationError,
@@ -365,6 +364,10 @@ export class PJSClient extends Emitter<ClientEvents> {
     const reconstructor = new JsonReconstructor();
     const frameState = (): DeepReadonly<JsonValue> =>
       this.config.stateDelivery === 'live' ? reconstructor.getLiveState() : reconstructor.getCurrentState();
+
+    // A frame callback may call stream() while the WASM module is still inside start(). Yield so that
+    // this stream neither frees the running one nor receives its remaining frames.
+    if (this.transport instanceof WasmBackend) await Promise.resolve();
 
     return new Promise<T>((resolve, reject) => {
       let settled = false;
@@ -528,6 +531,9 @@ export class PJSClient extends Emitter<ClientEvents> {
       this.on(PJSEvent.FrameReceived, frameReceivedHandler);
       this.transport.on(SHUTDOWN_EVENT, shutdownHandler);
 
+      // WASM streams run to completion inside startStream(), so a held one is finished and only blocks the next.
+      if (this.transport instanceof WasmBackend) void this.transport.stopStream();
+
       this.transport.startStream(endpoint, {
         sessionId: this.sessionId!,
         streamId,
@@ -559,4 +565,22 @@ export class PJSClient extends Emitter<ClientEvents> {
   private generateStreamId(): string {
     return `stream_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
   }
+}
+
+/**
+ * Create a PJS client with smart defaults based on environment
+ */
+export function createPJSClient(config: PJSClientConfig): PJSClient {
+  // Auto-detect best transport based on environment and URL
+  if (!config.transport) {
+    if (typeof WebSocket !== 'undefined' && config.baseUrl.startsWith('ws')) {
+      config.transport = TransportType.WebSocket;
+    } else if (typeof EventSource !== 'undefined') {
+      config.transport = TransportType.ServerSentEvents;
+    } else {
+      config.transport = TransportType.HTTP;
+    }
+  }
+
+  return new PJSClient(config);
 }

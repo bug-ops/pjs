@@ -176,9 +176,19 @@ export interface PJSClientConfig {
   sessionId?: string;
 
   /**
-   * Custom headers for requests
+   * Custom headers for HTTP and SSE requests. The WebSocket API cannot send
+   * them, so the WebSocket transport rejects a non-empty value with a
+   * `ConfigurationError`; use {@link PJSClientConfig.webSocketTicket} there.
    */
   headers?: Record<string, string>;
+
+  /**
+   * Supplies a single-use ticket that authenticates the WebSocket upgrade,
+   * typically by calling the server's ticket endpoint with the application's
+   * own credentials. Called once per `connect()`; a rejection or a value
+   * outside `[A-Za-z0-9_-]{1,512}` fails the connect. Other transports ignore it.
+   */
+  webSocketTicket?: () => Promise<string>;
 
   /**
    * Request timeout in milliseconds
@@ -215,6 +225,13 @@ export interface PJSClientConfig {
    */
   stateDelivery?: StateDelivery;
 }
+
+/**
+ * A {@link PJSClientConfig} with every default applied, as the transports
+ * receive it. `webSocketTicket` has no default and stays optional.
+ */
+export type ResolvedClientConfig = Required<Omit<PJSClientConfig, 'webSocketTicket'>> &
+  Pick<PJSClientConfig, 'webSocketTicket'>;
 
 /** Selects how per-frame state is delivered, see {@link PJSClientConfig.stateDelivery}. */
 export type StateDelivery = 'live' | 'snapshot';

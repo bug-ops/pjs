@@ -1,6 +1,9 @@
 //! Queries - Read operations that don't change system state
 
 use crate::application::dto::{PriorityDto, SessionIdDto, StreamIdDto};
+use crate::domain::aggregates::stream_session::{
+    serialize_all_without_owner, serialize_without_owner,
+};
 use crate::domain::{
     SessionState,
     aggregates::{
@@ -8,9 +11,23 @@ use crate::domain::{
         stream_session::{SessionHealth, SessionStats},
     },
     entities::{Frame, Stream},
+    principal::Principal,
 };
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+
+/// Check that `principal` owns a session.
+///
+/// Succeeds only for the owner. An unknown session and a foreign one fail with
+/// the same [`ApplicationError::NotFound`](crate::application::ApplicationError),
+/// so existence does not leak.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthorizeSessionAccessQuery {
+    /// Identifier of the session being accessed.
+    pub session_id: SessionIdDto,
+    /// Who is accessing it.
+    pub principal: Principal,
+}
 
 /// Get session information by ID
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -22,6 +39,10 @@ pub struct GetSessionQuery {
 /// Get all active sessions
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GetActiveSessionsQuery {
+    /// Only sessions of this principal are returned. The repository's scan limit
+    /// is applied across all owners, so results may be incomplete on a server
+    /// holding more sessions than that limit.
+    pub owner: Principal,
     /// Maximum number of sessions to return.
     pub limit: Option<usize>,
     /// Number of sessions to skip before returning results.
@@ -75,16 +96,28 @@ pub struct GetSessionStatsQuery {
     pub session_id: SessionIdDto,
 }
 
-/// Get system-wide statistics
+/// Which sessions system statistics cover.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StatsScope {
+    /// Every session; for operator views such as metrics.
+    All,
+    /// The sessions of one principal.
+    OwnedBy(Principal),
+}
+
+/// Statistics over the sessions the repository currently retains.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GetSystemStatsQuery {
-    /// When `true`, includes historical (closed) sessions in aggregates.
-    pub include_historical: bool,
+    /// Whose sessions to count. The repository's scan limit spans all owners.
+    pub scope: StatsScope,
 }
 
 /// Search sessions by criteria
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchSessionsQuery {
+    /// Only sessions of this principal are searched, within the same cross-owner
+    /// scan limit as [`GetActiveSessionsQuery`].
+    pub owner: Principal,
     /// Filters that returned sessions must satisfy.
     pub filters: SessionFilters,
     /// Field to order results by.
@@ -129,14 +162,16 @@ pub use crate::domain::ports::SessionSortField;
 /// Response for session queries
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionResponse {
-    /// The retrieved session aggregate.
+    /// The retrieved session aggregate; its owner is not serialized.
+    #[serde(serialize_with = "serialize_without_owner")]
     pub session: StreamSession,
 }
 
 /// Response for multiple sessions queries
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionsResponse {
-    /// Sessions returned in this page.
+    /// Sessions returned in this page; their owners are not serialized.
+    #[serde(serialize_with = "serialize_all_without_owner")]
     pub sessions: Vec<StreamSession>,
     /// Total number of sessions matching the query, ignoring pagination.
     pub total_count: usize,
@@ -193,26 +228,29 @@ pub struct SessionStatsResponse {
     pub duration_ms: Option<i64>,
 }
 
-/// System statistics response
+/// System statistics response.
+///
+/// A snapshot of the sessions the repository retains (closed ones included until
+/// they are removed), not lifetime counters.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SystemStatsResponse {
-    /// Total number of sessions ever created.
+    /// Retained sessions.
     pub total_sessions: u64,
-    /// Number of sessions currently active.
+    /// Retained sessions that are active.
     pub active_sessions: u64,
-    /// Total number of streams ever created.
+    /// Streams created by the retained sessions.
     pub total_streams: u64,
-    /// Number of streams currently active.
+    /// Streams of the retained sessions that are active.
     pub active_streams: u64,
-    /// Total number of frames ever emitted.
+    /// Frames emitted by the retained sessions.
     pub total_frames: u64,
-    /// Total number of payload bytes ever emitted.
+    /// Payload bytes emitted by the retained sessions.
     pub total_bytes: u64,
-    /// Average session lifetime in seconds across completed sessions.
+    /// Average lifetime in seconds of the retained completed sessions.
     pub average_session_duration_seconds: f64,
-    /// Throughput in frames emitted per second across the system.
+    /// Throughput in frames emitted per second by the sessions in scope.
     pub frames_per_second: f64,
-    /// Throughput in payload bytes emitted per second across the system.
+    /// Throughput in payload bytes emitted per second by the sessions in scope.
     pub bytes_per_second: f64,
     /// Number of seconds the system has been running.
     pub uptime_seconds: u64,

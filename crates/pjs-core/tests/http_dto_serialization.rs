@@ -93,14 +93,10 @@ fn test_create_session_response_session_id_format() {
 fn test_start_stream_request_deserialize() {
     let json = json!({
         "data": {"test": "value"},
-        "priority_threshold": 5,
-        "max_frames": 100
+        "priority_threshold": 5
     });
 
-    let request: StartStreamRequest = serde_json::from_value(json).unwrap();
-    assert!(request.data.is_object());
-    assert_eq!(request.priority_threshold, Some(5));
-    assert_eq!(request.max_frames, Some(100));
+    assert!(serde_json::from_value::<StartStreamRequest>(json).is_err());
 }
 
 #[test]
@@ -111,8 +107,6 @@ fn test_start_stream_request_minimal() {
 
     let request: StartStreamRequest = serde_json::from_value(json).unwrap();
     assert!(request.data.is_object());
-    assert_eq!(request.priority_threshold, None);
-    assert_eq!(request.max_frames, None);
 }
 
 #[test]
@@ -252,28 +246,6 @@ fn test_create_session_request_zero_values() {
     let request: CreateSessionRequest = serde_json::from_value(json).unwrap();
     assert_eq!(request.max_concurrent_streams, Some(0));
     assert_eq!(request.timeout_seconds, Some(0));
-}
-
-#[test]
-fn test_start_stream_request_zero_priority() {
-    let json = json!({
-        "data": {},
-        "priority_threshold": 0
-    });
-
-    let request: StartStreamRequest = serde_json::from_value(json).unwrap();
-    assert_eq!(request.priority_threshold, Some(0));
-}
-
-#[test]
-fn test_start_stream_request_max_priority() {
-    let json = json!({
-        "data": {},
-        "priority_threshold": 255
-    });
-
-    let request: StartStreamRequest = serde_json::from_value(json).unwrap();
-    assert_eq!(request.priority_threshold, Some(255));
 }
 
 #[test]

@@ -18,7 +18,7 @@ related:
   - "[[007-http-auth-middleware/spec|Spec 007]]"
 code:
   - crates/pjs-core/src/infrastructure/http/auth.rs
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # Spec 026: ApiKeyConfig - Redacting Debug Implementation
@@ -57,7 +57,7 @@ Status: open (optional).
 ## Acceptance Criteria
 
 - [~] Debug output contains "redacted": covered by test.
-- [ ] Debug output of `ApiKeyConfig::new(&["secret"])` does not contain `"secret"` or its tag: no dedicated assertion. [NEEDS CLARIFICATION: add test]
+- [ ] Debug output of `ApiKeyConfig::new([(name, "secret")])` does not contain `"secret"` or its tag: no dedicated assertion. [NEEDS CLARIFICATION: add test]
 - [x] Existing auth tests pass.
 - [x] Clippy clean (CI gate).
 

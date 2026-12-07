@@ -47,7 +47,6 @@ async fn seeded_app() -> (Router, SessionId, StreamId) {
     let state = PjsAppState::new(
         Arc::new(common::MockRepository::with_session(session)),
         Arc::new(common::MockEventPublisher::new()),
-        Arc::new(common::MockStreamStore::new()),
     );
     let app = create_pjs_router().with_state(state);
 

@@ -27,7 +27,7 @@ code:
   - crates/pjs-core/src/infrastructure/websocket/mod.rs
   - crates/pjs-core/src/security/rate_limit.rs
   - crates/pjs-core/src/domain/config/limits.rs
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # Transport feature flags and limits catalog
@@ -55,8 +55,8 @@ verified: 2026-11-15
 | Feature | Enables | Notes |
 |---|---|---|
 | `http-server` (default) | `infrastructure::http` (router, handlers, middleware, `auth`, `serve`, `streaming`), deps `axum` (with `ws`), `tokio-util`, `tower`, `tower-http`, `hyper`, `hyper-util`, `subtle`, `hmac`, `sha2`, `getrandom`, `headers-accept`, `mediatype`, `async-stream` | |
-| `websocket-server` (default) | `http-server` | Gates `infrastructure::websocket` server module and `SecureWebSocketHandler` (re-exported at crate root); test target `websocket_security` (#598) |
-| `websocket-client` (default) | `tokio-tungstenite`, `url`; `websocket::client` | Builds on its own (#598); wire test target requires `websocket-server` + `websocket-client` |
+| `websocket-server` (default) | `http-server`, `base64`; tickets and subprotocol negotiation | Gates `infrastructure::websocket` server module and `SecureWebSocketHandler` (re-exported at crate root); test target `websocket_security` (#598) |
+| `websocket-client` (default) | `tokio-tungstenite`, `url`, `rustls` (aws-lc-rs, prefer-post-quantum), `rustls-native-certs`, `zeroize`, `futures`; `websocket::client`, `wss` | Builds on its own (#598); needs a C toolchain for aws-lc-sys |
 | `http-auth-jwt` | `http-server` + `jsonwebtoken`; `JsonWebTokenVerifier` adapter for `JwtAuthLayer<V: TokenVerifier>` | Not accepted by router constructors |
 | `http-auth-ml-dsa` | `http-server` + `aws-lc-rs` + `base64` + `zeroize`; `MlDsaVerifier` and `MlDsaSigningKey` for RFC 9964 tokens | Also a `TokenVerifier` for `JwtAuthLayer`; see [[007-http-auth-middleware/spec|007]] |
 | `metrics` | `http-server` + `metrics` + `metrics-exporter-prometheus`; `/metrics` route; `pjs_frames_total`, request series, state gauges, `pjs_websocket_connections` (needs `websocket-server`), `pjs_rate_limited_total`, `pjs_bytes_sent_total` (spec 065) | No nightly feature gate |
@@ -99,6 +99,9 @@ See [[062-http-serve-connection-limits/spec|062]]: header timeout 10 s, duration
 | Write timeout | 10 s default; 3 s `low_resource` | `RateLimitConfig::write_timeout`, `DEFAULT_WRITE_TIMEOUT` |
 | Outgoing queue (server and client) | 1000 messages, 16 MiB | `OUTGOING_QUEUE_CAPACITY`, `MAX_QUEUED_OUTGOING_BYTES`, `MESSAGE_QUEUE_CAPACITY`, `MAX_QUEUED_MESSAGE_BYTES` |
 | Live sessions per connection (server) | 64 default; `429` above | `DEFAULT_MAX_SESSIONS_PER_CONNECTION`, `with_max_sessions_per_connection` |
+| Client connect timeout | 30 s | `ConnectTimeout` |
+| WebSocket tickets | capacity 1024; 8 per authenticated principal; TTL at most 30 s; offer of at most 8 entries / 4 KiB | `ticket.rs` |
+| Upgrade secret | 1..=16 KiB | `SecretToken` |
 | Client sessions | 1024 default (`NonZeroUsize`); 16 MiB per session | `WebSocketClientConfig` |
 | Session sweep | every 60 s, max age 3600 s (backstop; streams end earlier via the deadline) | `SESSION_CLEANUP_INTERVAL`, `SESSION_MAX_AGE` |
 | Plan frames / bytes | 4096 frames; `2 * data + 4096 * 256` bytes; envelope reserve 256 B; min `max_frame_size` 1024 | `MAX_PLAN_FRAMES`, `ENVELOPE_RESERVE`, `MIN_FRAME_SIZE` (`planner.rs`) |
