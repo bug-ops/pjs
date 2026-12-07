@@ -15,10 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `PjsWebSocketClient` connects to `wss://` (TLS 1.3, hybrid `X25519MLKEM768`) with custom trust roots and a connect timeout (#826)
-- WebSocket upgrade authentication: client bearer and API key credentials, single-use tickets for browsers, JS `webSocketTicket` (#827)
-- Token verifiers select keys by `kid` and rotate key sets at runtime, including ML-DSA JWK Sets (#834)
-- `pjson-rs-domain`: `compute_default_root_member_priority` (#878)
+- `PjsWebSocketClient` connects to `wss://` (TLS 1.3, hybrid `X25519MLKEM768`) with custom trust roots and a connect timeout (#826) (#911)
+- WebSocket upgrade authentication: client bearer and API key credentials, single-use tickets for browsers, JS `webSocketTicket` (#827) (#911)
+- Token verifiers select keys by `kid` and rotate key sets at runtime, including ML-DSA JWK Sets (#834) (#911)
+- `pjson-rs-domain`: `compute_default_root_member_priority` (#878) (#911)
 - `SecureCompressedData::from_compressed` builds a value from received bytes, replacing public field construction (#853) (#897)
 - `POST .../streams/{id}/cancel` and `POST /pjs/sessions/{id}/close` routes (#861) (#897)
 - Apache-2.0 license text; published crates and npm packages ship both license files (#832) (#897)
@@ -27,15 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Frames are stored before a stream completes, so a failed append is retryable and a closing session leaves no frames (#888, #889)
-- `/pjs/stats` totals no longer drop when a session closes (#892)
-- WebSocket server echoes the client's Close frame (#884)
-- `SecureCompressor::compress` refuses input its own decompression would reject (#895)
-- `pjs-js-client`: the WASM transport honours `priorityThreshold` and allows a new stream from a frame callback (#879)
-- `pjs-wasm` `generateFrames` sends each value once and leaves withheld values out of the skeleton (#885, #886)
-- `pjs-js-client`: WASM transport and `createPJSClient` work from the built package, including ESM; coverage runs again (#879, #883)
-- `pjson-rs` builds without default features with no unused `futures` dependency (#882)
-- `interactive-demo-server` serves the `/pjs` REST routes (#887)
+- Frames are stored before a stream completes, so a failed append is retryable and a closing session leaves no frames (#888, #889) (#911)
+- `/pjs/stats` totals no longer drop when a session closes (#892) (#911)
+- WebSocket server echoes the client's Close frame (#884) (#911)
+- `SecureCompressor::compress` refuses input its own decompression would reject (#895) (#911)
+- `pjs-js-client`: the WASM transport honours `priorityThreshold` and allows a new stream from a frame callback (#879) (#911)
+- `pjs-wasm` `generateFrames` sends each value once and leaves withheld values out of the skeleton (#885, #886) (#911)
+- `pjs-js-client`: WASM transport and `createPJSClient` work from the built package, including ESM; coverage runs again (#879, #883) (#911)
+- `pjson-rs` builds without default features with no unused `futures` dependency (#882) (#911)
+- `interactive-demo-server` serves the `/pjs` REST routes (#887) (#911)
 - HTTP sessions no longer stop after 10 streams; empty objects are no longer dropped (#861, #862) (#897)
 - Expired sessions report `Expired` and refuse data-producing operations; state conflicts return 409 instead of 500 (#863, #864) (#897)
 - CORS allows `X-PJS-API-Key` and exposes rate limit and count headers; 401 responses carry `WWW-Authenticate` (#867, #868, #869) (#897)
@@ -54,7 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
-- WebSocket planning of object-root documents is 10-12% faster with the default priority heuristic (#878)
+- WebSocket planning of object-root documents is 10-12% faster with the default priority heuristic (#878) (#911)
 - Dictionary training skips serialization when the store takes no samples (#855) (#897)
 - Metrics counters and request series reuse cached handles after the recorder is installed; pjs code no longer allocates per request (#788) (#823)
 
@@ -64,11 +64,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **Breaking:** HTTP sessions belong to the authenticated principal; other callers get 404 and do not see them in lists or stats (#824)
-- **Breaking:** `JsonWebTokenVerifier` refuses RS*, PS*, ES* and EdDSA unless explicitly allowed (#820)
-- `CompressionBombConfig` rejects a non-finite or below-1 `max_ratio` (#896)
-- **Breaking:** `ApiKeyConfig::new` rejects empty and duplicate keys with new `AuthConfigError` variants (#824)
-- `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650)
+- **Breaking:** HTTP sessions belong to the authenticated principal; other callers get 404 and do not see them in lists or stats (#824) (#911)
+- **Breaking:** `JsonWebTokenVerifier` refuses RS*, PS*, ES* and EdDSA unless explicitly allowed (#820) (#911)
+- `CompressionBombConfig` rejects a non-finite or below-1 `max_ratio` (#896) (#911)
+- **Breaking:** `ApiKeyConfig::new` rejects empty and duplicate keys with new `AuthConfigError` variants (#824) (#911)
+- `serde_json` 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650) (#911)
 - API key HMAC key is zeroized; ML-DSA seed is a fixed-size zeroizing buffer (#825, #847) (#897)
 - `ws` removed from `pjs-js-client` dependencies (peer `^8.23.0`), `pin-project-lite` 0.2.19, npm overrides for `cross-spawn`, `glob`, `minimatch`, and `typedoc` dropped (#803, #776) (#819)
 - `jsonwebtoken` uses the `aws_lc_rs` backend (it panicked on every Bearer request without one); `ring` banned in `deny.toml` (#804, #805) (#819)
@@ -77,15 +77,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** `StreamStoreGat`, `GatInMemoryStreamStore`, `StreamFilter` and session health APIs removed; `PjsAppState`, routers and handlers are generic over `<R, P, F>`; `get_session_dictionary` is no longer public (#842)
-- **Breaking:** `BatchGenerateFramesCommand` removed; `StreamRepositoryGat` delivery and session query methods reshaped (#893, #889, #892)
-- **Breaking:** `TokenVerifier::verify` returns a `TokenSubject` (`sub` with optional `iss`), JWTs require `sub`, and `ApiKeyConfig::new` takes named keys (#824)
-- **Breaking:** stream creation rejects unknown body fields; `priority_threshold` and `max_frames` removed (#894)
-- **Breaking:** `/ws` rejects subprotocol lists without `pjs.v1`; Rust and JS clients require a `pjs.v1` server (#835)
-- **Breaking:** `PjsWebSocketClient::new` accepts only `ws` and `wss`; `WebSocketClientConfig` gains `connect_timeout` (#826)
-- **Breaking:** `pjs-js-client` WebSocket transport rejects `headers`; `ResolvedClientConfig` replaces `Required<PJSClientConfig>` in transports (#827)
-- **Breaking:** `CompressionBombConfig.max_ratio` is a `CompressionRatio`; the bomb error message names the limit (#896, #895)
-- **Breaking:** `pjs-wasm` removes `extract_prioritized_fields_with_limit` and related items; non-object roots obey the threshold (#885)
+- **Breaking:** `StreamStoreGat`, `GatInMemoryStreamStore`, `StreamFilter` and session health APIs removed; `PjsAppState`, routers and handlers are generic over `<R, P, F>`; `get_session_dictionary` is no longer public (#842) (#911)
+- **Breaking:** `BatchGenerateFramesCommand` removed; `StreamRepositoryGat` delivery and session query methods reshaped (#893, #889, #892) (#911)
+- **Breaking:** `TokenVerifier::verify` returns a `TokenSubject` (`sub` with optional `iss`), JWTs require `sub`, and `ApiKeyConfig::new` takes named keys (#824) (#911)
+- **Breaking:** stream creation rejects unknown body fields; `priority_threshold` and `max_frames` removed (#894) (#911)
+- **Breaking:** `/ws` rejects subprotocol lists without `pjs.v1`; Rust and JS clients require a `pjs.v1` server (#835) (#911)
+- **Breaking:** `PjsWebSocketClient::new` accepts only `ws` and `wss`; `WebSocketClientConfig` gains `connect_timeout` (#826) (#911)
+- **Breaking:** `pjs-js-client` WebSocket transport rejects `headers`; `ResolvedClientConfig` replaces `Required<PJSClientConfig>` in transports (#827) (#911)
+- **Breaking:** `CompressionBombConfig.max_ratio` is a `CompressionRatio`; the bomb error message names the limit (#896, #895) (#911)
+- **Breaking:** `pjs-wasm` removes `extract_prioritized_fields_with_limit` and related items; non-object roots obey the threshold (#885) (#911)
 - **Breaking:** `generate-frames` returns Skeleton, Patch and Complete frames and completes the stream; values below `priority_threshold` are absent from the Skeleton (#829, #861) (#897)
 - **Breaking:** at most 100 finished streams are kept per session; older ones and their frames are evicted (#861) (#897)
 - **Breaking:** finished streams no longer carry `source_data`; sessions serialized by earlier versions no longer decode (#861) (#897)
