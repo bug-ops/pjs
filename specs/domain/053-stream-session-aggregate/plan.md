@@ -31,14 +31,14 @@ flowchart TD
 ```
 
 ## Design decisions
-- Two-phase frame generation (`extract_*` read-only, `commit_*` mutating) so the repository holds its per-session lock only for the commit.
+- Two-phase frame generation (`plan_*`/`extract_*` read-only, `commit_*` mutating) so the repository holds its per-session lock only for the commit.
 - Events are collected inside the aggregate and drained by the repository inside the same lock, then published by the handler; events are not published from the domain.
 - The clock is injected only at the aggregate; child streams use `Timestamp::now()`.
 - Durations use Welford mean plus fixed-alpha EMA; the EMA backs `SessionHealthSnapshot.metrics["recent_avg_duration_ms"]`.
-- Session limit is checked by `streams.len()`, not by active count.
+- Session limit is checked by `stats.active_streams`; finished streams do not count.
 
 ## Public API surface
-`pjson_rs::StreamSession`, `pjson_rs::domain::aggregates::stream_session::{SessionConfig, SessionStats, SessionHealth, StreamSession}`. Methods: `new`, `with_time_provider`, accessors (`id`, `state`, `config`, `stats`, `created_at`, `updated_at`, `expires_at`, `completed_at`, `client_info`, `duration`, `is_expired`, `is_active`, `streams`, `stream`), mutators listed in spec FR-002..FR-007, `health_check`, `pending_events`, `take_events`.
+`pjson_rs::StreamSession`, `pjson_rs::domain::aggregates::stream_session::{SessionConfig, SessionStats, SessionHealth, StreamSession}`. Methods: `new`, `with_time_provider`, accessors (`id`, `state`, `config`, `stats`, `created_at`, `updated_at`, `expires_at`, `completed_at`, `client`, `duration`, `is_expired`, `is_active`, `streams`, `stream`), mutators listed in spec FR-002..FR-007, FR-011 and FR-012, `health_check`, `pending_events`, `take_events`.
 
 ## Contracts
 
@@ -48,8 +48,8 @@ flowchart TD
 | `create_stream` | `is_active()`, below limit | `stats.total_streams` and `active_streams` +1, `StreamCreated` queued | none |
 | `complete_stream` | stream `Streaming` | `completed_streams` +1, duration means updated, `StreamCompleted` queued | `duration_ms` uses `as_millis() as f64` (`jiff::SignedDuration`) |
 | `commit_priority_frames` | `is_active()` | sequence numbers assigned only to surviving frames; output sorted by priority desc | stream vanished or no longer `Streaming`: skipped silently |
-| `close` | state `Active` | state `Completed`, active streams cancelled, `SessionClosed` queued | `stats.active_streams` not reduced |
-| `force_close_expired` | none | `Ok(false)` if not expired; else state `Failed`, streams removed | stats untouched |
+| `close` | effective state `Active` or `Expired`, not yet closed | state `Completed`, active streams cancelled, `SessionClosed` queued | `stats.active_streams` reduced per cancelled stream |
+| `force_close_expired` | none | `Ok(false)` if not expired; else state `Expired`, streams removed | `stats.active_streams` reset to 0 |
 | `extend_timeout` | not expired | `expires_at` increased, event queued | expiry overflow returns `InvalidInput` |
 | `take_events` | `&mut self` | queue empty | events lost if caller drops them |
 

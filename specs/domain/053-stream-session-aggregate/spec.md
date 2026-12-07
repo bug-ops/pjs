@@ -126,7 +126,7 @@ WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the se
 - NFR-TEST-001: all FRs covered by `tests/stream_session_comprehensive.rs` (`ManualTimeProvider`) and unit tests in `stream_session.rs`.
 
 ## 5. Data Model
-`StreamSession { id, state, config, stats, created_at, updated_at, expires_at, completed_at, streams: StreamMap, pending_events: VecDeque<DomainEvent>, client_info, user_agent, ip_address (all Option<String>), time_provider }`. `StreamState`: `Preparing | Streaming | Completed | Failed | Cancelled` (`#[non_exhaustive]`). `StreamMap` wraps `HashMap<StreamId, Stream>`.
+`StreamSession { id, state, config, stats, created_at, updated_at, expires_at, completed_at, streams: StreamMap, pending_events: VecDeque<DomainEvent>, client: ClientInfo, finished_streams: VecDeque<StreamId>, time_provider }`. `StreamState`: `Preparing | Streaming | Completed | Failed | Cancelled` (`#[non_exhaustive]`). `StreamMap` wraps `HashMap<StreamId, Stream>`.
 
 ## 6. Edge Cases and Errors
 
@@ -143,7 +143,7 @@ WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the se
 
 ## 7. Success Criteria
 - `cargo nextest run -p pjson-rs stream_session` passes.
-- `stats.active_streams` equals the number of `Preparing`/`Streaming` streams after create/start/complete/fail sequences (see Open Questions for `close()`).
+- `stats.active_streams` equals the number of `Preparing`/`Streaming` streams after every operation, including `cancel_stream`, `close()` and `force_close_expired()`.
 
 ## 8. Agent Boundaries
 - Always: mutate streams only through the aggregate; emit an event for every state change; keep `extract_*` read-only.
