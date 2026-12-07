@@ -6,11 +6,11 @@
  * 
  * @example
  * ```typescript
- * import { PJSClient, Priority } from '@pjs/client';
+ * import { PJSClient, Priority, TransportType } from '@pjson/node';
  * 
  * const client = new PJSClient({
  *   baseUrl: 'http://localhost:3000',
- *   transport: 'http'
+ *   transport: TransportType.HTTP
  * });
  * 
  * // Stream a document with progress callbacks; the endpoint argument is ignored
@@ -18,7 +18,7 @@
  *   data: { users: [{ id: 1, name: 'Ada' }] },
  *   onRender: (partialData, metadata) => {
  *     if (metadata.priority >= Priority.High) {
- *       updateUI(partialData);
+ *       console.log(partialData);
  *     }
  *   },
  *   onProgress: (progress) => {
@@ -80,7 +80,7 @@ export const DEFAULT_CONFIG = {
  *
  * @example
  * ```typescript
- * import { quickStart } from '@pjs/client';
+ * import { quickStart } from '@pjson/node';
  *
  * const client = await quickStart('http://localhost:3000');
  * // `data` is the document to stream; the endpoint argument is ignored.
