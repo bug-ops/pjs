@@ -17,7 +17,7 @@ related:
 code:
   - crates/pjs-core/src/infrastructure/http/axum_adapter.rs
   - crates/pjs-core/src/application/mod.rs
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # Feature: Axum Error to HTTP Status Mapping
@@ -53,10 +53,10 @@ verified: 2026-11-15
 ### FR-003: Authorization -> 401. Status: done.
 ### FR-004: Conflict -> 409. Status: done.
 ### FR-005: Concurrency -> 409. Status: done.
-### FR-006: Domain -> 500, except `DomainError::InvalidInput` -> 400 (#621; `GET /pjs/sessions?limit=0` returns 400). Status: done.
+### FR-006: Domain by variant (#863). `InvalidStateTransition`, `InvalidStreamState`, `InvalidSessionState`, `ConcurrencyConflict`, `TooManyStreams` -> 409; `SessionNotFound`, `StreamNotFound`, `NotFound` -> 404; `InvalidInput`, `InvalidPriority`, `InvalidPath`, `ValidationError` -> 400; all others (including `InvalidFrame`) -> 500. Status: done.
 ### FR-007: Logic -> 500. Status: done.
 ### FR-008: JSON body `{ "error": "<message>" }`. Status: done.
-### FR-009: Exhaustive mapping (compile-time). Status: done.
+### FR-009: Every current variant has an explicit arm; `DomainError` is non-exhaustive, so a `_ => 500` arm exists. Status: done.
 
 ## Non-Functional Requirements
 

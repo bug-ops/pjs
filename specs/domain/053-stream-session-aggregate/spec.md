@@ -23,7 +23,7 @@ code:
   - crates/pjs-core/tests/stream_session_comprehensive.rs
   - crates/pjs-domain/src/events/mod.rs
   - crates/pjs-domain/src/entities/stream.rs
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # Spec 053: StreamSession Aggregate
@@ -63,20 +63,21 @@ stateDiagram-v2
   [*] --> Initializing
   Initializing --> Active: activate()
   Active --> Completed: close()
-  Initializing --> Failed: force_close_expired() when expired
-  Active --> Failed: force_close_expired() when expired
-  Completed --> Failed: force_close_expired() when expired
+  Expired --> Completed: close()
+  Initializing --> Expired: expires_at passed
+  Active --> Expired: expires_at passed
+  Completed --> Expired: force_close_expired() when expired
 ```
 
 - `activate()` shall succeed only from `Initializing` and emit `SessionActivated`; otherwise `DomainError::InvalidStateTransition`.
-- `close()` shall succeed only from `Active`, cancel every active stream and emit exactly one `StreamCancelled` per stream that was active (streams already terminal get none), set `Completed`, set `completed_at`, then emit `SessionClosed` (#808). `SessionState::Closing` is assigned and overwritten inside the same call and is never observable.
-- `force_close_expired()` shall return `Ok(false)` if not expired; otherwise set `Failed` from any state, drain (remove) all streams, cancelling those that `is_active()` and emitting one `StreamCancelled` for each, then emit `SessionTimedOut { original_state, timeout_duration }` and return `Ok(true)`.
-- `is_active()` shall be `state == Active && !is_expired()`; `is_expired()` is `now > expires_at`.
+- `close()` shall succeed from `Active` or `Expired` while `completed_at` is unset, cancel every active stream (emitting one `StreamCancelled` each and decrementing `active_streams`), set `Completed` and `completed_at`, then emit `SessionClosed` (#808). `SessionState::Closing` is never observable.
+- `force_close_expired()` shall return `Ok(false)` if not expired; otherwise store `Expired`, drain (remove) all streams, cancelling the active ones with one `StreamCancelled` each, reset `active_streams` to 0, emit `SessionTimedOut { original_state, timeout }` and return `Ok(true)`.
+- `state()` shall return `Expired` when the stored state is `Initializing` or `Active` and `now > expires_at`; `is_active()` is `state() == Active`. Creating, starting, generating, batch generating, updating config and completing refuse an expired session with `InvalidSessionState`; cancel and close stay allowed (#864).
 Code: `stream_session.rs`. `SessionState` is `#[non_exhaustive]` in `pjs-domain`.
 
 ### FR-003 Stream creation and limits
-`create_stream(JsonData)` shall require `is_active()` (else `InvalidSessionState`), reject when `streams.len() >= max_concurrent_streams` (`TooManyStreams`), insert a `Stream` (built with `Stream::with_clock` from the session's `TimeProvider`, #759) using `default_stream_config`, increment `total_streams` and `active_streams`, emit `StreamCreated`. `create_stream_with_config(data, Option<StreamConfig>)` shall additionally apply the config via `update_stream_config` (emits `StreamConfigUpdated`); the second step cannot fail for a fresh `Preparing` stream and is guarded by a `debug_assert!`.
-Note: the stream limit counts **all** streams in the map including completed ones, not only active ones.
+`create_stream(JsonData)` shall require `is_active()` (else `InvalidSessionState`), reject when `stats.active_streams >= max_concurrent_streams` (`TooManyStreams`), insert a `Stream` (built with `Stream::with_clock` from the session's `TimeProvider`, #759) using `default_stream_config`, increment `total_streams` and `active_streams`, emit `StreamCreated`. `create_stream_with_config(data, Option<StreamConfig>)` shall additionally apply the config via `update_stream_config` (emits `StreamConfigUpdated`); the second step cannot fail for a fresh `Preparing` stream and is guarded by a `debug_assert!`.
+Finished streams never count against the limit (#861). Decoding rejects a session whose `stats.active_streams` differs from the number of active streams.
 Code: `create_stream`, `create_stream_with_config`, `update_stream_config`.
 
 ### FR-004 Stream lifecycle
@@ -88,13 +89,13 @@ Code: `start_stream`, `complete_stream`, `fail_stream`.
 
 ### FR-005 Frame generation with extract/commit split
 The session shall offer a two-phase API so a repository can run the expensive traversal outside a lock:
-- Single stream: `extract_prioritized_patches_for_stream(id, threshold)` (read-only, `&self`) then `commit_patch_frames_for_stream(id, patches, max_frames)`; `create_stream_patch_frames` composes both. Commit updates `total_frames`, adds the stream's byte delta to `total_bytes`, emits `FramesBatched` only when frames were produced.
+- Single stream: `plan_stream_frames` (read-only) then `commit_stream_frames(plan, max_frames: NonZeroUsize)`, which produces `[Skeleton, Patch.., Complete]` ([[044-domain-entities-events-priority-heuristic/spec|044]] FR-044-013), counts every frame in the stats, completes the stream with the bookkeeping of `complete_stream`, and emits `FramesBatched`, `StreamCompleted` and any `StreamEvicted`. It completes even when the threshold withheld values (#829). The all-streams batch path stays patch-only.
 - All streams: `extract_prioritized_patches_for_active_streams(threshold)` (only `Streaming` streams; others silently omitted) then `commit_priority_frames(extracted, batch_size)`; `create_priority_frames` composes both. Commit requires `is_active()` (else `InvalidSessionState`), chunks each stream's patches into at most 5 frames, keeps the `batch_size` highest-priority chunks, assigns sequence numbers only to survivors in each stream's original order, returns frames sorted by priority descending, adds `estimated_size` to `total_bytes`, emits `FramesBatched`.
 - `priority_threshold` is an inclusive minimum.
 Code: `stream_session.rs`; related issue #506 (sequence assignment only to surviving frames), #472.
 
 ### FR-006 Timeout extension and client info
-`extend_timeout(additional: SessionTimeout)` shall fail with `InvalidStateTransition` if already expired and with `InvalidInput` if the expiry would overflow, otherwise add the duration to `expires_at` and emit `SessionTimeoutExtended`. `set_client_info(client_info, user_agent, ip_address)` shall store the three optional strings and bump `updated_at`.
+`extend_timeout(additional: SessionTimeout)` shall fail with `InvalidStateTransition` if already expired and with `InvalidInput` if the expiry would overflow, otherwise add the duration to `expires_at` and emit `SessionTimeoutExtended`. `set_client(ClientInfo)` shall store the client metadata and bump `updated_at`; `client()` returns it (empty by default). `ClientInfo { label, user_agent: Option<ClientText>, ip: Option<IpAddr> }`; `ClientText` is truncated on a char boundary to 256 bytes; persisted wire field names are unchanged (#858).
 Status: done. `SessionTimeout` (`NonZeroU32`, `TryFrom<u64>`, 1..=`MAX_SESSION_TIMEOUT_SECONDS` = 7 days, default 3600 s) makes out-of-range timeouts unrepresentable (#596).
 
 ### FR-007 Event queue
@@ -112,6 +113,14 @@ Code: `health_check`.
 ### FR-010 Serialization
 `StreamSession` derives `Serialize`/`Deserialize`; the injected `TimeProvider` is `#[serde(skip)]` and restored to `SystemTimeProvider` on decode. `SessionId` uses `pjson_rs_domain::serde_support::session_id`.
 
+### FR-011 Finished-stream retention
+
+WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the session holds more than `MAX_FINISHED_STREAMS_PER_SESSION` (100) finished streams THE SYSTEM SHALL, in the same call, remove the earliest finished one and queue `StreamEvicted`. The order is a FIFO of stream ids (`finished_streams`) kept in the session and serialized with it, not `completed_at` or the id, so it is deterministic under a fixed clock; decoding rejects a list that disagrees with the streams. Invariant after every operation: finished streams <= 100 (#861).
+
+### FR-012 Cancel
+
+`cancel_stream(id)` shall require an active stream (else `InvalidStateTransition`; unknown id `StreamNotFound`), decrement `active_streams` and emit `StreamCancelled`. It is allowed on an expired session (#861).
+
 ## 4. Non-Functional Requirements
 - NFR-PERF-001: `commit_priority_frames` cost is proportional to total extracted patches across streams, not to `batch_size` (documented in the method doc). A repository must keep the lock-free `extract_*` outside its lock.
 - NFR-TEST-001: all FRs covered by `tests/stream_session_comprehensive.rs` (`ManualTimeProvider`) and unit tests in `stream_session.rs`.
@@ -126,9 +135,9 @@ Code: `health_check`.
 | `activate()` when not `Initializing` | `InvalidStateTransition` |
 | `create_stream` on expired or non-`Active` session | `InvalidSessionState` |
 | `create_stream` at limit | `TooManyStreams` |
-| `close()` from `Initializing`, `Completed`, `Failed` | `InvalidStateTransition` |
+| `close()` from `Initializing` (unexpired) or after a close | `InvalidStateTransition` |
 | `extend_timeout` on expired session | `InvalidStateTransition` |
-| `commit_patch_frames_for_stream` for a stream completed since extraction | `InvalidStreamState` (test `test_commit_patch_frames_for_stream_rejects_stream_completed_since_extraction`) |
+| `commit_stream_frames` for a stream finished since planning | `InvalidStreamState` |
 | Decoded session holding a stream whose `session_id` differs from the session id | rejected at decode (#573) |
 | `session_timeout_seconds` 0 or above 604800 | rejected by `SessionTimeout::try_from` (decode error) |
 
@@ -142,12 +151,11 @@ Code: `health_check`.
 - Never: call `Stream` mutators from handlers or adapters; bypass `take_events` inside `*_atomic` repository methods.
 
 ## 9. Open Questions
-- `close()` cancels streams but does not decrement `stats.active_streams` or count them in `failed_streams`; `force_close_expired()` removes streams but leaves stats unchanged. [NEEDS CLARIFICATION: intended?]
+- `close()` does not count the streams it cancels in `failed_streams`.
 - `fail_stream`, `force_close_expired` and `extend_timeout` have no production caller; nothing sweeps expired sessions (see [[057-in-memory-repositories/spec|057]]).
 - `SessionConfig` fields are `pub`; both `max_concurrent_streams` (`MaxConcurrentStreams`, 1..=1000, #769) and the timeout range are typed.
-- `client_info`, `user_agent`, `ip_address` are `Option<String>` (primitive obsession).
 - `pending_events` is unbounded if no caller drains it; only `*_atomic` methods and `save_and_publish` drain.
-- `max_concurrent_streams` counts finished streams, so a session can become permanently full.
+- Streams drained by `force_close_expired` and streams of closed sessions keep their frames until session eviction exists.
 
 ## 10. See Also
 [[053-stream-session-aggregate/plan|plan]], [[052-domain-gat-ports/spec|052]], [[055-application-commands/spec|055]], `crates/pjs-domain/src/events/mod.rs` for the 20 `DomainEvent` variants.

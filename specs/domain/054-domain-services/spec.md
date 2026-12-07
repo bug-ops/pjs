@@ -19,7 +19,7 @@ code:
   - crates/pjs-core/src/domain/services/validation_service.rs
   - crates/pjs-core/tests/schema_validation_integration.rs
   - crates/pjs-core/examples/schema_validation_demo.rs
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # Spec 054: Domain Services
@@ -51,7 +51,7 @@ Document `domain::services::ValidationService` as built, including bounds that p
 Code: `validation_service.rs` (`validate`, `validate_with_depth`).
 
 ### FR-002 Type and range rules
-- `Integer { minimum, maximum }` accepts only `JsonData::Integer`; `Number` accepts `Float` or `Integer` and rejects NaN/infinite with `TypeMismatch { expected: "finite number" }`.
+- `Integer { minimum, maximum }` accepts `JsonData::Integer` and `LargeUnsigned` (range compared in `i128`); `Number` accepts `Float`, `Integer` or `LargeUnsigned` and rejects NaN/infinite with `TypeMismatch { expected: "finite number" }` (#830).
 - Violations return `OutOfRange` (bounds rendered as strings, `∞`/`-∞` for missing).
 Code: `validate_integer`, `validate_number`.
 

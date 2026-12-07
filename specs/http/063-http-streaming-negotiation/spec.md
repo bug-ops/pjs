@@ -25,7 +25,7 @@ code:
   - crates/pjs-core/src/infrastructure/http/streaming.rs
   - crates/pjs-core/src/infrastructure/http/handlers/streams.rs
   - crates/pjs-bench/benches/http_streaming.rs
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # HTTP frame streaming and `Accept` negotiation
@@ -50,7 +50,7 @@ Feature gate: `http-server` (deps `async-stream`, `headers-accept`, `mediatype`)
 
 ### FR-001 Streaming route
 
-The handler shall run the same query as `GET .../frames` (`since_sequence`, `priority`, `limit`; page capped by `MAX_PAGINATION_LIMIT`; same 400/404 errors), then emit frames through `BatchFrameStream::new(stream::iter(frames), format, 1)` (one frame per chunk). The response carries `X-Total-Count` equal to `FramesResponse.total_count`, `Cache-Control: no-cache`, and the format's `Content-Type`. Code: `stream_stream_frames`.
+The handler shall run the same query as `GET .../frames` (`since_sequence`, `priority`, `limit`; page capped by `MAX_FRAMES_PAGE_SIZE` = 1002, as for `GET .../frames`; same 400/404 errors), then emit frames through `BatchFrameStream::new(stream::iter(frames), format, 1)` (one frame per chunk). The response carries `X-Total-Count` equal to `FramesResponse.total_count`, `Cache-Control: no-cache`, and the format's `Content-Type`. A generated stream starts with the Skeleton and ends with Complete; both are `CRITICAL`, so any `priority` filter keeps them. An evicted stream answers 404 (#829). Code: `stream_stream_frames`.
 
 ### FR-002 Format selection
 

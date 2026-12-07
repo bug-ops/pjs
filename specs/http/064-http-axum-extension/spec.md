@@ -17,7 +17,7 @@ related:
   - "[[060-http-rest-api/spec|HTTP REST API]]"
   - "[[063-http-streaming-negotiation/spec|Streaming and negotiation]]"
 code:
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # `PjsExtension`: bolt-on PJS routes for existing axum apps
@@ -62,7 +62,7 @@ The middleware shall insert `PjsStreamingRequest { enabled: true }` into request
 
 ### FR-004 CORS opt-in (CWE-942)
 
-`HttpExtensionConfig::allowed_origins` defaults to `[]`: no CORS layer and no `Access-Control-Allow-Origin` header. A non-empty list is validated by the shared `build_cors_layer_from_origins`; an invalid list (for example `*` mixed with explicit origins) logs an error and adds no CORS layer (fail closed, no panic).
+`HttpExtensionConfig::allowed_origins` defaults to `[]`: no CORS layer and no `Access-Control-Allow-Origin` header. A non-empty list is validated by the shared `build_cors_layer_from_origins` (which allows `x-pjs-api-key` and exposes `retry-after`, `x-ratelimit-*` and `x-total-count`); an invalid list (for example `*` mixed with explicit origins) logs an error and adds no CORS layer (fail closed, no panic).
 
 ### FR-005 Config defaults
 

@@ -12,6 +12,7 @@ Shipped behavior at a glance:
 | Topic | Shipped in 0.8 |
 |-------|----------------|
 | Priority range | 1-255; zero is rejected by the `Priority` type. Named levels: `CRITICAL` 100, `HIGH` 80, `MEDIUM` 50, `LOW` 25, `BACKGROUND` 10 |
+| HTTP generation | `generate-frames` produces a `Skeleton`, `Patch` frames and a `Complete`, and completes the stream (section 6.4) |
 | Frame types | `Skeleton`, `Patch`, `Complete`, `Error` (typed `FrameBody`); keep-alive on WebSocket is `Ping`/`Pong` |
 | WebSocket envelope | `{"type": "<Variant>", "data": {...}}` (`WsMessage`), one JSON document per text frame |
 | HTTP envelope | One frame JSON object per NDJSON line or per SSE `data:` event |
@@ -138,7 +139,7 @@ Decoding validates the frame: the payload must match `frame_type`, and `Skeleton
 
 ### 3.2 Skeleton Frame
 
-The initial document structure. The `payload` is the skeleton document itself:
+The initial document structure. The `payload` is the skeleton document itself. Over HTTP it holds only the values the patches deliver (section 6.4):
 
 ```json
 {
@@ -243,7 +244,7 @@ Wrong arity, an unknown `op`, a wrong argument kind, a wrong segment kind and a 
 | Constant | Value | Typical use |
 |----------|-------|-------------|
 | `Priority::CRITICAL` | 100 | IDs, status flags, skeletons, completion and error frames |
-| `Priority::HIGH` | 80 | Names, titles, key identifiers; the WebSocket default for unmapped keys |
+| `Priority::HIGH` | 80 | Names, titles, key identifiers |
 | `Priority::MEDIUM` | 50 | Main content, descriptions |
 | `Priority::LOW` | 25 | Metadata, stats, counts |
 | `Priority::BACKGROUND` | 10 | Historical data, logs, archives |
@@ -252,13 +253,25 @@ Any value in between is valid; `Priority::is_critical` is true from 100 upward.
 
 ### 4.2 Priority Assignment
 
-Priorities are assigned by top-level key. On the WebSocket the client supplies a `priority_mapping` in its `StreamInit` options; a key that is not in the mapping gets `Priority::HIGH`:
+All transports share one heuristic. A field name, matched case-insensitively, decides first:
+
+| Priority | Field names |
+|----------|-------------|
+| 100 | `id`, `uuid`, `status`, `state`, `error`, `type`, `kind` |
+| 80 | `name`, `title`, `label`, `email`, `username`, `description`, `message` |
+| 50 | `content`, `body`, `value`, `data` |
+| 25 | `created_at`, `updated_at`, `version`, `metadata` |
+| 10 | `analytics`, `debug`, `trace`, `logs`, `history`, `comments`, `reviews` |
+
+Any other value starts at 50 and is adjusted by depth (+20 at the top level, +10 at the second, -10 below the fifth) and by shape (long strings and large arrays and objects rank lower, short strings higher).
+
+HTTP ranks each leaf value; a stream's priority rules override the heuristic by key. The WebSocket ranks top-level keys; a `priority_mapping` in the `StreamInit` options overrides the heuristic:
 
 ```json
 {"max_frame_size": 65536, "client_fps": null, "priority_mapping": {"id": 100, "profile": 50, "logs": 10}}
 ```
 
-The server sends frames highest priority first and in a stable order within one priority. Nested structures do not inherit or override priorities, and priorities do not change after the plan is built.
+On the WebSocket the server sends frames highest priority first and in a stable order within one priority, and nested structures do not inherit or override priorities. Priorities do not change after the plan is built.
 
 ### 4.3 Pacing
 
@@ -308,7 +321,7 @@ X-Total-Count: 2
 {"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Patch","priority":80,"sequence":1,"timestamp":"2026-11-18T10:15:30.125000Z","payload":{"patches":[{"path":"$.user.id","operation":"set","value":12345}]},"metadata":{}}
 ```
 
-The route accepts the same query parameters as `GET .../frames` (`since_sequence`, `priority`, `limit`). It serializes one already-materialised page of frames, one frame at a time; it is not a live subscription.
+The route accepts the same query parameters as `GET .../frames` (`since_sequence`, `priority`, `limit`). It serializes one already-materialised page of at most 1002 frames (1000 patch frames, the skeleton and the completion), one frame at a time; it is not a live subscription. `Skeleton` and `Complete` frames are critical, so a `priority` filter keeps them.
 
 ### 6.2 HTTP: Server-Sent Events
 
@@ -356,6 +369,34 @@ The server answers with the planned frames in priority order, each holding one p
 ```
 
 Session ids are chosen by the client and scoped to its connection. Invalid options are answered with an `Error` message (code 400) and no session. The full error table and close codes are in `specs/websocket/067-websocket-wire-protocol/spec.md`.
+
+### 6.4 HTTP: Stream Lifecycle
+
+| Route | Effect |
+|-------|--------|
+| `POST /pjs/sessions` | Creates a session |
+| `POST /pjs/sessions/{sid}/streams` | Creates a stream from `{"data": ...}` |
+| `POST /pjs/sessions/{sid}/streams/{stid}/start` | Starts the stream |
+| `POST /pjs/sessions/{sid}/streams/{stid}/generate-frames` | Generates all frames and completes the stream |
+| `POST /pjs/sessions/{sid}/streams/{stid}/cancel` | Cancels an unfinished stream; 204 |
+| `POST /pjs/sessions/{sid}/close` | Cancels the active streams and completes the session; 204 |
+
+**Frame order.** `generate-frames` accepts `priority_threshold` (default 10) and `max_frames` (1 to 1000, default 16; bounds the patch frames). It returns one `Skeleton`, at most `max_frames` patch frames and one `Complete`, with contiguous sequence numbers. Calling it again answers 409.
+
+**Threshold.** The stream completes even when the threshold withholds values. A withheld value is absent from the skeleton and from the patches, so no placeholder can be mistaken for data. An object with nothing left inside is absent too, and an array is a single value, sent whole or not at all. A withheld root object has the skeleton `{}`; a withheld root array or scalar has the skeleton `null`.
+
+**Limits and retention.** Only unfinished streams count against `max_concurrent_streams` (default 10). A session keeps its 100 most recently finished streams. Older ones are removed with their frames and answer 404, so read the frames before 100 later streams finish.
+
+**Expiry.** A session past its expiry time reports `"state": "Expired"`, which `GET /pjs/sessions/search?state=Expired` accepts. Creating, starting and generating streams answer 409; `cancel` and `close` still work.
+
+**Status codes.**
+
+| Status | Cause |
+|--------|-------|
+| 400 | Invalid input, priority or path |
+| 404 | Unknown or removed session or stream |
+| 409 | Operation not allowed in the current session or stream state, expired session, stream limit reached, concurrent modification |
+| 500 | Internal failure |
 
 ## 7. Client Implementation
 
@@ -410,7 +451,7 @@ function render(document, priority) {
 
 ### 8.1 Priority Extraction
 
-On the WebSocket the server derives a frame's priority from the client's `priority_mapping`, keyed by top-level key, and falls back to `Priority::HIGH`. The server computes no heuristic priorities from key names or values.
+The server derives priorities from the heuristic of section 4.2. A WebSocket `priority_mapping` or a stream's priority rules override it by key.
 
 ### 8.2 Streaming Pipeline
 
@@ -422,7 +463,7 @@ The WebSocket server runs this pipeline for each `StreamInit`:
 4. Send the frames highest priority first, paced by `client_fps` and the adaptive delay fed by `FrameAck`.
 5. Send `StreamComplete`; the session id is reusable afterwards.
 
-The HTTP route has no planner: it serializes frames already stored for a stream (section 6.1). To embed the WebSocket server, mount `create_websocket_router` with an `AxumWebSocketTransport` as state (see `crates/pjs-core/examples/js_client_ws_fixture.rs`).
+Over HTTP, `generate-frames` plans and stores the frames (section 6.4), and the frame routes serialize what is stored (section 6.1). To embed the WebSocket server, mount `create_websocket_router` with an `AxumWebSocketTransport` as state (see `crates/pjs-core/examples/js_client_ws_fixture.rs`).
 
 ## 9. Performance Considerations
 
@@ -528,7 +569,7 @@ Each output line is one frame object as in section 3.1. Use `Accept: text/event-
 
 Reference implementations are available at:
 
-- Rust: [github.com/bug-ops/pjs](github.com/bug-ops/pjs)
+- Rust: [github.com/bug-ops/pjs](https://github.com/bug-ops/pjs)
 
 ## 13. Appendices
 
@@ -547,3 +588,4 @@ Reference implementations are available at:
 - v1.0-draft (2025-05): Initial draft specification
 - 2026-11: Added the Implementation Status section describing where `pjson-rs` 0.8 differs from this draft
 - 2026-12: Rewrote sections 3 to 8 and 11 to the shipped protocol (`WsMessage`, `WirePatch`, `JsonPath`, HTTP NDJSON and SSE framing); the draft design is no longer described (#794)
+- 2026-12: Added the HTTP stream lifecycle (skeleton and completion frames, retention, expiry, status codes) and the shared priority heuristic

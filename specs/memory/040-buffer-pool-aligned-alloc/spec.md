@@ -23,7 +23,7 @@ related:
   - "[[041-simd-features-and-global-allocator/spec]]"
   - "[[005-string-arena-safe-interning/spec]]"
   - "[[051-security-limits-and-validated-config/spec]]"
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # Spec 040: Buffer Pool and SIMD-Aligned Allocator
@@ -53,7 +53,7 @@ Part of [[MOC-specs]]. Rules in [[constitution]]. Plan: [[040-buffer-pool-aligne
 
 ### FR-040-003 AlignedBuffer construction
 
-`AlignedBuffer::new(capacity, alignment)` shall reject a non-power-of-two alignment and an alignment above 4096 with `InvalidInput`; raise alignment to at least `align_of::<usize>()`; round capacity up to the alignment with checked arithmetic (overflow returns `InvalidInput`, never wraps); and use at least one alignment unit of capacity (zero capacity yields capacity == alignment). `new_sse` (16), `new_avx2` (32), `new_avx512` (64) are shorthands.
+`AlignedBuffer::new(capacity, SimdAlignment)` shall raise alignment to at least `align_of::<usize>()`; round capacity up to the alignment with checked arithmetic (overflow returns `InvalidInput`, never wraps); and use at least one alignment unit of capacity (zero capacity yields capacity == alignment). `new_sse` (16), `new_avx2` (32), `new_avx512` (64) are shorthands.
 Status: done. Tests cover overflow and wraparound boundaries.
 
 ### FR-040-004 AlignedBuffer growth
@@ -73,12 +73,12 @@ Status: done. `acquire_with_capacity(n)` with `n` above 4 MiB returns `DomainErr
 
 ### FR-040-007 Acquire
 
-`BufferPool::acquire(size)` shall: validate `size` against `buffers.max_buffer_size` (`SecurityViolation`); reuse a pooled buffer of the same size if any (cache hit, never fails on the budget); otherwise, when the live bytes (handed out plus retained) plus the size-class capacity of `size` would exceed `max_total_memory`, evict idle buffers (largest size class first, oldest first) until it fits and retry the reservation once, rejecting with `ResourceExhausted` (message contains "memory limit") only if it still does not fit; without concurrent acquires that means the checked-out bytes plus the class exceed the limit, while a racing caller may take the freed room and make the call fail safe (#773). Then allocate a new aligned buffer (cache miss). Every buffer is charged its size-class capacity (`size` rounded up to the effective alignment) from allocation until it is freed; `current_memory_usage()` returns the live bytes in O(1). A returned `PooledBuffer` shall have `len == 0`.
+`BufferPool::acquire(size)` shall: validate `size` against `buffers.max_buffer_size` (`SecurityViolation`); reuse a pooled buffer of the same size if any (cache hit, never fails on the budget); otherwise, when the live bytes (handed out plus retained) plus the size-class capacity of `size` would exceed `max_total_memory`, evict idle buffers (largest size class first, oldest first) until it fits and retry the reservation once, rejecting with `ResourceExhausted` (message contains "memory limit") only if it still does not fit; without concurrent acquires that means the checked-out bytes plus the class exceed the limit, while a racing caller may take the freed room and make the call fail safe (#773). Then allocate a new aligned buffer (cache miss). Every buffer is charged its size-class capacity (`size` rounded up to the effective alignment) from allocation until it is freed; `current_memory_usage()` returns the live bytes in O(1). A returned `PooledBuffer` shall have `len == 0`. `acquire` performs no alignment validation (#850).
 Status: done.
 
 ### FR-040-008 Return on drop
 
-When a `PooledBuffer` is dropped, the pool shall clear it and push it back to its bucket only if its capacity equals its size-class capacity, its layout alignment equals the pool's effective alignment, and the bucket holds fewer than `max_buffers_per_bucket` buffers; otherwise the buffer is freed and its charge released. A buffer grown or replaced while checked out is therefore freed; that growth is outside the budget.
+`PooledBuffer` implements `Deref`/`DerefMut<Target = AlignedBuffer>`; the former `buffer`, `buffer_mut`, `capacity` and `clear` methods are reached through it (#851). When a `PooledBuffer` is dropped, the pool shall clear it and push it back to its bucket only if its capacity equals its size-class capacity, its layout alignment equals the pool's effective alignment, and the bucket holds fewer than `max_buffers_per_bucket` buffers; otherwise the buffer is freed and its charge released. A buffer grown or replaced while checked out is therefore freed; that growth is outside the budget.
 Status: done. Test: `test_per_bucket_limit_enforcement`.
 
 ### FR-040-009 Cleanup
@@ -88,7 +88,7 @@ Status: done.
 
 ### FR-040-010 Configuration
 
-`PoolConfig` fields are private and always derive from a `ValidatedSecurityConfig`: `Default` (alignment 32), `From<&ValidatedSecurityConfig>`, `from_security_config`, presets `simd_optimized()` (alignment 64, high-throughput limits), `low_memory()` (stats off), `development()`. `BufferPool::new`, `with_config`, `with_security_config` construct pools.
+`PoolConfig` fields are private and always derive from a `ValidatedSecurityConfig`: `Default` (alignment 32, delegating to the validated-config conversion), `From<&ValidatedSecurityConfig>`, `from_security_config`, presets `simd_optimized()` (alignment 64, high-throughput limits), `low_memory()` (stats off), `development()`. `BufferPool::new`, `with_config`, `with_security_config` construct pools.
 Status: done.
 
 ### FR-040-011 Global pool
@@ -98,7 +98,7 @@ Status: done.
 
 ### FR-040-012 Statistics
 
-When `track_stats` is true the pool shall count `total_allocations`, `cache_hits`, `cache_misses`, `cleanup_count`. `PoolStats::hit_ratio()` returns hits / allocations.
+`BufferPool::stats()` returns `PoolStats` and `cleanup()` returns `CleanupStats`, both infallible (#851). When `track_stats` is true the pool shall count `total_allocations`, `cache_hits`, `cache_misses`, `cleanup_count`. `PoolStats::hit_ratio()` returns hits / allocations.
 `PoolStats::current_memory_usage` and `peak_memory_usage` report the live bytes and their high-water mark regardless of `track_stats`.
 Status: done (#747).
 
@@ -109,9 +109,14 @@ Status: done.
 
 ### FR-040-014 `SimdAligned` allocator
 
-`SimdAligned { align }` shall be an `unsafe impl Allocator` over `Global` that serves each layout widened to `max(align, layout.align())` and re-derives the same widened layout in `deallocate`, `grow`, `grow_zeroed` and `shrink`. Every block is aligned to at least `max(align, layout.align())`; `grow` and `shrink` preserve contents up to the smaller size and keep the alignment; blocks are exactly the requested size, so `Vec::capacity` equals the capacity asked for; a zero-sized layout allocates and deallocates nothing. `AlignedBuffer` is a newtype over a private `Vec<u8, SimdAligned>` with the same public methods and the same checks as FR-040-003/004, and no manual `Send` or `Sync` impl.
+`SimdAligned`, built by `new(SimdAlignment)`, shall be an `unsafe impl Allocator` over `Global` that serves each layout widened to `max(align, layout.align())` and re-derives the same widened layout in `deallocate`, `grow`, `grow_zeroed` and `shrink`. Every block is aligned to at least `max(align, layout.align())`; `grow` and `shrink` preserve contents up to the smaller size and keep the alignment; blocks are exactly the requested size, so `Vec::capacity` equals the capacity asked for; a zero-sized layout allocates and deallocates nothing. `AlignedBuffer` is a newtype over a private `Vec<u8, SimdAligned>` with the same public methods and the same checks as FR-040-003/004, and no manual `Send` or `Sync` impl.
 Code: `parser/buffer_pool/simd_aligned.rs`. Tests: Miri unit tests for grow and shrink across alignments and for a zero-sized layout; `crates/pjs-bench/benches/buffer_pool.rs` (acquire, extend, reserve, release, 1 KiB to 1 MiB, system allocator and `mimalloc`).
 Status: done (#790).
+
+### FR-040-015 `SimdAlignment`
+
+`SimdAlignment(NonZeroUsize)` shall be built by `TryFrom<usize>` only for a power of two <= 4096; `From<SimdType>` is the only ISA table (16/32/64/16).
+Status: done (#850).
 
 ## Non-Functional Requirements
 
@@ -137,8 +142,7 @@ Status: done (#790).
 
 | Case | Error |
 |---|---|
-| alignment 0, 3, 17 | `InvalidInput("Alignment .. is not a power of 2")` |
-| alignment > 4096 | `InvalidInput` |
+| `SimdAlignment::try_from` of 0, 3, 17 or above 4096 | error |
 | capacity near `usize::MAX` | `InvalidInput` ("overflows when rounding") |
 | `reserve` result > `isize::MAX` | `InvalidInput` |
 | allocator returns null | `ResourceExhausted` |
@@ -159,8 +163,6 @@ Status: done (#790).
 
 ## Open Questions
 
-- `BufferLimits::max_pool_size` exists in the security config presets but is not read by `BufferPool`.
-- `PooledBuffer::buffer()`/`buffer_mut()` return `Option` although the inner value is always `Some` until drop.
 - A dropped buffer is pooled without checking `max_total_memory` or its TTL; only `cleanup()` removes stale buffers, and nothing calls it.
 - `AlignedBuffer::new` allocates uninitialised memory; `len` starts at 0 so reads are bounded, but `spare_capacity_mut` is the only safe way to write into the spare capacity.
 - No production caller: usage is limited to `examples/zero_copy_demo.rs` and `tests/zero_copy_integration_test.rs`; the pool is covered by `benches/buffer_pool.rs`.

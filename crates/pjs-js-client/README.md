@@ -1,7 +1,7 @@
 # PJS JavaScript/TypeScript Client
 
-[![npm version](https://badge.fury.io/js/%40pjs%2Fclient.svg)](https://www.npmjs.com/package/@pjs/client)
-[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/pjs-rs/pjs)
+[![npm version](https://img.shields.io/npm/v/@pjson/node)](https://www.npmjs.com/package/@pjson/node)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](https://github.com/bug-ops/pjs#license)
 [![TypeScript](https://img.shields.io/badge/TypeScript-Ready-blue.svg)](https://www.typescriptlang.org/)
 
 **Progressive JSON Loading for JavaScript & TypeScript Applications**
@@ -24,47 +24,56 @@ The official JavaScript/TypeScript client library for the Priority JSON Streamin
 ### Installation
 
 ```bash
-npm install @pjs/client
+npm install @pjson/node
 # or
-yarn add @pjs/client
+yarn add @pjson/node
 # or
-pnpm add @pjs/client
+pnpm add @pjson/node
+```
+
+In a browser without a bundler, load the UMD build. It has no module dependencies and defines the global `PJS`:
+
+```html
+<script src="https://unpkg.com/@pjson/node/dist/index.umd.js"></script>
+<script>
+  const client = new PJS.PJSClient({ baseUrl: 'http://localhost:3000' });
+  client.stream('/', { data: { id: 1, name: 'Ada' } }).then((result) => console.log(result));
+</script>
 ```
 
 ### Basic Usage
 
+You give the client a document, the server sends it back most important values first, and you render as it arrives. The HTTP, SSE and WebSocket transports require `StreamOptions.data` and ignore the `endpoint` argument, so these examples pass `'/'`.
+
 ```typescript
-import { PJSClient, Priority } from '@pjs/client';
+import { PJSClient, Priority } from '@pjson/node';
 
-// Create client
-const client = new PJSClient({
-  baseUrl: 'http://localhost:3000'
-});
+const client = new PJSClient({ baseUrl: 'http://localhost:3000' });
 
-// Stream JSON with progressive rendering
-const data = await client.stream('/api/users', {
+const result = await client.stream('/', {
+  data: { id: 1, name: 'Ada', logs: ['signed in'] },
   onRender: (partialData, metadata) => {
-    // Render immediately for high-priority data
     if (metadata.priority >= Priority.High) {
-      updateUI(partialData);
+      console.log('Important data so far:', partialData);
     }
   },
   onProgress: (progress) => {
-    console.log(`Loading: ${progress.completionPercentage}%`);
+    console.log(`Frames received: ${progress.framesReceived}`);
   }
 });
 
-console.log('Complete data:', data);
+console.log('Complete data:', result);
+await client.disconnect();
 ```
 
 ### Quick Start Helper
 
 ```typescript
-import { quickStart } from '@pjs/client';
+import { quickStart } from '@pjson/node';
 
-// Minimal setup with smart defaults
 const client = await quickStart('http://localhost:3000');
-const userData = await client.stream('/api/user/profile');
+const profile = await client.stream('/', { data: { id: 1, name: 'Ada' } });
+await client.disconnect();
 ```
 
 ## 📚 API Reference
@@ -95,15 +104,13 @@ class PJSClient {
 ```typescript
 interface PJSClientConfig {
   baseUrl: string                    // PJS server URL
-  transport?: TransportType          // 'http' | 'websocket' | 'sse'
+  transport?: TransportType          // 'http' (default) | 'websocket' | 'sse' | 'wasm'
   sessionId?: string                 // Existing session ID
   headers?: Record<string, string>   // Custom headers
   timeout?: number                   // Request timeout (default: 30000)
   debug?: boolean                    // Enable debug logging
-  bufferSize?: number                // Buffer size (default: 1MB)
-  priorityThreshold?: Priority       // Minimum priority to process
-  maxConcurrentStreams?: number      // Max concurrent streams
-  maxStreamBytes?: number            // Max bytes per stream: WebSocket StreamPatch messages and SSE data and error events (default: 16 MiB)
+  priorityThreshold?: Priority       // Minimum priority to receive (default: Background)
+  maxStreamBytes?: number            // Max bytes per stream, see Receive limits (default: 16 MiB)
   stateDelivery?: 'live' | 'snapshot' // Per-frame state: 'live' (default, read-only, no copy) or a clone
 }
 ```
@@ -112,11 +119,10 @@ interface PJSClientConfig {
 
 ```typescript
 interface StreamOptions {
-  priorityStrategy?: PriorityStrategy  // Custom prioritization
   onRender?: RenderCallback           // Progressive rendering
   onProgress?: ProgressCallback       // Progress updates
   timeout?: number                    // Stream timeout
-  data?: JsonValue                    // Document to stream (required by the WebSocket transport)
+  data?: JsonValue                    // Document to stream (required by HTTP, SSE and WebSocket)
   queryParams?: Record<string, string>
   headers?: Record<string, string>
 }
@@ -137,26 +143,28 @@ enum Priority {
 ### Event System
 
 ```typescript
+import { PJSEvent } from '@pjson/node';
+
 // Listen for events
-client.on('skeleton_ready', ({ data, processingTime }) => {
+client.on(PJSEvent.SkeletonReady, ({ data, processingTime }) => {
   console.log('Initial structure ready:', data);
 });
 
-client.on('patch_applied', ({ patch, priority, path, appliedPatches, skippedPatches }) => {
+client.on(PJSEvent.PatchApplied, ({ patch, priority, path, appliedPatches, skippedPatches }) => {
   console.log(`Applied ${patch.operation} to ${path} (${appliedPatches} applied, ${skippedPatches} skipped)`);
 });
 
-client.on('stream_complete', ({ data, stats, totalTime }) => {
+client.on(PJSEvent.StreamComplete, ({ data, stats, totalTime }) => {
   console.log(`Stream completed in ${totalTime}ms`);
   console.log('Final data:', data);
   console.log('Statistics:', stats);
 });
 
-client.on('progress_update', (progress) => {
-  console.log(`Progress: ${progress.completionPercentage}%`);
+client.on(PJSEvent.ProgressUpdate, (progress) => {
+  console.log(`Frames received: ${progress.framesReceived}`);
 });
 
-client.on('server_shutdown', () => {
+client.on(PJSEvent.ServerShutdown, () => {
   console.log('Server is shutting down; reconnect later');
 });
 ```
@@ -181,28 +189,38 @@ ignored) they call the shipped REST routes:
 
 1. `POST /pjs/sessions` with `{"client_info": "<string>"}` on `connect()`.
 2. `POST /pjs/sessions/{sid}/streams` with `{data}`, then `POST .../start`, then
-   `POST .../generate-frames` with `{priority_threshold, max_frames: 1000}`.
-3. `GET .../frames/stream?priority=<priorityThreshold>`: NDJSON for HTTP
-   (`Accept: application/x-ndjson`), `text/event-stream` through an
-   `EventSource` for SSE.
+   `POST .../generate-frames` with `{priority_threshold, max_frames: 1000}`,
+   which completes the server stream.
+3. `GET .../frames/stream?priority=<priorityThreshold>`, read with `fetch`:
+   NDJSON for HTTP (`Accept: application/x-ndjson`), `text/event-stream` for SSE.
+4. `POST /pjs/sessions/{sid}/close` on `disconnect()`. A stream that is aborted
+   or fails before its frames exist is cancelled with
+   `POST .../streams/{stid}/cancel`. Both calls are best effort.
 
-The server page holds Patch frames only. The client synthesizes the Skeleton
-(empty `{}`) and Complete frames and sets `total_frames` to skeleton + patches +
-Complete, so `framesReceived === totalFrames` at completion.
+The server sends a Skeleton frame, Patch frames and a Complete frame.
+`stream()` resolves only after the Complete frame and every announced frame
+have arrived; a missing or unparsable frame rejects it with a
+`ConnectionError`.
+
+Values below `priorityThreshold` are withheld: they are absent from the result,
+not replaced by a placeholder. An object with nothing left inside is absent
+too, and an array is sent whole or not at all. A withheld root object resolves
+as `{}`, a withheld root array or scalar as `null`.
 
 Limits: one stream at a time (a second `stream()` rejects the first with
-`STREAM_ERROR`); the page is generated once, not a live tail; at most 1000
-frames per stream; SSE headers apply to the REST calls only (`EventSource`
-cannot set headers); no automatic reconnection.
+`STREAM_ERROR`); the frames are generated once, not a live tail; at most 1000
+patch frames per stream; no automatic reconnection.
 
 ### HTTP Transport (Default)
 
 Best for: Simple integration, maximum compatibility
 
 ```typescript
+import { PJSClient, TransportType } from '@pjson/node';
+
 const client = new PJSClient({
   baseUrl: 'http://localhost:3000',
-  transport: 'http'
+  transport: TransportType.HTTP
 });
 ```
 
@@ -214,9 +232,11 @@ The client uploads the document and the server streams it back by priority, so
 `StreamOptions.data` is required (`null` is a valid document):
 
 ```typescript
+import { PJSClient, TransportType } from '@pjson/node';
+
 const client = new PJSClient({
   baseUrl: 'ws://localhost:3000',
-  transport: 'websocket'
+  transport: TransportType.WebSocket
 });
 
 const document = await client.stream('/ignored', { data: { id: 1, name: 'Ada' } });
@@ -295,34 +315,49 @@ Server requirements (Rust side):
   `stateDelivery: 'snapshot'` for an independent copy per frame.
 - `engines.node` is `^22.20.0 || >=24.5.0` (see Requirements below).
 - An invalid `maxStreamBytes` throws a `ConfigurationError`.
+- Options that had no effect are removed from the configuration and stream
+  options. `priorityThreshold` now also applies to the WebSocket transport.
+- `PJSClient` no longer extends Node's `EventEmitter`. It provides `on`, `off`,
+  `once`, `emit`, `removeListener`, `removeAllListeners` and `listenerCount`.
+- HTTP and SSE require a server that sends Skeleton and Complete frames.
 
 ### Server-Sent Events
 
-Best for: One-way streaming, automatic reconnection
+Best for: servers or proxies that handle `text/event-stream` better than NDJSON
 
 ```typescript
+import { PJSClient, TransportType } from '@pjson/node';
+
 const client = new PJSClient({
   baseUrl: 'http://localhost:3000',
-  transport: 'sse'
+  transport: TransportType.ServerSentEvents,
+  headers: { Authorization: 'Bearer <token>' }
 });
 ```
+
+The SSE transport reads the event stream with `fetch`, not `EventSource`. It
+runs on Node.js without a polyfill, and `headers` apply to every request,
+including the event stream, so it works with authenticated servers. It does not
+reconnect on its own.
 
 **Receive limits (all transports):**
 
 - `maxStreamBytes` must be a positive safe integer; anything else throws a
   `ConfigurationError` when the client is created.
-- The SSE `error` event is charged to `maxStreamBytes` like any data event;
-  exceeding it ends the stream with a `ProtocolError`.
+- It caps the `StreamPatch` messages of one stream (WebSocket) or the frame
+  response body (HTTP and SSE); exceeding it ends the stream with a
+  `ProtocolError`.
+- On HTTP and SSE the Skeleton frame repeats the document's structure, which
+  adds up to about one document size to the body. Leave that headroom.
 - Patch nesting is bounded at 128 levels: the path length plus the depth of the
   value. Deeper patches are rejected (WebSocket), skipped (reconstructor) or
   reported as `success: false` (skeleton).
 
-**Limits the client cannot enforce (platform behavior):**
+**Limits the client cannot enforce:**
 
-- `EventSource` buffers a whole event before it delivers it, so a single
-  oversized SSE event is held in memory before `maxStreamBytes` can reject it.
-- The REST transport reads `response.json()`, which is bounded only by
-  `timeout`, not by `maxStreamBytes`.
+- The REST calls before the frame read use `response.json()`, which is bounded
+  only by `timeout`, not by `maxStreamBytes`. This includes the
+  `generate-frames` response, which carries the generated frames.
 
 ## 🎨 Advanced Examples
 
@@ -330,7 +365,7 @@ const client = new PJSClient({
 
 ```typescript
 import React, { useState, useEffect } from 'react';
-import { PJSClient, Priority } from '@pjs/client';
+import { PJSClient, Priority } from '@pjson/node';
 
 function UserProfile({ userId }: { userId: string }) {
   const [userData, setUserData] = useState(null);
@@ -338,10 +373,12 @@ function UserProfile({ userId }: { userId: string }) {
   
   useEffect(() => {
     const client = new PJSClient({
-      baseUrl: process.env.REACT_APP_API_URL
+      baseUrl: process.env.REACT_APP_API_URL,
+      stateDelivery: 'snapshot' // a new object per frame, so React re-renders
     });
     
-    client.stream(`/api/users/${userId}`, {
+    client.stream('/', {
+      data: { id: userId, name: 'Ada', email: 'ada@example.com' },
       onRender: (partialData, metadata) => {
         // Update UI progressively
         setUserData(partialData);
@@ -352,6 +389,8 @@ function UserProfile({ userId }: { userId: string }) {
         }
       }
     });
+
+    return () => void client.disconnect();
   }, [userId]);
   
   if (loading) return <div>Loading...</div>;
@@ -366,42 +405,45 @@ function UserProfile({ userId }: { userId: string }) {
 }
 ```
 
-### Custom Priority Strategy
+### Priority Threshold
+
+Ask only for what you need right now:
 
 ```typescript
-const customStrategy: PriorityStrategy = {
-  name: 'ecommerce',
-  calculatePriority: (path, value, context) => {
-    if (path.includes('price')) return Priority.Critical;
-    if (path.includes('product.name')) return Priority.High;
-    if (path.includes('reviews')) return Priority.Background;
-    return Priority.Medium;
-  }
-};
-
-const data = await client.stream('/api/products', {
-  priorityStrategy: customStrategy
+const client = new PJSClient({
+  baseUrl: 'http://localhost:3000',
+  priorityThreshold: Priority.Critical
 });
+
+const summary = await client.stream('/', {
+  data: { id: 7, status: 'active', logs: ['signed in'] }
+});
+console.log(summary); // { id: 7, status: 'active' }
 ```
+
+The server assigns the priorities from field names and value shapes.
 
 ### Performance Monitoring
 
 ```typescript
-client.on('stream_complete', ({ stats }) => {
-  console.log('Performance Metrics:');
-  console.log(`Time to first frame: ${stats.performance.timeToFirstFrame}ms`);
-  console.log(`Time to skeleton: ${stats.performance.timeToSkeleton}ms`);
-  console.log(`Total time: ${stats.performance.timeToCompletion}ms`);
-  console.log(`Throughput: ${stats.performance.throughputMbps} MB/s`);
-  console.log(`Memory efficiency: ${stats.performance.memoryStats.efficiency}%`);
-});
+await client.stream('/', { data: { id: 1 } });
+
+for (const { totalFrames, performance } of client.getStreamStats()) {
+  console.log(`Frames: ${totalFrames}`);
+  console.log(`Time to skeleton: ${performance.timeToSkeleton}ms`);
+  console.log(`Total time: ${performance.timeToCompletion}ms`);
+}
 ```
+
+`getStreamStats()` covers the running streams and the last 100 finished ones. `disconnect()` clears them.
 
 ### Error Handling
 
 ```typescript
+import { PJSError, PJSErrorType } from '@pjson/node';
+
 try {
-  const data = await client.stream('/api/data');
+  await client.stream('/', { data: { id: 1 } });
 } catch (error) {
   if (error instanceof PJSError) {
     switch (error.type) {
@@ -424,7 +466,7 @@ try {
 ### Frame Validation
 
 ```typescript
-import { validateFrame } from '@pjs/client';
+import { validateFrame } from '@pjson/node';
 
 const isValidFrame = validateFrame(receivedData);
 ```
@@ -432,7 +474,7 @@ const isValidFrame = validateFrame(receivedData);
 ### JSON Path Parsing
 
 ```typescript
-import { parseJsonPath } from '@pjs/client';
+import { parseJsonPath } from '@pjson/node';
 
 const result = parseJsonPath('$.user.profile[0].name');
 console.log(result.segments); // ['user', 'profile[0]', 'name']
@@ -440,15 +482,6 @@ console.log(result.isValid);  // true
 ```
 
 A path is `$` followed by `.key`, `["quoted key"]` or `[n]` segments (`$`, `$[0].a`, `$.m[0][1]`, `$.user-id`, `$["a.b"]`); unquoted keys are non-empty and contain no `.`, `[` or `]`, and indices are canonical non-negative safe integers (no signs or leading zeros).
-
-### Memory Estimation
-
-```typescript
-import { estimateObjectSize, formatBytes } from '@pjs/client';
-
-const size = estimateObjectSize(largeObject);
-console.log(`Object size: ${formatBytes(size)}`);
-```
 
 ## 🚀 Performance Benefits
 
@@ -509,7 +542,7 @@ npm run lint:fix
 
 ## 🤝 Contributing
 
-We welcome contributions! Please see our [Contributing Guide](../CONTRIBUTING.md) for details.
+We welcome contributions! Please see our [Contributing Guide](https://github.com/bug-ops/pjs/blob/main/CONTRIBUTING.md) for details.
 
 ### Development Setup
 
@@ -531,22 +564,22 @@ npm run dev
 ## 📄 License
 
 Licensed under either of:
-- **Apache License, Version 2.0** ([LICENSE-APACHE](../../LICENSE-APACHE))
-- **MIT License** ([LICENSE-MIT](../../LICENSE-MIT))
+- **Apache License, Version 2.0** ([LICENSE-APACHE](https://github.com/bug-ops/pjs/blob/main/LICENSE-APACHE))
+- **MIT License** ([LICENSE-MIT](https://github.com/bug-ops/pjs/blob/main/LICENSE-MIT))
 
 at your option.
 
 ## 🔗 Related Projects
 
-- **[pjson-rs](../pjs-core)** - Rust implementation and core protocol
-- **[PJS Server Examples](../../examples)** - Server implementations
-- **[PJS Benchmarks](../pjs-bench)** - Performance comparisons
+- **[pjson-rs](https://github.com/bug-ops/pjs/tree/main/crates/pjs-core)** - Rust implementation and core protocol
+- **[PJS Server Examples](https://github.com/bug-ops/pjs/tree/main/crates/pjs-core/examples)** - Server implementations
+- **[PJS Benchmarks](https://github.com/bug-ops/pjs/tree/main/crates/pjs-bench)** - Performance comparisons
 
 ---
 
 <div align="center">
 
-**[Documentation](https://docs.pjs.rs) • [Examples](../../examples) • [Benchmarks](../pjs-bench) • [GitHub](https://github.com/pjs-rs/pjs)**
+**[Documentation](https://docs.rs/pjson-rs) • [Examples](https://github.com/bug-ops/pjs/tree/main/crates/pjs-core/examples) • [Benchmarks](https://github.com/bug-ops/pjs/tree/main/crates/pjs-bench) • [GitHub](https://github.com/bug-ops/pjs)**
 
 Made with ❤️ for the JavaScript community
 

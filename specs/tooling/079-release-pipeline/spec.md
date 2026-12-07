@@ -23,7 +23,7 @@ code:
   - crates/pjs-js-client/package.json
   - scripts/profile.sh
   - CHANGELOG.md
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # Spec 079: release and publish pipeline
@@ -61,7 +61,7 @@ Job `publish-wasm` (environment `npm`, Node 24) shall build `wasm-pack build cra
 Status: done.
 
 ### FR-005 JS client npm publish
-Job `publish-node` (environment `npm`, Node 24) shall rewrite `crates/pjs-js-client/package.json` to name `@pjson/node`, version = tag version, and rewrite the optional dependency `pjs-wasm` to `npm:@pjson/wasm@^<version>`; skip if already published; else `npm install --no-package-lock --ignore-scripts`, `npm run build`, `npm publish --access public --provenance --ignore-scripts`.
+Job `publish-node` (environment `npm`, Node 24) shall rewrite `crates/pjs-js-client/package.json` to name `@pjson/node`, version = tag version, rewrite the optional dependency `pjs-wasm` to `npm:@pjson/wasm@^<version>`, and copy `LICENSE-MIT` and `LICENSE-APACHE` into the package; the metadata rewrite runs before the build; skip if already published; else `npm install --no-package-lock --ignore-scripts`, `npm run build`, `npm publish --access public --provenance --ignore-scripts`.
 Status: done. The committed lockfile is not used for the publish build (#589).
 
 ### FR-006 GitHub release and notification
@@ -79,6 +79,11 @@ Status: done.
 ### FR-009 Local profiling helper
 `scripts/profile.sh` shall provide `cpu`, `heap`, `bench`, `help` subcommands for performance work before releases ([[075-bench-suite/spec]]).
 Status: partial (see [[075-bench-suite/spec]] Open Questions).
+
+### FR-010 License files
+
+Every published crate and npm package shall ship `LICENSE-MIT` and `LICENSE-APACHE` (crates through per-crate symlinks) (#832).
+Status: done.
 
 ## Non-Functional Requirements
 
@@ -115,7 +120,6 @@ Version sources: root `Cargo.toml` `[workspace.package].version` (single source 
 ## Open Questions
 
 - Name inconsistency across in-repo files (`@pjs/client` vs `@pjson/node`; `pjs-wasm` vs `@pjson/wasm`).
-- The in-repo `@pjs/client` `VERSION` constant (`0.3.0-alpha.1`) is not updated by the pipeline, so the published `@pjson/node` reports a different version than its `package.json`.
 - Release preparation (version bump, changelog finalisation) is manual; `release:` commit convention only.
 - `crates.io` publish order for `pjson-rs` depending on `pjson-rs-domain` is handled by `cargo publish --workspace` dependency ordering. After a partial publish (domain published, core failed) a re-run on the same tag excludes the published crate through the FR-003 pre-step (covered by the pre-step logic; no live re-run has happened yet).
 

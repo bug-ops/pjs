@@ -11,11 +11,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `POST .../streams/{id}/cancel` and `POST /pjs/sessions/{id}/close` routes (#861) (#PR)
+- Apache-2.0 license text; published crates and npm packages ship both license files (#832) (#PR)
 - `MlDsaVerifier` and `MlDsaSigningKey` (RFC 9964 `ML-DSA-44/65/87`) verify and issue tokens, with AKP JWK import, behind the new `http-auth-ml-dsa` feature (#811) (#823)
 - `http_stream_duration_seconds{format}` histogram for the frame streaming route; `http_request_duration_seconds` is documented as time to response head (#783) (#823)
 
 ### Fixed
 
+- HTTP sessions no longer stop after 10 streams; empty objects are no longer dropped (#861, #862) (#PR)
+- Expired sessions report `Expired` and refuse data-producing operations; state conflicts return 409 instead of 500 (#863, #864) (#PR)
+- CORS allows `X-PJS-API-Key` and exposes rate limit and count headers; 401 responses carry `WWW-Authenticate` (#867, #868, #869) (#PR)
+- Auth router constructors accept `JwtAuthLayer`; Bearer parsing is shared by both auth layers (#849, #870) (#PR)
+- ML-DSA JWK import rejects JSON arrays (#876) (#PR)
+- `pjs-js-client`: UMD bundle loads, SSE sends headers and runs on Node, truncated streams are rejected, statistics are bounded (#833, #866, #873, #874) (#PR)
+- `pjs-js-client`: `priorityThreshold` works over WebSocket; `VERSION` and package contents are correct; docs examples run (#822, #837, #871, #872) (#PR)
+- `pjs-wasm` returns plain objects with `JSON.parse` number semantics instead of `Map` (#865) (#PR)
+- README package names point at the published npm packages (#831) (#PR)
+- `websocket-streaming-server` parses its command line (#877) (#PR)
 - WebSocket server waits briefly for the peer's Close after sending 1008 or 1001, so clients receive the close code (#815) (#823)
 - `float_roundtrip` test target compiles without WebSocket features (#816) (#823)
 - `pjs-js-client`: patches whose path plus value nest deeper than 128 levels are rejected instead of overflowing the stack (#817) (#823)
@@ -24,6 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- Dictionary training skips serialization when the store takes no samples (#855) (#PR)
 - Metrics counters and request series reuse cached handles after the recorder is installed; pjs code no longer allocates per request (#788) (#823)
 
 ### Tests
@@ -32,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- API key HMAC key is zeroized; ML-DSA seed is a fixed-size zeroizing buffer (#825, #847) (#PR)
 - `ws` removed from `pjs-js-client` dependencies (peer `^8.23.0`), `pin-project-lite` 0.2.19, npm overrides for `cross-spawn`, `glob`, `minimatch`, and `typedoc` dropped (#803, #776) (#819)
 - `jsonwebtoken` uses the `aws_lc_rs` backend (it panicked on every Bearer request without one); `ring` banned in `deny.toml` (#804, #805) (#819)
 - `PriorityStreamer::analyze` rejects documents nested deeper than 128 with `PlanRejected(PathTooDeep)` instead of aborting; `JsonReconstructor.applyPatch` skips patch paths longer than 128 segments (#782, #780) (#819)
@@ -39,6 +53,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `generate-frames` returns Skeleton, Patch and Complete frames and completes the stream; values below `priority_threshold` are absent from the Skeleton (#829, #861) (#PR)
+- **Breaking:** at most 100 finished streams are kept per session; older ones and their frames are evicted (#861) (#PR)
+- **Breaking:** finished streams no longer carry `source_data`; sessions serialized by earlier versions no longer decode (#861) (#PR)
+- **Breaking:** `JsonData::LargeUnsigned` keeps integers above `i64::MAX` exact; untyped `JsonData::from` literals are ambiguous (#830) (#PR)
+- **Breaking:** `SessionState::Expired`, `DomainEvent::StreamEvicted`, and `Duration` timeout fields on domain events (#857, #861, #864) (#PR)
+- **Breaking:** `SessionCommandHandler::new` takes the frame store; typed `ClientInfo`; one `SortOrder` in the domain (#844, #845, #858) (#PR)
+- **Breaking:** `StreamRepositoryGat` renames atomic generation, requires `stream_exists` and cancel support; `max_frames` is `NonZeroUsize` (#861) (#PR)
+- **Breaking:** `StreamSession` single-stream patch methods replaced by `plan_stream_frames` and `commit_stream_frames` (#829) (#PR)
+- **Breaking:** auth router constructors gained a generic parameter; `from_seed` takes `&[u8; 32]` (#847, #870) (#PR)
+- **Breaking:** `BufferPool`, `AlignedBuffer` and `SecureCompressedData` APIs tightened; alignment is `SimdAlignment` (#850, #851, #853) (#PR)
+- **Breaking:** removed `SecureDecompressionContext`, `DepthTracker`, `CompressionBombError::TooManyStreams` and unused config sections and fields (#821, #854, #860) (#PR)
+- **Breaking:** `pjs-js-client` event emitter is typed: use `PJSEvent` members, not string literals (#866) (#PR)
+- **Breaking:** `pjs-js-client` removed `priorityStrategy`, `bufferSize` and `maxConcurrentStreams`; HTTP streams require a server Complete frame (#872, #874) (#PR)
+- WebSocket streams use the shared priority heuristic by default; object-root planning is up to 12% slower (#875) (#PR)
+- `LICENSE` renamed to `LICENSE-MIT`; `rayon` dependency removed (#832, #836) (#PR)
+- Internal cleanup of query filtering, test mocks, token clock, metrics labels and stale markers (#843, #846, #848, #856, #859) (#PR)
 - **BREAKING** `pjson-rs` builds on stable Rust 1.100: GAT ports, `CommandHandlerGat`, `QueryHandlerGat` and `EventSubscriber` use return-position `impl Trait`; implementors replace associated future types with `async fn` (#806) (#819)
 - **BREAKING** `JwtConfig` removed; `JwtAuthLayer::new(JsonWebTokenVerifier::<C>::new(key, validation))` plugs a `TokenVerifier` port, so non-classical signature schemes can be added; `JsonWebTokenVerifier::new` returns `Err(NoCryptoProvider)` when no `jsonwebtoken` provider is available (#804) (#819)
 - **BREAKING** `DomainEvent` drops 9 never-emitted variants, `SessionExpired` merges into `SessionTimedOut` (now critical), `DomainEvent::kind()` and `DomainEventKind` added, `StreamStatus` becomes `StreamState`, session close emits `StreamCancelled`, the unused `serde_support::option_stream_id` helper is removed (#808) (#819)

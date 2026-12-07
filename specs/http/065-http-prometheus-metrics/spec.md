@@ -21,7 +21,7 @@ code:
   - crates/pjs-core/src/application/handlers/command_handlers.rs
   - crates/pjs-core/src/infrastructure/http/streaming.rs
   - crates/pjs-core/tests/http_metrics_install_failure_acceptance.rs
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # Prometheus `/metrics` endpoint
@@ -89,7 +89,7 @@ On install failure the handler shall respond `500` with the fixed body `metrics 
 
 ### FR-005 Emitted metrics
 
-`SessionCommandHandler` shall increment counter `pjs_frames_total` by the number of frames after publishing events, in the `GenerateFramesCommand` and `BatchGenerateFramesCommand` handlers (`command_handlers.rs`, under `#[cfg(feature = "metrics")]`). WebSocket frame production does not increment it ("HTTP throughput only", issue #239).
+`SessionCommandHandler` shall increment counter `pjs_frames_total` by the number of frames after publishing events, in the `GenerateFramesCommand` and `BatchGenerateFramesCommand` handlers (`command_handlers.rs`, under `#[cfg(feature = "metrics")]`). The count includes the Skeleton and Complete frames of `generate-frames`. WebSocket frame production does not increment it ("HTTP throughput only", issue #239). Cached and uncached metric paths build labels through shared constructors (#856).
 
 ## Non-Functional Requirements
 

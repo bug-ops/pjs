@@ -26,7 +26,7 @@ code:
   - crates/pjs-core/src/infrastructure/http/handlers/streams.rs
   - crates/pjs-core/src/infrastructure/http/handlers/health.rs
   - crates/pjs-core/src/infrastructure/http/handlers/dictionary.rs
-verified: 2026-11-15
+verified: 2026-12-07
 ---
 
 # HTTP REST API (route table, DTOs, errors, router constructors)
@@ -73,6 +73,8 @@ The router shall expose exactly the routes below. Public routes carry no auth la
 | GET | `/pjs/sessions/{session_id}/streams/{stream_id}/frames` | `get_stream_frames` | protected | `FramesResponse` (query: `since_sequence`, `priority`, `limit`) |
 | GET | `/pjs/sessions/{session_id}/streams/{stream_id}/frames/stream` | `stream_stream_frames` | protected | NDJSON or SSE body, see 063 |
 | GET | `/pjs/stats` | `get_system_stats` | protected | `SystemStatsResponse` |
+| POST | `/pjs/sessions/{session_id}/close` | close session | protected | 204 |
+| POST | `/pjs/sessions/{session_id}/streams/{stream_id}/cancel` | cancel stream | protected | 204 |
 | GET | `/pjs/sessions/{session_id}/dictionary` | `get_session_dictionary` (features `compression`, not wasm32) | protected | `application/zstd-dictionary` bytes |
 
 Code: `axum_adapter.rs` (`public_routes`, `protected_routes`). Note `/pjs/sessions/search` coexists with `/pjs/sessions/{session_id}`; the static segment wins in axum routing.
@@ -87,29 +89,31 @@ The crate shall provide these constructors; all end in `apply_common_layers` ([[
 | `create_pjs_router_with_config(&cfg)` | `cfg` | no | no | - |
 | `create_pjs_router_with_rate_limit(rl)` | default | yes | no | - |
 | `create_pjs_router_with_rate_limit_and_config(&cfg, rl)` | `cfg` | yes | no | - |
-| `create_pjs_router_with_auth(&cfg, ApiKeyAuthLayer)` | `cfg` | no | API key | `http-server` |
-| `create_pjs_router_with_rate_limit_and_auth(&cfg, rl, auth)` | `cfg` | yes | API key | `http-server` |
+| `create_pjs_router_with_auth(&cfg, auth)` | `cfg` | no | any `Layer<Route>` | `http-server` |
+| `create_pjs_router_with_rate_limit_and_auth(&cfg, rl, auth)` | `cfg` | yes | any `Layer<Route>` | `http-server` |
 
 Config-taking variants return `Result<Router, PjsError>`; `create_pjs_router()` returns the router directly. Status: done.
 
 ### FR-003 CORS configuration
 
-When `HttpServerConfig::allowed_origins` is empty, the CORS layer shall deny all cross-origin requests; when it is `["*"]` it shall allow any origin; when it mixes `"*"` with explicit origins or contains an unparseable origin, router construction shall fail with `PjsError::HttpError`. Allowed methods are `GET` and `POST`, allowed headers `Content-Type` and `Authorization`, `max_age` 3600 s, credentials are never enabled. Origins match by case-sensitive byte equality. `HttpServerConfig` is `#[non_exhaustive]`; `Default` is development-only. Code: `build_cors_layer_from_origins` (shared with [[064-http-axum-extension/spec|064]]).
+When `HttpServerConfig::allowed_origins` is empty, the CORS layer shall deny all cross-origin requests; when it is `["*"]` it shall allow any origin; when it mixes `"*"` with explicit origins or contains an unparseable origin, router construction shall fail with `PjsError::HttpError`. Allowed methods are `GET` and `POST`, allowed headers `content-type`, `authorization` and `x-pjs-api-key`, exposed headers `retry-after`, `x-ratelimit-limit`, `x-ratelimit-remaining`, `x-ratelimit-reset` and `x-total-count`, `max_age` 3600 s, credentials are never enabled. Origins match by case-sensitive byte equality. `HttpServerConfig` is `#[non_exhaustive]`; `Default` is development-only. Code: `build_cors_layer_from_origins` (shared with [[064-http-axum-extension/spec|064]]).
 
 ### FR-004 Session creation
 
-When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_streams?, timeout_seconds?, client_info? }`, the handler shall default `max_concurrent_streams` to 10 and `timeout_seconds` to 3600, record the `User-Agent` header, and return `{ session_id, expires_at }` where `expires_at = now + timeout_seconds`. The handler rejects `max_concurrent_streams` outside `1..=MAX_CONCURRENT_STREAMS_PER_SESSION` (1000), `timeout_seconds == 0`, and `timeout_seconds > MAX_SESSION_TIMEOUT_SECONDS` (604 800, seven days) with `ApplicationError::Validation` (HTTP 400). `SessionConfig` has no `enable_compression` field (#760); `ip_address` is always `None`.
+When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_streams?, timeout_seconds?, client_info? }`, the handler shall default `max_concurrent_streams` to 10 and `timeout_seconds` to 3600, record the `User-Agent` header (also without `client_info`; truncated to 256 bytes), and return `{ session_id, expires_at }` where `expires_at = now + timeout_seconds`. The handler rejects `max_concurrent_streams` outside `1..=MAX_CONCURRENT_STREAMS_PER_SESSION` (1000), `timeout_seconds == 0`, and `timeout_seconds > MAX_SESSION_TIMEOUT_SECONDS` (604 800, seven days) with `ApplicationError::Validation` (HTTP 400). `SessionConfig` has no `enable_compression` field (#760); `ip_address` is always `None`.
 
 ### FR-005 Stream lifecycle
 
 - `POST .../streams` takes `StartStreamRequest { data: JsonData, priority_threshold?, max_frames? }` and creates a stream from `data` only; a `null` payload is rejected with 400 before session lookup.
 - `POST .../start` starts the stream.
-- `POST .../generate-frames` takes an optional body `GenerateFramesRequest { priority_threshold?, max_frames? }`; defaults are `Priority::BACKGROUND` and 16 frames; `max_frames == 0` or `> MAX_FRAMES_PER_REQUEST` (1000) yields 400; an invalid priority yields `PjsError::InvalidPriority` (400). Frames are also fed to the per-session dictionary training corpus when `compression` is enabled.
+- `POST .../generate-frames` takes an optional body `GenerateFramesRequest { priority_threshold?, max_frames? }`; defaults are `Priority::BACKGROUND` and 16; `max_frames == 0` or `> MAX_FRAMES_PER_REQUEST` (1000) yields 400; an invalid priority yields `PjsError::InvalidPriority` (400). It returns `[Skeleton, Patch x k, Complete]` (`max_frames` bounds `k`) and completes the stream, also when the threshold withheld values, which are then absent from the Skeleton; a repeat is 409. Frames are also fed to the dictionary training corpus when `compression` is enabled and the store wants samples.
+- `POST .../streams` is 409 when active streams equal the limit. Beyond 100 finished streams per session the earliest finished are evicted with their frames and answer 404. Create, start and generate need an unexpired session (409); cancel and close do not.
+- `GET` stream and session JSON omits `source_data` for finished streams.
 - `GET .../frames` returns a `FramesResponse` page; an invalid `priority` yields 400.
 
 ### FR-006 Query parameter validation
 
-`state`, `sort_by`, `sort_order` on `/pjs/sessions/search` are taken as raw strings and parsed inside the handler so that failures use the JSON error envelope instead of axum's plain-text `Query` rejection. Accepted values: `state` in `Initializing|Active|Closing|Completed|Failed` (case-sensitive); `sort_by` in `created_at|updated_at|stream_count|total_bytes`; `sort_order` in `asc|ascending|desc|descending`. Empty strings are rejected. Absent parameters mean "no filter / default order". Path ids are parsed to `SessionId`/`StreamId`; failures give `InvalidSessionId`/`InvalidStreamId` (400).
+`state`, `sort_by`, `sort_order` on `/pjs/sessions/search` are taken as raw strings and parsed inside the handler so that failures use the JSON error envelope instead of axum's plain-text `Query` rejection. Accepted values: `state` in `Initializing|Active|Closing|Completed|Failed|Expired` (case-sensitive); `sort_by` in `created_at|updated_at|stream_count|total_bytes`; `sort_order` in `asc|ascending|desc|descending`. Empty strings are rejected. Absent parameters mean "no filter / default order". Path ids are parsed to `SessionId`/`StreamId`; failures give `InvalidSessionId`/`InvalidStreamId` (400).
 
 ### FR-007 Error envelope and status mapping
 
@@ -121,7 +125,8 @@ Every `PjsError` shall render as `{"error": "<message>"}` with the status below.
 | `Application(Validation)` | 400 |
 | `Application(Authorization)` | 401 |
 | `Application(Concurrency)` / `Application(Conflict)` | 409 |
-| `Application(Domain)` / `Application(Logic)` | 500 |
+| `Application(Domain)` | by variant, see [[017-axum-error-http-status-mapping/spec\|017]] FR-006 |
+| `Application(Logic)` | 500 |
 | `InvalidSessionId`, `InvalidStreamId`, `InvalidPriority`, `InvalidSessionState`, `InvalidSortField`, `InvalidSortOrder` | 400 |
 | `HttpError` | 500 |
 
@@ -130,6 +135,14 @@ Every `PjsError` shall render as `{"error": "<message>"}` with the status below.
 ### FR-008 Dictionary endpoint
 
 `GET /pjs/sessions/{id}/dictionary` returns 200 with `Content-Type: application/zstd-dictionary` and `Cache-Control: private, max-age=300` when a dictionary is trained; 404 (plain text `dictionary not yet trained`) when absent; 400 for a malformed id; 500 with generic text on store failure. `PjsAppState::new` wires `NoopDictionaryStore`, so the route answers 404 until `with_dictionary_store` is used.
+
+### FR-009 Cancel stream
+
+`POST /pjs/sessions/{session_id}/streams/{stream_id}/cancel` shall answer 204 for an active stream (expired session allowed), 409 for a finished one and 404 for an unknown one (#861).
+
+### FR-010 Close session
+
+`POST /pjs/sessions/{session_id}/close` shall answer 204 for an `Active` or expired session not yet closed: active streams are cancelled and the dictionary evicted; a repeat is 409, an unknown session 404 (#861).
 
 ## Non-Functional Requirements
 

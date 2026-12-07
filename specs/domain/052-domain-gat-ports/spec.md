@@ -27,7 +27,7 @@ code:
   - crates/pjs-core/src/domain/ports/dictionary_store.rs
   - crates/pjs-core/src/domain/config/limits.rs
   - crates/pjs-core/tests/domain_ports_test.rs
-verified: 2026-12-06
+verified: 2026-12-07
 ---
 
 # Spec 052: Domain GAT Ports
@@ -64,7 +64,7 @@ Code: `domain/macros.rs` (`gat_port!`, re-exported as `pjson_rs::domain::macros:
 `FrameSourceGat`, `FrameSinkGat` and `FrameSinkGatExt` had only test mocks and were removed (#807).
 
 ### FR-003 `StreamRepositoryGat` is the session persistence port
-The port shall provide `find_session`, `save_session`, `remove_session`, `find_active_sessions`, `find_sessions_by_criteria`, `get_session_health`, `session_exists`, plus six atomic read-modify-write methods: `create_stream_atomic`, `start_stream_atomic`, `complete_stream_atomic`, `create_stream_patch_frames_atomic`, `batch_generate_frames_atomic`, `close_session_atomic`.
+The port shall provide `find_session`, `save_session`, `remove_session`, `find_active_sessions`, `find_sessions_by_criteria`, `get_session_health`, `session_exists`, `stream_exists(session_id, stream_id)` (cheap membership check, no session copy), plus seven atomic read-modify-write methods: `create_stream_atomic`, `start_stream_atomic`, `complete_stream_atomic`, `cancel_stream_atomic`, `generate_stream_frames_atomic` (takes `max_frames: NonZeroUsize`; plans outside the lock, commits the full frame sequence under it), `batch_generate_frames_atomic`, `close_session_atomic`.
 - `save_session` is a blind overwrite and shall not be mixed with `*_atomic` calls on the same session id (documented race, issue #457).
 - Each `*_atomic` method shall apply the corresponding `StreamSession` method under a per-session mutation and return **all** events pending on the session at drain time, not only the events that call produced.
 - `*_atomic` methods return `DomainError::SessionNotFound` for an unknown session id.
@@ -106,15 +106,23 @@ Code: `domain/ports/repositories.rs`.
 Code: `domain/ports/mod.rs`.
 
 ### FR-013 `DictionaryStore` is a boxed-future port, not GAT
-`DictionaryStore: Send + Sync` shall return `DictionaryFuture<'a, T> = Pin<Box<dyn Future<Output = DomainResult<T>> + Send + 'a>>`. Methods `get_dictionary(SessionId) -> Option<Arc<TrainedDictionary>>` and `train_if_ready(SessionId, Vec<u8>)` are always present: the port is no longer feature-gated and depends only on `pjson-rs-domain` types (#605). `get_dictionary` returns `Ok(None)` until training completes; `train_if_ready` fires training exactly once. `NoopDictionaryStore` is the default.
+`DictionaryStore: Send + Sync` shall return `DictionaryFuture<'a, T> = Pin<Box<dyn Future<Output = DomainResult<T>> + Send + 'a>>`. Methods `get_dictionary(SessionId) -> Option<Arc<TrainedDictionary>>`, `train_if_ready(SessionId, Vec<u8>)`, `evict_session(SessionId)` (frees the dictionary and corpus) and the synchronous `wants_samples(SessionId) -> bool` are always present. `wants_samples` is cheap, never creates per-session state or refreshes its TTL, may return true spuriously and never returns false while the store would still train: the port is no longer feature-gated and depends only on `pjson-rs-domain` types (#605). `get_dictionary` returns `Ok(None)` until training completes; `train_if_ready` fires training exactly once. `NoopDictionaryStore` is the default.
 Code: `domain/ports/dictionary_store.rs`. Implementation: [[058-event-metrics-dictionary-adapters/spec|058]].
 
 ### FR-014 Domain limits
-The crate shall define `MAX_PAGINATION_LIMIT = 1_000`, `MAX_PAGINATION_OFFSET = 1_000_000`, `DEFAULT_FRAME_HISTORY_PER_STREAM = 10_000`, `MAX_FRAMES_PER_REQUEST = 1_000` (must not exceed the frame history), `MAX_SESSION_TIMEOUT_SECONDS = 604_800`. Compile-time `const` assertions in unit tests pin the relations.
+The crate shall define `MAX_PAGINATION_LIMIT = 1_000`, `MAX_PAGINATION_OFFSET = 1_000_000`, `DEFAULT_FRAME_HISTORY_PER_STREAM = 10_000`, `MAX_FRAMES_PER_REQUEST = 1_000` (must not exceed the frame history), `MAX_SESSION_TIMEOUT_SECONDS = 604_800`, `MAX_FRAMES_PAGE_SIZE = MAX_FRAMES_PER_REQUEST + 2` (Skeleton and Complete), `MAX_FINISHED_STREAMS_PER_SESSION = 100`. Compile-time `const` assertions in unit tests pin the relations.
 Code: `domain/config/limits.rs`, `domain/config/mod.rs`. Config validation of `PjsConfig` is a separate concern: [[018-config-validation-startup/spec|018]].
 
 ### FR-015 Handler and subscriber traits share the port shape
 `CommandHandlerGat<C>` and `QueryHandlerGat<Q>` (`application/handlers`) declare `fn handle(&self, c: T) -> impl Future<Output = ApplicationResult<Self::Response>> + Send;`, and `pjson_rs_domain::events::EventSubscriber` declares `fn handle(&self, event: &DomainEvent) -> impl Future<Output = DomainResult<()>> + Send;` (stable inside the 1.89 MSRV of `pjs-domain`). See [[055-application-commands/spec|055]] and [[056-application-queries-dto/spec|056]].
+
+### FR-016 One `SortOrder`
+
+`SortOrder` shall be one domain type (serde, aliases `asc`/`desc`), re-exported by `application::queries` (#845).
+
+### FR-017 Criteria matching
+
+`SessionQueryCriteria::matches(&self, &StreamSession) -> bool` shall be the only implementation of the criteria rules and shall be pure; adapters and `test_support` call it (#843).
 
 ## 4. Non-Functional Requirements
 - NFR-PERF-001: ports on the request path (FR-003..FR-006) return statically dispatched `impl Future`, so no per-call `Box<dyn Future>`; `DictionaryStore` is exempt by design (called at most once per dictionary request and per sample). Evidence: `crates/pjs-bench/benches/gat_query_benchmarks.rs`.
@@ -145,7 +153,6 @@ Port errors are `DomainError` (`#[non_exhaustive]`): `SessionNotFound`, `StreamN
 
 ## 9. Open Questions
 - `SessionQueryCriteria::client_info_pattern` is a `String`, not a validated type.
-- Two `SortOrder` enums exist: `domain::ports::SortOrder` (no serde) and `application::queries::SortOrder` (serde, `asc`/`desc` aliases); the handler maps one to the other.
 - `gat_port!` bound is always `Send + Sync`; no port can opt out.
 - `CLAUDE.md` lists the port set as five traits; `domain::ports` exports four.
 

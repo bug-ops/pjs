@@ -29,7 +29,7 @@ related:
   - "[[043-domain-schema-depth-guard-wire-encoding/spec]]"
   - "[[044-domain-entities-events-priority-heuristic/spec]]"
   - "[[070-wasm-bindings-api/spec]]"
-verified: 2026-11-18
+verified: 2026-12-07
 ---
 
 # Spec 042: Domain Crate Contract and Core Value Objects
@@ -89,8 +89,8 @@ Status: done. Tests: `tests/id_zero_cost_test.rs`, `tests/property_tests.rs`.
 
 ### FR-042-007 `JsonData`
 
-`JsonData` shall be a `#[non_exhaustive]` enum: `Null` (default), `Bool(bool)`, `Integer(i64)`, `Float(f64)`, `String(String)`, `Array(Vec<JsonData>)`, `Object(HashMap<String, JsonData>)`.
-Constructors: `null`, `bool`, `integer`, `string`, `array`, `object`, and `float(f64) -> DomainResult<Self>` which shall return `InvalidInput` for NaN and infinities. Predicates `is_*`, accessors `as_bool`, `as_i64`, `as_f64` (integers widen), `as_str`, `as_array[_mut]`, `as_object[_mut]`, `get(key)`. `From` impls: `bool`, `i64`, `String`, `&str`, `Vec<JsonData>`, `HashMap<String, JsonData>`, `serde_json::Value`.
+`JsonData` shall be a `#[non_exhaustive]` enum: `Null` (default), `Bool(bool)`, `Integer(i64)`, `LargeUnsigned(LargeUnsigned)`, `Float(f64)`, `String(String)`, `Array(Vec<JsonData>)`, `Object(HashMap<String, JsonData>)`.
+Constructors: `null`, `bool`, `integer`, `string`, `array`, `object`, and `float(f64) -> DomainResult<Self>` which shall return `InvalidInput` for NaN and infinities. Predicates `is_*` (`is_integer` and `is_number` include `LargeUnsigned`), accessors `as_bool`, `as_i64` (`None` for `LargeUnsigned`), `as_u64`, `as_f64` (integers widen, lossy for large values), `as_str`, `as_array[_mut]`, `as_object[_mut]`, `get(key)`. `From` impls: `bool`, `i64`, `u64` (`Integer` up to `i64::MAX`, else `LargeUnsigned`), `String`, `&str`, `Vec<JsonData>`, `HashMap<String, JsonData>`, `serde_json::Value` (`as_u64` is tried before the float branch).
 Status: done.
 
 ### FR-042-008 `JsonData` dot-path helpers
@@ -100,9 +100,9 @@ Status: done.
 
 ### FR-042-009 `JsonData` serde
 
-`Serialize` shall emit the natural JSON shape (`Null` as unit/null, `Integer` as i64, `Float` via `serialize_f64`). `Deserialize` shall use a hand-written visitor that:
+`Serialize` shall emit the natural JSON shape (`Null` as unit/null, `Integer` as i64, `LargeUnsigned` via `serialize_u64`, `Float` via `serialize_f64`). `Deserialize` shall use a hand-written visitor that:
 - rejects NaN/infinite floats (`visit_f64`);
-- maps `u64` above `i64::MAX` to `Float`;
+- maps `u64` above `i64::MAX` to `LargeUnsigned`, so `u64::MAX` round-trips exactly (#830);
 - limits nesting to `MAX_DESERIALIZE_DEPTH` = 64 (error `"JSON nesting depth exceeds maximum of 64"`);
 - caps pre-allocation from `size_hint` at 1 MiB worth of elements (`cautious_capacity`).
 Status: done. Note the construction paths are asymmetric: the variant `JsonData::Float(f64::NAN)` can be built directly (variant is public).
@@ -128,6 +128,11 @@ Status: done.
 
 `BackpressureSignal` shall be a `#[non_exhaustive]` `Copy` enum `Ok` (default), `SlowDown`, `Pause`, serde-derived (variant names), with `should_pause()` (Pause only), `should_throttle()` (SlowDown or Pause), `suggested_delay_ms()` (0, 100, `u64::MAX`) and `Display` (`OK`, `SLOW_DOWN`, `PAUSE`).
 Status: done. Consumed by `DomainEvent::BackpressureReceived` ([[044-domain-entities-events-priority-heuristic/spec|044]]).
+
+### FR-042-013 `LargeUnsigned`
+
+`LargeUnsigned` shall be a newtype for integers in `i64::MAX + 1 ..= u64::MAX`: `TryFrom<u64>` succeeds only above `i64::MAX`, `get()` returns the `u64`.
+Status: done (#830).
 
 ## Non-Functional Requirements
 
