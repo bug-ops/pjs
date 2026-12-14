@@ -30,6 +30,10 @@ pub struct PatchPlan {
 /// mistaken for data; so is an object with nothing left inside. A withheld root
 /// that is not an object has a `null` skeleton.
 ///
+/// Patches are ordered by priority, highest first, then by path, ascending:
+/// segments are compared one by one, object keys by their UTF-8 bytes. Equal
+/// inputs therefore give equal patch sequences.
+///
 /// # Examples
 ///
 /// ```
@@ -90,7 +94,7 @@ pub(crate) fn extract_patches(
 }
 
 /// State of one traversal: a leaf is priced on the borrowed path buffer, and
-/// the path and value are cloned only when a patch is emitted.
+/// its parent path and value are cloned only when a patch is emitted.
 struct Walk<'a> {
     threshold: Priority,
     heuristic: &'a PriorityHeuristicConfig,
@@ -100,29 +104,48 @@ struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    /// Returns whether any value under `data` fell below the threshold.
+    /// Visits `data`, pops its segment off `self.path`, and returns whether anything was withheld.
     fn visit(&mut self, data: &JsonData) -> bool {
         if let JsonData::Object(map) = data
             && self.path.depth() < self.max_depth
             && !map.is_empty()
         {
             let mut withheld = false;
-            for (key, value) in map {
+            for (_, key, value) in members_by_key(map) {
                 self.path.push(PathSegment::Key(key.clone()));
                 withheld |= self.visit(value);
-                self.path.pop();
             }
+            self.path.pop();
             return withheld;
         }
 
         let priority = compute_priority(self.heuristic, &self.path, ValueShape::from(data));
         let withheld = priority < self.threshold;
+        let segment = self.path.pop();
         if !withheld {
+            let parent = self.path.segments().iter().cloned();
+            let path = JsonPath::from_segments(parent.chain(segment));
             self.patches
-                .push((FramePatch::set(self.path.clone(), data.clone()), priority));
+                .push((FramePatch::set(path, data.clone()), priority));
         }
         withheld
     }
+}
+
+/// Members of `map` in key byte order; the inline prefix saves dereferences on short keys.
+fn members_by_key(map: &HashMap<String, JsonData>) -> Vec<(u128, &String, &JsonData)> {
+    let mut members: Vec<_> = map
+        .iter()
+        .map(|(key, value)| {
+            let mut prefix = [0; 16];
+            for (slot, byte) in prefix.iter_mut().zip(key.bytes()) {
+                *slot = byte;
+            }
+            (u128::from_be_bytes(prefix), key, value)
+        })
+        .collect();
+    members.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    members
 }
 
 /// The skeleton restricted to the paths that `patches` will fill.

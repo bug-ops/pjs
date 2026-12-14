@@ -11,7 +11,7 @@ tags:
   - events
   - priority
 created: 2026-11-15
-status: partial
+status: implemented
 priority: P2
 code:
   - crates/pjs-domain/src/entities/frame.rs
@@ -19,9 +19,11 @@ code:
   - crates/pjs-domain/src/entities/stream_map.rs
   - crates/pjs-domain/src/events/mod.rs
   - crates/pjs-domain/src/services/priority.rs
+  - crates/pjs-domain/src/services/patch_plan.rs
   - crates/pjs-domain/tests/frame_comprehensive.rs
   - crates/pjs-domain/tests/stream_comprehensive.rs
   - crates/pjs-domain/tests/events_comprehensive.rs
+  - crates/pjs-domain/tests/patch_order_acceptance.rs
   - crates/pjs-wasm/src/priority_assignment.rs
 related:
   - "[[042-domain-crate-contract-and-value-objects/spec]]"
@@ -82,7 +84,7 @@ While not `Streaming`, `create_skeleton_frame`, `create_patch_frames`, `extract_
 - patch extraction walks objects only and addresses every key (`.`, `[`, `]` and the empty key included) through a `JsonPath` with quoted segments; every non-object value (scalars, `LargeUnsigned`, whole arrays) and every empty object becomes a `Set` patch at its `JsonPath` (#862), kept when its priority is `>= threshold`; an object at depth 64 (`MAX_DESERIALIZE_DEPTH`) is emitted whole as one `Set`, so the walk is bounded and the skeleton's `null` cutoff stays lossless; no other subtree is skipped and no root `Set` is emitted for an object root; dropped leaves and arrays stay absent;
 - array elements are never descended into: an array travels whole in one `Set`; patch frames assume that the skeleton (or a parent-creating client) provides the parent objects;
 - one `PriorityHeuristicConfig` is built per extraction and the path is walked as one mutable buffer; a leaf is priced on the borrowed buffer and its path and value are cloned only when its patch is emitted (#755, #756);
-- extracted patches are sorted by descending priority;
+- extracted patches are sorted by descending priority, then by path ascending (FR-044-027);
 - `chunk_patches_for_commit(patches, max_frames)` splits them into `ceil(n / max_frames)`-sized chunks (empty for no patches or `max_frames == 0`), each chunk's priority being its maximum; the patches are moved into the chunks, not cloned;
 - each created frame takes `next_sequence`, then `next_sequence += 1`.
 Status: done.
@@ -181,7 +183,7 @@ Non-increasing priority is claimed for patch frames only: the skeleton frame is 
 **Formal target**: L1
 
 Planned level: L2. Frame layout (skeleton first, completion last), sequence numbers and chunk priority = maximum of its patches are checked at L0 only.
-Status: partial. Chunking is done; the order clause is **not satisfied**: ties follow `HashMap` iteration order (`services/patch_plan.rs`, `Walk::visit`). The fix (#920) is a prerequisite PR (task T001 of [[082-protocol-core-formal-model/tasks|082 tasks]]).
+Status: done (behaviour, #920), formalization pending. `plan_patches` walks object members in key byte order and sorts stably by priority. Known cost: extraction of wide objects whose keys share a prefix longer than 16 bytes is slower (#930).
 
 ## Non-Functional Requirements
 

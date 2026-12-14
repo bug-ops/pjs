@@ -38,7 +38,7 @@ flowchart LR
   SRC["Stream.source_data (JsonData)"] -->|services::skeleton| SK["Skeleton frame (CRITICAL)"]
   SRC -->|collect_patches over objects| P["(FramePatch, Priority) list"]
   P -->|compute_priority + priority_rules overrides| CP["services::compute_priority"]
-  P -->|"sort desc, chunk_patches_for_commit(max_frames)"| CH["chunks"]
+  P -->|"sort by priority desc then path asc, chunk_patches_for_commit(max_frames)"| CH["chunks"]
   CH -->|finalize_patch_frame| PF["Patch frames"]
   ST["Stream"] -->|create_completion_frame| CF["Complete frame"]
   SK --> REC["record_frame_created: sequence, stats"]

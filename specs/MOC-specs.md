@@ -15,7 +15,7 @@ status: moc
 > [!abstract]
 > Map of Content for all PJS specifications. Specs 001-037 were originally written as issue-driven specs and were re-verified against the code on 2026-11-15; specs 038-079 document existing functionality as built (living specs). Status values: `implemented`, `partial`, `draft`, `obsolete`.
 
-Counts across 82 spec folders: 58 implemented, 18 partial, 0 draft, 6 obsolete.
+Counts across 82 spec folders: 59 implemented, 17 partial, 0 draft, 6 obsolete.
 
 ## Project Foundation
 
@@ -53,7 +53,7 @@ Counts across 82 spec folders: 58 implemented, 18 partial, 0 draft, 6 obsolete.
 | 019 | [[019-jsondata-nan-handling/spec\|JsonData NaN/Infinity Handling]] | implemented | P3 | #176 |
 | 042 | [[042-domain-crate-contract-and-value-objects/spec\|Domain Crate Contract and Core Value Objects]] | implemented | P2 |  |
 | 043 | [[043-domain-schema-depth-guard-wire-encoding/spec\|Domain Schema, Deserialisation Depth Guard and Wire Encoding]] | implemented | P2 |  |
-| 044 | [[044-domain-entities-events-priority-heuristic/spec\|Domain Entities, Events and Priority Heuristic]] | partial | P2 |  |
+| 044 | [[044-domain-entities-events-priority-heuristic/spec\|Domain Entities, Events and Priority Heuristic]] | implemented | P2 |  |
 | 052 | [[052-domain-gat-ports/spec\|Domain GAT Ports]] | implemented |  |  |
 | 053 | [[053-stream-session-aggregate/spec\|StreamSession Aggregate]] | implemented |  |  |
 | 054 | [[054-domain-services/spec\|Domain Services]] | partial |  |  |
@@ -80,7 +80,7 @@ Counts across 82 spec folders: 58 implemented, 18 partial, 0 draft, 6 obsolete.
 | 049 | [[049-secure-byte-compression/spec\|Secure Byte Compression (Layer B)]] | partial |  | #114 |
 | 050 | [[050-compression-bomb-and-rate-limiting/spec\|Compression-Bomb Protection and Per-IP Rate Limiting]] | implemented |  | #346 |
 | 051 | [[051-security-limits-and-validated-config/spec\|Security Limits and Validated Configuration]] | partial |  | #613 |
-| 082 | [[082-protocol-core-formal-model/spec\|Protocol Core Formal Model]] ([[082-protocol-core-formal-model/plan\|plan]], [[082-protocol-core-formal-model/tasks\|tasks]] drafted) | partial | P3 |  |
+| 082 | [[082-protocol-core-formal-model/spec\|Protocol Core Formal Model]] ([[082-protocol-core-formal-model/plan\|plan]], [[082-protocol-core-formal-model/tasks\|tasks]]: T001 done) | partial | P3 |  |
 
 ## Transport
 
@@ -149,7 +149,6 @@ Specs whose work is not complete (`draft` or `partial`); see each Verification c
 | 016 | [[016-async-stream-test-harness/spec\|Async Stream Test Harness]] | partial |
 | 018 | [[018-config-validation-startup/spec\|PjsConfig Startup Validation]] | partial |
 | 039 | [[039-partial-json-jiter-parser/spec\|Partial JSON Parser (`partial-parse` feature)]] | partial |
-| 044 | [[044-domain-entities-events-priority-heuristic/spec\|Domain Entities, Events and Priority Heuristic]] | partial |
 | 045 | [[045-priority-stream-planning/spec\|Priority Stream Planning (skeleton + patches)]] | partial |
 | 049 | [[049-secure-byte-compression/spec\|Secure Byte Compression (Layer B)]] | partial |
 | 051 | [[051-security-limits-and-validated-config/spec\|Security Limits and Validated Configuration]] | partial |
