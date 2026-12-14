@@ -11,7 +11,7 @@ tags:
   - events
   - priority
 created: 2026-11-15
-status: implemented
+status: partial
 priority: P2
 code:
   - crates/pjs-domain/src/entities/frame.rs
@@ -148,12 +148,46 @@ Status: done (#875).
 
 `services::plan_patches(data, threshold, heuristic, max_depth) -> PatchPlan` is the only patch walk and skeleton pruning; `Stream::plan_frames`/`extract_patches` and pjs-wasm `generateFrames` use it. Every delivered value appears exactly once (leaves, whole arrays, empty objects), the skeleton holds no withheld path, and `max_depth` is capped at `MAX_DESERIALIZE_DEPTH` (#885, #886). The default heuristic ranks a root member with one table lookup, exposed as `services::priority::compute_default_root_member_priority` (#878).
 
+The exact coverage and withholding rules are FR-044-026; patch order and frame chunking are FR-044-027.
+
+### FR-044-026 Plan coverage and withholding
+
+Definitions, for a document `d`, `max_depth` and threshold `thr`: `md = min(max_depth, 64)`. A path `q` is a **frontier path** of `d` iff it resolves in `d`, every strict prefix of `q` addresses a non-empty object at depth `< md`, and the node at `q` is not a non-empty object or `|q| >= md`.
+
+WHEN `plan_patches(d, thr, heuristic, max_depth)` returns THE SYSTEM SHALL guarantee:
+
+- **coverage**: `(q, v, p)` is a patch iff `q` is a frontier path, `v` is the value of `d` at `q`, `p` is the priority of `q`, and `thr <= p`;
+- **no duplicates**: patch paths are pairwise distinct;
+- **withheld**: `withheld` is true iff some frontier path has a priority below `thr`;
+- **admits**: every patch path resolves in the plan skeleton.
+
+**Priority**: must
+**Formal**: invariant
+**Formal target**: L1
+
+Planned level: L2. The exact full and pruned skeletons are checked at L0 only (differential testing).
+Status: done (behaviour), formalization pending.
+
+### FR-044-027 Deterministic patch order and frame chunking
+
+WHEN a patch plan is produced THE SYSTEM SHALL order the patches strictly by priority descending, then by path ascending. Path segments are totally ordered (`Index < Key`, indices numerically, keys by their UTF-8 bytes); paths compare lexicographically and a proper prefix sorts first.
+
+WHEN patches are chunked into at most `m >= 1` frames THE SYSTEM SHALL guarantee that the concatenation of the chunks equals the patches, there are at most `m` chunks, every chunk is non-empty, and, for input ordered as above, chunk priorities are non-increasing.
+
+Non-increasing priority is claimed for patch frames only: the skeleton frame is first by position (priority `CRITICAL`) and a patch frame may outrank it through `priority_rules` overrides.
+
+**Priority**: must
+**Formal**: invariant
+**Formal target**: L1
+
+Planned level: L2. Frame layout (skeleton first, completion last), sequence numbers and chunk priority = maximum of its patches are checked at L0 only.
+Status: partial. Chunking is done; the order clause is **not satisfied**: ties follow `HashMap` iteration order (`services/patch_plan.rs`, `Walk::visit`). The fix (#920) is a prerequisite PR (task T001 of [[082-protocol-core-formal-model/tasks|082 tasks]]).
+
 ## Non-Functional Requirements
 
 - NFR-TYPE-044-001: state transitions return typed errors instead of panicking; frame constructors enforce the non-empty patch rule.
 - NFR-PERF-044-001: default priority computation resolves a key with one lookup in the `DEFAULT_FIELDS` table; frame creation clones patches.
 - NFR-COMPAT-044-001: wire shapes of `Frame`, `Stream` and `DomainEvent` are pinned by `tests/serde_golden.rs`; event tags are snake_case and an unknown tag fails deserialisation.
-- NFR-DET-044-001: for a fixed input, patch ordering within equal priority follows `HashMap` iteration order and is not deterministic across runs (see Open Questions).
 
 ## Data Model
 
@@ -170,7 +204,8 @@ Status: done (#875).
 | frame creation while `Preparing` | `InvalidStreamState` |
 | skeleton or frame plan on a finished stream | `InvalidStreamState` (`source_data` is released on the terminal transition) |
 | `chunk_patches_for_commit(.., 0)` | empty vector |
-| object key `"a.b"` | its subtree is not patched |
+| object key `"a.b"` | addressed by a quoted path segment and patched like any other key |
+| `max_depth = 0`, object root withheld by the threshold | plan skeleton is `null`, not `{}` |
 | unknown `event_type` on decode | serde error |
 
 ## Success Criteria
@@ -187,7 +222,6 @@ Status: done (#875).
 ## Open Questions
 
 - The standalone constructors `Frame::skeleton`/`patch`/`complete`/`error` still read `Timestamp::now()`; only frames built by `Stream` take the stream clock.
-- Patch order within one priority level is hash-map dependent (`HashMap` iteration then a stable sort by priority).
 - Patches treat whole arrays as leaf values, so array elements are never prioritised individually; the domain patch model is set-only (#751 narrowed to this; a domain-owned op type with a payload per op remains open).
 - `DomainEvent` deserialises without invariant checks (`Frame` and `Stream` validate since #752 and #753).
 - `FramesBatched` carries its count as `usize` (platform-width on the wire); a fixed-width integer would be stricter.
@@ -199,6 +233,7 @@ Status: done (#875).
 ## See Also
 
 - [[044-domain-entities-events-priority-heuristic/plan|Plan (as built)]]
+- [[082-protocol-core-formal-model/spec|082 Protocol core formal model]]
 - [[042-domain-crate-contract-and-value-objects/spec|042 Value objects]]
 - [[043-domain-schema-depth-guard-wire-encoding/spec|043 Schema, depth guard, wire encoding]]
 - [[045-priority-stream-planning/spec|045 Priority stream planning]], [[046-json-reconstruction/spec|046 JSON reconstruction]], [[070-wasm-bindings-api/spec|070 WASM bindings]]

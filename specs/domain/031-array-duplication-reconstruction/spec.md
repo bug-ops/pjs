@@ -28,7 +28,7 @@ verified: 2026-11-15
 >
 > **Evidence**
 > - PR #397 (commit `e2e40f3`, "stop PriorityStreamer::analyze() from duplicating object-nested arrays on reconstruction") closed issue #394. CHANGELOG entry cites #394.
-> - `PriorityStreamer::extract_patches` (`crates/pjs-core/src/stream/priority.rs`) now emits, per object field, a `WirePatch::Set { path, value: Self::skeletonize_arrays(value) }` followed by the child patches from the recursive call. `skeletonize_arrays` replaces every array in the subtree with `[]`, except under keys `JsonPath::append_key` cannot encode (those subtrees stay populated because recursion never reaches them).
+> - `PriorityStreamer::extract_patches` (`crates/pjs-core/src/stream/priority.rs`) now emits, per object field, a `WirePatch::Set { path, value: Self::skeletonize_arrays(value) }` followed by the child patches from the recursive call. `skeletonize_arrays` replaces every array in the subtree with `[]`.
 > - Priority hoisting: the `Set` priority is raised to at least the highest `Append` priority in its subtree (`append_ceiling`), so a `Set` is never sorted after an `Append` it must precede. Chunked arrays compute one priority from the full array (`priority_of_array`, the shared `compute_priority`, #750) shared by all chunks.
 > - Regression tests in `priority.rs` run the full `analyze()` -> `JsonReconstructor::add_frame` -> `process_all_frames` -> `current_state()` round trip via a `round_trip` helper: `test_round_trip_exact_repro_case`, `..._multi_entity_payload`, `..._chunked_array_exceeds_max_patch_size`, `..._chunked_array_divergent_chunk_priority`, `..._array_nested_at_depth_three`, `..._array_of_arrays`, `..._array_of_objects_with_nested_arrays`, `..._empty_array_field`, `..._top_level_bare_array`, `..._mixed_payload_no_regression`, `..._same_path_priority_inversion`, `..._parent_object_priority_inversion` (+ `_chunked`), `..._unencodable_key_parent_wipe`.
 >
@@ -37,7 +37,7 @@ verified: 2026-11-15
 > - The fix went beyond duplication: priority-sort inversions between `Set` and `Append` and divergent per-chunk priorities (#394 C1/C2) and unencodable keys (C3) were fixed in the same PR.
 > - Since #751 `PatchOperation` is gone: `JsonPatch` is `{ patch: WirePatch, priority }` and serializes as `{"patch": ["set", [..], value], "priority": n}`. The reconstructor applies patches through the shared `stream::patch::apply_patch` with no path depth limit, so the any-depth round trip holds (200 levels is tested).
 > - Open question about other patch producers (`pjs-wasm`, HTTP/WebSocket paths) was not audited here. [NEEDS CLARIFICATION]
-> - Fields whose key cannot be encoded are still silently skipped from patches (`continue`), as the original spec declared out of scope.
+> - Since #698 every key is addressable; no field is skipped and `skeletonize_arrays` has no unencodable-key exception.
 
 ## 1. Overview
 
@@ -98,7 +98,7 @@ For any valid JSON `payload`, applying every frame of `PriorityStreamer::analyze
 | Array of length <= 10 | single `Append` with all elements |
 | Array of length > 10 | one `Append` per `max_patch_size` chunk, shared priority |
 | Array of arrays | outer array appended; inner arrays are plain values |
-| Key not encodable as a `JsonPath` segment (`.`, `[`, `]`) | field skipped by `extract_patches`; its subtree stays populated inside the parent's `Set` |
+| Key that is not plain (empty, or contains `.`, `[`, `]`) | addressed by a quoted `JsonPath` segment and patched like any other field (#698) |
 | Top-level bare array | `Append` patches only, no parent `Set` |
 | Partial or out-of-order frame application | not supported |
 
@@ -121,7 +121,7 @@ For any valid JSON `payload`, applying every frame of `PriorityStreamer::analyze
 ## 9. Open Questions
 
 - Audit other patch producers for the same class of defect [NEEDS CLARIFICATION].
-- Add a property-based round-trip test over arbitrary JSON [NEEDS CLARIFICATION: none found].
+- A property-based round-trip test over arbitrary JSON does not exist for `analyze`. The reconstruction law of the separate domain planner is specified in [[082-protocol-core-formal-model/spec|FR-082-002]]; it does not cover `analyze`.
 
 ## 10. See Also
 
