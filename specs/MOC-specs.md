@@ -80,7 +80,7 @@ Counts across 82 spec folders: 60 implemented, 16 partial, 0 draft, 6 obsolete.
 | 049 | [[049-secure-byte-compression/spec\|Secure Byte Compression (Layer B)]] | partial |  | #114 |
 | 050 | [[050-compression-bomb-and-rate-limiting/spec\|Compression-Bomb Protection and Per-IP Rate Limiting]] | implemented |  | #346 |
 | 051 | [[051-security-limits-and-validated-config/spec\|Security Limits and Validated Configuration]] | partial |  | #613 |
-| 082 | [[082-protocol-core-formal-model/spec\|Protocol Core Formal Model]] ([[082-protocol-core-formal-model/plan\|plan]], [[082-protocol-core-formal-model/tasks\|tasks]]: T001-T022 done, 15 statements approved and proved (L2); [[082-protocol-core-formal-model/phase1-gate-report\|Phase 1 gate report]]) | implemented | P3 |  |
+| 082 | [[082-protocol-core-formal-model/spec\|Protocol Core Formal Model]] ([[082-protocol-core-formal-model/plan\|plan]], [[082-protocol-core-formal-model/tasks\|tasks]]: T001-T022 done, 15 statements approved and proved (L2); Phase 4a: FR-082-004 (L3) approved, not proved, CI task T027 open; [[082-protocol-core-formal-model/phase1-gate-report\|Phase 1 gate report]]) | implemented | P3 |  |
 
 ## Transport
 

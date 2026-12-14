@@ -20,6 +20,7 @@ code:
   - crates/pjs-core/src/stream/patch.rs
   - crates/pjs-core/src/json_tree.rs
   - crates/pjs-core/src/stream/reconstruction.rs
+  - formal/Extracted
 related:
   - "[[constitution]]"
   - "[[042-domain-crate-contract-and-value-objects/spec]]"
@@ -44,7 +45,7 @@ verified: 2026-12-14
 
 **Covered.** `services::plan_patches` and `services::skeleton` (used by HTTP through `Stream` and by the WASM bindings), HTTP frame framing (`Stream::chunk_patches_for_commit`, `commit_frame_plan`), and `Set` application through `JsonReconstructor`.
 
-**Out of scope.** `PriorityStreamer::analyze` ([[045-priority-stream-planning/spec|045]]), the WebSocket planner, the TypeScript client (its conformance to `Set` is not verified), WASM per-priority-level framing (the planner it uses is covered), the SIMD parser, transports, `Merge`/`Append`/`AppendStr`, and code extraction (L3).
+**Out of scope.** `PriorityStreamer::analyze` ([[045-priority-stream-planning/spec|045]]), the WebSocket planner, the TypeScript client (its conformance to `Set` is not verified), WASM per-priority-level framing (the planner it uses is covered), the SIMD parser, transports, `Merge`/`Append`/`AppendStr`, and code extraction (L3) of anything but `json_tree::set` (FR-082-004).
 
 **Addressing.** Paths use the custom JSONPath-like text grammar of FR-042-011, not RFC 6901 JSON Pointer.
 
@@ -120,15 +121,56 @@ Status: done (behaviour). L0 model (`formal/Pjs/Model/`) compared with Rust by `
 
 Status: done (behaviour and L0, its target): path length and state depth are asserted on Rust outputs by `crates/pjs-formal-tests/tests/oracle_diff.rs`.
 
+### FR-082-004
+
+**Refinement of the extracted `Set`** (L3, stated and approved, not proved).
+
+WHEN `pjson_rs::json_tree::set`, as extracted by Charon and Aeneas, runs on a `serde_json::Value` state and value related to well-formed model values THE SYSTEM SHALL terminate without panic and:
+
+- on `Ok`, leave a state related to the result of the model `Set` (FR-046-004);
+- on `Err`, return the model's error kind and payload and leave the state unchanged.
+
+The claim holds relative to the trusted base below and only for builds without `serde_json/preserve_order`.
+
+**Priority**: should
+Status: stated, not proved; statement, witnesses and trusted models approved by the user on 2026-12-14 (`formal/Extracted/approvals/evt-2026-12-14T23-00-49Z-l3_statements_approved.yaml`). Statement `setRefines` in `formal/Extracted/Spec/SetRefines.lean`; `set_refines` is a `sorry` stub in `formal/Extracted/Proofs/SetRefines.lean`; witnesses of both outcomes, in the model and in the extracted code, are proved in `formal/Extracted/Spec/Witnesses.lean`.
+
+No `Formal`/`Formal target` line and no `formal/trace.yaml` entry: the trace schema and `check-gate.sh` stop at L2.
+
+Not covered: `apply_patch`, the reconstructor's patch loop, `Merge`/`Append`/`AppendStr`, path parsing, and any consumer of the reconstruction theorems of FR-082-002. The function is about 40 lines and the differential tests had found no divergence in it, so the expected defect yield is near zero; the value is pilot data on the cost of L3.
+
+### Trusted base of FR-082-004
+
+| Trusted | Content | Checked by |
+|---|---|---|
+| `External/TypesExternal.lean`, `External/FunsExternal.lean` | `serde_json::Map` (a `BTreeMap`) as an ordered finite map (`get_mut`, `insert`), `Number` as its token, `String` equality, byte order, clone and hash, `split_last` | human approval of the files; no proof compares them with Rust |
+| Charon, Aeneas and the Aeneas Lean library | translation of MIR to Lean and the library's models of core types | nothing; release archive pinned by SHA-256 in `formal/Extracted/tools.toml` |
+| Prebuilt Mathlib `.olean` files | fetched by `lake exe cache get`, not rechecked by the kernel | nothing (`lean4checker` is a candidate for 4b) |
+| No `preserve_order` | otherwise `Map` is an `IndexMap` and the key-order model is false | `scripts/extract.sh` checks the workspace feature graph; a downstream user's feature unification is not covered |
+
+These models are definitions, not axioms, so `#print axioms` does not show them.
+
 ## Non-Functional Requirements
 
 ### NFR-COMPAT-082-001
 
-`cargo build`, `wasm-pack` and publishing SHALL NOT require Lean. The differential tests are `#[ignore]` and run in their own CI job.
+`cargo build`, `wasm-pack` and publishing SHALL NOT require Lean. The differential tests are `#[ignore]` and run in their own CI job. Charon, Aeneas and Mathlib are used only by the `formal-extract` job; `formal-build` stays without Mathlib.
 
 ### NFR-MNT-082-001
 
 The harness is one crate, `pjs-formal-tests` (`publish = false`), that compares the Rust code against the Lean oracle. No other crate depends on it.
+
+### NFR-MNT-082-002
+
+`formal/Extracted/Generated/` SHALL be regenerated from the production crate and differ only through a reviewed change: `scripts/extract.sh` fails on drift.
+
+### NFR-SEC-082-001
+
+The L3 statements (`Spec/`, `External/`) SHALL carry a human approval record under `formal/Extracted/approvals/`, bound to the digests of the L3 and the L2 statements and append-only, checked by `scripts/check-approval.sh` without Lean. Anything but a regular file (a symlink) in `approvals/`, `Spec/` or `External/` fails the check.
+
+### NFR-SEC-082-002
+
+`scripts/check-axioms.sh` SHALL check the axioms of every declaration of `Generated/`, `External/`, `Spec/` and `Proofs/`, used by a theorem or not: kernel axioms only, plus `sorryAx` for `set_refines` and its auxiliaries while it is not proved. It SHALL also fail unless the type of `set_refines` is the term `setRefines`. `scripts/test-gates.sh` SHALL check on a throwaway copy that `check-approval.sh` and `check-axioms.sh` reject each tampering for its own reason: `test-gates.sh approval` runs in `formal-build`, `test-gates.sh axioms` in `formal-extract`.
 
 ## Data Model
 
@@ -172,6 +214,11 @@ Approved by the user; the source is the plan "Lean verification in pjs" (Phase 0
 8. Limits (plan candidate 5) cover depth only, not frame size.
 9. "The skeleton is always first" is checked at L0 only, not stated as a theorem.
 10. Approved on 2026-12-14: `formal-build` and `formal-diff` are jobs of `ci.yml` under a `formal` changes filter and part of `CI Success`, so both are required without a ruleset change; `formal.yml` holds only the nightly differential run ([[078-ci-pipeline/spec|078]] FR-019).
+11. Extraction of the existing code on `serde_json::Value`, not a reconstruction core over an own JSON tree type. Departs from: #945 scope, pilot plan Phase 4. Approval: user, 2026-12-14. An own tree would change the public `JsonReconstructor::current_state` or materialize a value per call, and a sorted `Vec` was about 2x slower than `BTreeMap` at 10000 keys.
+12. Mathlib in CI, only in the separate `formal-extract` job. Departs from: pilot plan, "no Mathlib". Approval: user, 2026-12-14.
+13. `formal-extract` also runs on pull requests (path filter), not only nightly. Departs from: #945 scope. Approval: user, 2026-12-14, with a path filter of sources only; dependency and manifest drift is left to the nightly run.
+14. Hand-written `External/`, `Spec/`, `Proofs/` under `formal/Extracted/`; only `Generated/` is tool output. Departs from: pilot plan, generated directory is not edited by hand. Approval: architect.
+15. L3 approval records and `check-approval.sh`, local to this repository. Departs from: no L3 support in the lean-verify workflow. Approval: user, 2026-12-14.
 
 ## Formalization Limit
 
@@ -185,6 +232,14 @@ Known limits of the formal gate:
 
 - A proof module that extends Lean syntax can make the gate report an unproved theorem as proved (#942). The current proofs define no syntax extension; until the fix, a change under `formal/Pjs/Proofs/` needs review for one.
 - A hashed reconstruction witness unfolds a Lean core internal, so a toolchain bump may force a new approval although no statement changes (#943).
+
+Limits of the L3 extraction:
+
+- `formal/Extracted/lean-toolchain` must equal `formal/lean-toolchain`, so L2 and L3 are tied to the Lean version of an Aeneas nightly. `formal/` leads and `Extracted` follows.
+- `json_tree::{resolve_mut, set}` use nested `match` instead of `?`/`ok_or` because Aeneas cannot model these on `Result<&mut T, E>` (#946).
+- Accepted risk: the prebuilt Mathlib `.olean` files are not re-verified. `lake exe cache get` does not check the downloaded bytes and the kernel does not recheck imported modules, so the L3 build and `#print axioms` trust `cache.mathlib.org`; their integrity rests on TLS with a classical certificate signature only (no post-quantum protection). The job holds no secrets, so the damage is limited to a falsely green L3 check. `lean4checker` or a source build of Mathlib would remove it (#947).
+- The L2 gate event counts the L3 `sorry` in its `sorry_count` (it sums every `.lean` file under `formal/`); the gate result is unaffected (#948).
+- A `run_cmd` macro defined in `formal/Extracted/Proofs/` disables both the type check and the axiom scan of `check-axioms.sh`, which then passes with `set_refines : True` (same class as #942). It MUST be closed before 4b; until then a change under `Proofs/` needs review for one.
 
 ## Agent Boundaries
 

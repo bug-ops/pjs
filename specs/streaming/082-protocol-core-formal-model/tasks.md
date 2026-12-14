@@ -13,10 +13,10 @@ related:
   - "[[082-protocol-core-formal-model/plan]]"
 ---
 
-# Implementation Tasks: Protocol Core Formal Model (Phase 1 L0, Phase 2 L1, Phase 3 L2)
+# Implementation Tasks: Protocol Core Formal Model (Phase 1 L0, Phase 2 L1, Phase 3 L2, Phase 4a L3)
 
 > [!info] References
-> **Spec**: [[082-protocol-core-formal-model/spec|spec]]. **Plan**: [[082-protocol-core-formal-model/plan|plan]]. **Total tasks**: 22
+> **Spec**: [[082-protocol-core-formal-model/spec|spec]]. **Plan**: [[082-protocol-core-formal-model/plan|plan]]. **Total tasks**: 30
 
 ## Progress
 
@@ -42,6 +42,14 @@ related:
 - [x] T020: Prove FR-044-027 (L2)
 - [x] T021: Prove FR-082-002 (L2)
 - [x] T022: Raise targets to L2 and record the proof cost
+- [x] T023: Rewrite `json_tree` for extraction
+- [x] T024: `formal/Extracted` package and scripts
+- [x] T025: Extract, state FR-082-004, prove witnesses
+- [x] T026: Benchmark gate
+- [ ] T027: CI: approval check and `formal-extract`
+- [x] T028: Spec delta for Phase 4a
+- [x] T029: L3 statement review and approval
+- [ ] T030: Limitation issue and CHANGELOG
 
 ## Dependency Graph
 
@@ -72,6 +80,14 @@ graph TD
     T018 --> T022[T022 targets and cost]
     T020 --> T022
     T021 --> T022
+    T022 --> T023[T023 rewrite]
+    T030[T030 issue] --> T023
+    T023 --> T024[T024 package]
+    T024 --> T025[T025 statement]
+    T023 --> T026[T026 benchmarks]
+    T025 --> T027[T027 CI]
+    T025 --> T028[T028 spec delta]
+    T025 --> T029[T029 approval]
 ```
 
 ---
@@ -387,6 +403,114 @@ graph TD
 - [x] Proof cost recorded in the gate report
 **Dependencies**: T018, T020, T021
 **Files**: `formal/trace.yaml`, `specs/**`
+**Complexity**: low
+
+---
+
+### T023: Rewrite `json_tree` for extraction
+
+**Context**: Aeneas cannot model `?`/`ok_or` on `Result<&mut T, E>`.
+**Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-004]]
+**Acceptance criteria**:
+- [x] `resolve_mut` and `set` use `match`; signatures, errors and unchanged state on `Err` are the same
+- [x] `TODO(#946)` marks the workaround
+- [x] Tests, doctests, clippy, fmt and rustdoc gate pass (local run)
+**Dependencies**: T030
+**Files**: `crates/pjs-core/src/json_tree.rs`
+**Complexity**: low
+
+---
+
+### T024: `formal/Extracted` package and scripts
+
+**Context**: Separate package so that Mathlib stays out of `formal/`.
+**Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-004]]
+**Acceptance criteria**:
+- [x] Lake package, `tools.toml` with tag and SHA-256, `lean-toolchain` equal to `formal/`
+- [x] `fetch-tools.sh`, `extract.sh`, `check-approval.sh`, `check-axioms.sh`; match, drift and approval cases checked locally
+**Dependencies**: T023
+**Files**: `formal/Extracted/**`
+**Complexity**: medium
+
+---
+
+### T025: Extract, state FR-082-004, prove witnesses
+
+**Context**: The L3 statement against the production crate.
+**Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-004]]
+**Acceptance criteria**:
+- [x] `Generated/` comes from `pjson_rs::json_tree::set`; `External/` holds no `axiom`
+- [x] `setRefines` stated; `set_refines` is a `sorry` stub
+- [x] Witnesses of `Ok` and `Err` in the model and in the extracted code use kernel axioms only
+- [x] `lake build` passes (local run)
+**Dependencies**: T024
+**Files**: `formal/Extracted/{Generated,External,Spec,Proofs}/**`
+**Complexity**: high
+
+---
+
+### T026: Benchmark gate
+
+**Context**: Stop condition of #945; input to the decision on 4b.
+**Spec reference**: [[082-protocol-core-formal-model/plan#Phase 4a: L3 Extraction|plan]]
+**Acceptance criteria**:
+- [x] `client_apply_patches` groups compared with the `main` baseline; no repeated regression above 10%
+- [x] Numbers reported to the user
+**Dependencies**: T023
+**Files**: none
+**Complexity**: low
+
+---
+
+### T027: CI: approval check and `formal-extract`
+
+**Context**: Keeps the extraction and the approval linked to the code.
+**Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-004]]
+**Acceptance criteria**:
+- [ ] `formal-build` runs `check-approval.sh`
+- [ ] `formal-extract` runs on pull requests (path filter) and nightly; actions pinned by SHA
+- [x] Spec 078 FR-019 updated by a delta
+**Dependencies**: T025
+**Files**: `.github/workflows/{ci,formal}.yml`, `.github/actions/formal-extract/`, `specs/tooling/078-ci-pipeline/changes/`
+**Complexity**: medium
+
+---
+
+### T028: Spec delta for Phase 4a
+
+**Context**: Record the requirement, trusted base, deviations and gate.
+**Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-004]]
+**Acceptance criteria**:
+- [x] Delta, plan section and tasks written; delta applied to the spec
+**Dependencies**: T025
+**Files**: `specs/streaming/082-protocol-core-formal-model/**`
+**Complexity**: low
+
+---
+
+### T029: L3 statement review and approval
+
+**Context**: A human approves the statement and the trusted models before merge.
+**Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-004]]
+**Acceptance criteria**:
+- [x] The user saw `Spec/SetRefines.lean`, `Spec/Witnesses.lean` and `External/*.lean` and answered
+- [x] The lead wrote `approvals/<id>.yaml` in the commit of the statements; `check-approval.sh` passes
+**Dependencies**: T025
+**Files**: `formal/Extracted/approvals/`
+**Complexity**: low
+
+---
+
+### T030: Limitation issue and CHANGELOG
+
+**Context**: The workaround needs a tracked follow-up.
+**Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-004]]
+**Acceptance criteria**:
+- [x] #946 filed
+- [x] `[Unreleased]` entry added
+- [ ] The entry links the PR number
+**Dependencies**: none
+**Files**: `CHANGELOG.md`
 **Complexity**: low
 
 ---

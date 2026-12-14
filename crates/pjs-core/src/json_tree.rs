@@ -15,17 +15,21 @@ pub(crate) fn resolve_mut<'a>(
     state: &'a mut Value,
     path: &[PathSegment],
 ) -> Result<&'a mut Value, PatchError> {
+    // `match` instead of `?` / `ok_or`: the Aeneas extraction (formal/Extracted) cannot model those.
+    // TODO(#946): restore `?` once Aeneas models it for `Result<&mut T, E>`.
     let mut node = state;
     for segment in path {
         node = match (node, segment) {
-            (Value::Object(map), PathSegment::Key(key)) => map
-                .get_mut(key)
-                .ok_or_else(|| PatchError::KeyNotFound(key.clone()))?,
+            (Value::Object(map), PathSegment::Key(key)) => match map.get_mut(key) {
+                Some(child) => child,
+                None => return Err(PatchError::KeyNotFound(key.clone())),
+            },
             (Value::Array(items), PathSegment::Index(index)) => {
                 let len = items.len();
-                items
-                    .get_mut(*index)
-                    .ok_or(PatchError::IndexOutOfBounds { index: *index, len })?
+                match items.get_mut(*index) {
+                    Some(child) => child,
+                    None => return Err(PatchError::IndexOutOfBounds { index: *index, len }),
+                }
             }
             (_, PathSegment::Key(_)) => return Err(PatchError::ExpectedObject),
             (_, PathSegment::Index(_)) => return Err(PatchError::ExpectedArray),
@@ -50,20 +54,27 @@ pub(crate) fn set(state: &mut Value, path: &[PathSegment], value: Value) -> Resu
         *state = value;
         return Ok(());
     };
-    match (resolve_mut(state, parent_path)?, last) {
-        (Value::Object(map), PathSegment::Key(key)) => {
-            map.insert(key.clone(), value);
-        }
-        (Value::Array(items), PathSegment::Index(index)) => {
-            let len = items.len();
-            *items
-                .get_mut(*index)
-                .ok_or(PatchError::IndexOutOfBounds { index: *index, len })? = value;
-        }
-        (_, PathSegment::Key(_)) => return Err(PatchError::ExpectedObject),
-        (_, PathSegment::Index(_)) => return Err(PatchError::ExpectedArray),
+    match resolve_mut(state, parent_path) {
+        Err(error) => Err(error),
+        Ok(parent) => match (parent, last) {
+            (Value::Object(map), PathSegment::Key(key)) => {
+                map.insert(key.clone(), value);
+                Ok(())
+            }
+            (Value::Array(items), PathSegment::Index(index)) => {
+                let len = items.len();
+                match items.get_mut(*index) {
+                    Some(slot) => {
+                        *slot = value;
+                        Ok(())
+                    }
+                    None => Err(PatchError::IndexOutOfBounds { index: *index, len }),
+                }
+            }
+            (_, PathSegment::Key(_)) => Err(PatchError::ExpectedObject),
+            (_, PathSegment::Index(_)) => Err(PatchError::ExpectedArray),
+        },
     }
-    Ok(())
 }
 
 /// Read-only counterpart of [`resolve_mut`]; `None` when any step does not

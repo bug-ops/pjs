@@ -1,0 +1,41 @@
+name: Formal extraction
+description: Re-extract formal/Extracted from the code, fail on drift, build the L3 statements and check their axioms (Linux x86_64 runners). Requires the repository to be checked out first.
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-lean
+
+    - uses: ./.github/actions/setup-rust
+
+    # Downloads the digest-checked Aeneas release and the nightly its Charon needs.
+    - name: Fetch Charon and Aeneas
+      shell: bash
+      run: bash formal/Extracted/scripts/fetch-tools.sh
+
+    - name: Extract and compare with Generated/
+      shell: bash
+      run: bash formal/Extracted/scripts/extract.sh --emit-dir "$RUNNER_TEMP/formal-extract-events"
+
+    # Mathlib is downloaded on every run: at about 7 GB it must stay out of actions/cache.
+    - name: Build the L3 package
+      shell: bash
+      working-directory: formal/Extracted
+      run: |
+        lake exe cache get
+        lake build
+
+    - name: Check axioms
+      shell: bash
+      run: bash formal/Extracted/scripts/check-axioms.sh
+
+    - name: Test that the axiom check rejects cheating proofs
+      shell: bash
+      run: bash formal/Extracted/scripts/test-gates.sh axioms
+
+    - name: Upload drift event
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: formal-extract-events
+        path: ${{ runner.temp }}/formal-extract-events
+        if-no-files-found: ignore
