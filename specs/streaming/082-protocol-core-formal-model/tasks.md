@@ -29,8 +29,8 @@ related:
 - [x] T007: Formalize FR-044-027, L0 model
 - [x] T008: Formalize FR-082-002, L0 model
 - [x] T009: Formalize FR-082-003 (L0)
-- [ ] T010: `formal-diff` CI job
-- [ ] T011: Spec sync and Phase 1 gate report
+- [x] T010: `formal-diff` CI job
+- [x] T011: Spec sync and Phase 1 gate report
 
 ## Dependency Graph
 
@@ -186,13 +186,13 @@ graph TD
 **Context**: Keeps model and code linked.
 **Spec reference**: SC-001, SC-002
 **Acceptance criteria**:
-- [ ] Runs `cargo test -p pjs-formal-tests --test oracle_diff -- --ignored` with `FORMAL_ORACLE` and `PROPTEST_CASES` on PRs touching `formal/` or traced modules, plus a nightly run with several times more cases
+- [x] Runs `cargo test -p pjs-formal-tests --test oracle_diff -- --ignored` with `FORMAL_ORACLE` and `PROPTEST_CASES` on PRs touching `formal/` or traced modules (run 49360953482); a nightly run with several times more cases is configured in `formal.yml`
 - [x] `.lake` cache; actions pinned by SHA
 - [x] Required only after T001 is merged (T001 merged in #931; `formal-diff` is in `CI Success`, which the `main` ruleset requires)
 - [x] Both runs set `PROPTEST_CASES` to at least 256 for the random search for divergences; branch coverage comes from the fixed witnesses in `tests/oracle/witnesses.rs` and does not depend on the case count
 **Dependencies**: T009
 **Files**: `.github/workflows/ci.yml`, `.github/workflows/formal.yml`, `.github/actions/{setup-lean,formal-diff}/action.yml`
-**Status**: implemented; neither job has run on GitHub from this layout
+**Status**: done for pull requests (run 49360953482). Excluded: the nightly run cannot be observed before merge; its first run is tracked in #938
 **Complexity**: low
 
 ---

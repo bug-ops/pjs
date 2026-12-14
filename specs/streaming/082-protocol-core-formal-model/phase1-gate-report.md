@@ -45,9 +45,10 @@ No `oracle_divergence_found` event exists under `formal/events/`.
 | Job | Observed |
 |---|---|
 | `formal-build`, earlier `formal.yml` layout | success in 30 s (PR #936), 28 s (PR #934), 27 s (push to `main`) |
-| `formal-build` in `ci.yml` | not yet run on GitHub |
-| `formal-diff` in `ci.yml` | not yet run on GitHub |
-| nightly `formal-diff` in `formal.yml` | not yet run; the schedule starts after merge |
+| `formal-build` in `ci.yml` (run 49360953482, PR #937) | success, 25 s; `proof_checked: 6 requirements, 0 checks, 0 proved, sorry_count 0` |
+| `formal-diff` in `ci.yml` (same run) | success, 2 min 24 s; cold test build 1 min 09 s; 12 oracle tests at 2048 cases in 22 s |
+| `CI Success` (same run) | success |
+| nightly `formal-diff` in `formal.yml` | not run; a schedule runs only from the default branch, tracked in #938 |
 
 ## Harness Defects Found by Review
 
@@ -94,12 +95,12 @@ Found by the model work or by its reviews.
 
 - `Value` derives `BEq`, not `DecidableEq`; to be decided before statements about values (comment on #927).
 - `pathLt` and `Segment.lt` are unused at L0. The FR-044-027 order is asserted on Rust output by the harness (`check_patch_order_and_admission`), not through the model's definition.
-- `formal-diff` has no GitHub run yet, and neither job has run from the `ci.yml` layout (T010).
+- The nightly run with 20000 cases has not been observed (#938).
 
 ## Assessment
 
 > [!note] Assessment, not a measured fact
-> Against the go/no-go criteria of [[082-protocol-core-formal-model/plan|plan]] section 9: "every divergence is resolved" holds (none found); "the model is clearly shorter than the Rust code" holds only in part (not for paths, about equal for `Set`); "the oracle is stable in CI" cannot be judged until `formal-diff` has run on GitHub.
+> Against the go/no-go criteria of [[082-protocol-core-formal-model/plan|plan]] section 9: "every divergence is resolved" holds (none found); "the model is clearly shorter than the Rust code" holds only in part (not for paths, about equal for `Set`); "the oracle is stable in CI" rests on one passing `formal-diff` run, which does not show stability.
 
 ## See Also
 
