@@ -90,7 +90,7 @@ value = null | bool | number(token) | string | array [value] | object
 - This is not `JsonData` `==` (FR-042-010), which treats `±0.0` as equal and `NaN` as unequal to itself.
 
 **Priority**: must
-Status: pending (model not written).
+Status: partial (`formal/Pjs/Model/Json.lean` defines the value and `wf`, `crates/pjs-formal-tests` has the Rust tagged codec; the Lean-side tagged codec comes with `apply_set`).
 
 ### FR-082-002
 

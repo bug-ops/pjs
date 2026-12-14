@@ -1,0 +1,10 @@
+event: formal_model_drafted
+id: evt-2026-12-14T16-28-37Z-formal_model_drafted
+created: "2026-12-14T16:28:37Z"
+package: Pjs
+commit: cae82bdf7c9a16c48bad7b6c9f312448155dd3d1
+dirty: false
+produced_by: sdd-orchestrator
+requirements: [FR-042-014]
+oracle_ops: [path_render, path_parse]
+statements_sha256: "0a6c15543b336c74a6c941661400b5ff0192afcff52d0e0362a378b0f298ba3c"

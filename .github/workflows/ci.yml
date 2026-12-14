@@ -69,6 +69,7 @@ jobs:
               - 'crates/pjs-wasm/**'
               - 'crates/pjs-demo/**'
               - 'crates/pjs-bench/**'
+              - 'crates/pjs-formal-tests/**'
               - 'fuzz/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
@@ -146,6 +147,13 @@ jobs:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
         run: cargo clippy -p pjs-wasm --target wasm32-unknown-unknown --all-targets -- -D warnings
+
+      # The archive in `build` takes `--lib --bins` only, so it skips these.
+      - name: Test formal harness conversions
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: cargo test -p pjs-formal-tests
 
       - name: Print sccache stats
         run: sccache --show-stats

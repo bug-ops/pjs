@@ -39,6 +39,7 @@ flowchart LR
 | Priority | Parameter `prio : Path -> Priority`; the oracle receives a table of `compute_priority` for every node | The heuristic is not modelled | `ValueShape` parameter in the model |
 | Index bound | Model parameter `idxMax` | Covers 64-bit and wasm32 | Fixed 64-bit bound |
 | Rust applier | `JsonReconstructor` | Public; `apply_patch` and `json_tree` are crate-private; `FramePatch` to `WirePatch::Set` conversion is lossless for finite numbers | Making internals public, a harness applier |
+| CI Lean install | Release archive v4.36.0 checked by SHA-256 | No unpinned installer | `leanprover/lean-action` (pipes the elan script from `master`) |
 | Toolchain | Lean v4.36.0, no Mathlib | Core `List.mergeSort`, `Pairwise`, `Perm` suffice | Mathlib |
 
 ## 2. Project Structure
@@ -151,6 +152,15 @@ Oracle ops are harness-internal; no public Rust API is added.
 | `frames(d, thr, m, table)` | `m >= 1`; table covers every node path | equal frame kinds, priorities and patch lists | a missing table entry is a protocol error |
 | `pjs_formal_tests` encode | `JsonData`/`Value` with finite numbers | tagged value that decodes to an equal value | non-finite numbers |
 | `pjs_formal_tests` decode | any JSON | `Ok` value or a typed error, never a panic | none |
+
+## Deviations
+
+Recorded during implementation; where they differ from sections 2, 5, 7 and 12, they apply.
+
+| Deviation | As planned | As built |
+|---|---|---|
+| Harness test location | conversion proptest in `src/lib.rs`, run by the normal `--lib` job (sections 2, 5, 7) | tests in `crates/pjs-formal-tests/tests/`, run by a dedicated `ci.yml` step `cargo test -p pjs-formal-tests`; `--lib --bins` runs do not include them |
+| Strict decode | `decode` returns `Ok` or a typed error (section 12) | `decode` also rejects non-canonical tagged input (number token or member order that would not re-encode identically) |
 
 ## Formal Requirements
 

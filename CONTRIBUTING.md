@@ -168,6 +168,20 @@ cargo test --workspace --doc
 
 The default nextest profile skips tests whose names start with `integration_`; `--profile ci` runs them too.
 
+### Differential Tests Against the Lean Model
+
+`formal/` is a Lean 4 package with an executable reference model, and `crates/pjs-formal-tests` compares the Rust implementation with it on generated inputs. This is testing, not proof: agreement covers only the inputs that ran.
+
+`cargo build` and the default test run need no Lean; the comparisons against the oracle are ignored by default. To run them, install the toolchain named in `formal/lean-toolchain` (for example with [elan](https://github.com/leanprover/elan)):
+
+```bash
+(cd formal && lake build)                      # builds the oracle
+cargo test -p pjs-formal-tests                 # tests that need no oracle
+cargo test -p pjs-formal-tests -- --ignored    # comparison with the oracle
+```
+
+Rebuild the oracle after changing anything in `formal/`. `FORMAL_ORACLE` overrides the oracle binary path, and `PROPTEST_CASES` sets the number of cases.
+
 ### JavaScript Client
 
 The client in `crates/pjs-js-client` requires Node `^22.20.0 || >=24.5.0`; CI tests Node 22.20.0 and 24. It loads the WASM bindings from `crates/pjs-wasm/pkg`, so build them first:
@@ -476,7 +490,9 @@ crates/
 │   └── config/          # Runtime configuration
 ├── pjs-wasm/            # WebAssembly bindings
 ├── pjs-bench/           # Performance benchmarks
-└── pjs-demo/            # Demo applications
+├── pjs-demo/            # Demo applications
+└── pjs-formal-tests/    # Differential tests against the Lean model (not published)
+formal/                  # Lean 4 reference model and test oracle
 ```
 
 ### Architectural Rules (Enforced)

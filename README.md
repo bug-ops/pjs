@@ -262,7 +262,7 @@ fn client(api_key: String) -> Result<PjsWebSocketClient, Box<dyn std::error::Err
 
 ## Architecture
 
-Workspace crates, one line each: `pjs-domain` (pure protocol logic, WASM-compatible) · `pjs-core` (Rust implementation, HTTP/WebSocket) · `pjs-wasm` (browser/Node bindings) · `pjs-js-client` (TypeScript client) · `pjs-demo` (interactive demo servers) · `pjs-bench` (benchmarks). Details in [`docs/architecture`](docs/architecture).
+Workspace crates, one line each: `pjs-domain` (pure protocol logic, WASM-compatible) · `pjs-core` (Rust implementation, HTTP/WebSocket) · `pjs-wasm` (browser/Node bindings) · `pjs-js-client` (TypeScript client) · `pjs-demo` (interactive demo servers) · `pjs-bench` (benchmarks) · `pjs-formal-tests` (differential tests against the Lean reference model in `formal/`, not published). Details in [`docs/architecture`](docs/architecture).
 
 ## Contributing
 
