@@ -7,7 +7,7 @@ tags:
   - formal-verification
   - lean
 created: 2026-12-14
-status: draft
+status: implemented
 related:
   - "[[082-protocol-core-formal-model/spec]]"
   - "[[constitution]]"
@@ -264,6 +264,8 @@ flowchart LR
 - `formal-build` (`ci.yml`) also runs `check-approval.sh`, which needs full history and no Lean, then `test-gates.sh approval`; `formal-extract` runs `test-gates.sh axioms` after `check-axioms.sh`.
 - `formal-extract` is a new pull request job under its own path filter and a nightly job in `formal.yml`; actions pinned by SHA, Mathlib not stored in `actions/cache`.
 - The path filter covers sources only (user, 2026-12-14): `json_tree.rs`, `error.rs`, `json_path.rs`, `formal/Extracted/**`, `formal/Pjs/Model.lean`, `formal/Pjs/Model/**`, `formal/lean-toolchain` and the workflow and action files. `Cargo.lock` and manifests are left out; the nightly run covers dependency drift.
+
+**First Linux run** (2026-12-14, pull request #951, run 49418296601): `formal-build` 32 s, `formal-diff` 2 min 36 s, `formal-extract` 6 min 48 s, all passed. The nightly `formal-extract` has not run yet.
 
 ### Benchmark gate
 
