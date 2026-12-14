@@ -13,10 +13,10 @@ related:
   - "[[082-protocol-core-formal-model/plan]]"
 ---
 
-# Implementation Tasks: Protocol Core Formal Model (Phase 1 L0, Phase 2 L1)
+# Implementation Tasks: Protocol Core Formal Model (Phase 1 L0, Phase 2 L1, Phase 3 L2)
 
 > [!info] References
-> **Spec**: [[082-protocol-core-formal-model/spec|spec]]. **Plan**: [[082-protocol-core-formal-model/plan|plan]]. **Total tasks**: 17
+> **Spec**: [[082-protocol-core-formal-model/spec|spec]]. **Plan**: [[082-protocol-core-formal-model/plan|plan]]. **Total tasks**: 22
 
 ## Progress
 
@@ -37,6 +37,11 @@ related:
 - [x] T015: Formalize FR-082-002 (L1)
 - [x] T016: Statement review and approval
 - [x] T017: `formal-build` without the level cap
+- [x] T018: Prove FR-042-014 (L2)
+- [x] T019: Prove FR-044-026 (L2)
+- [x] T020: Prove FR-044-027 (L2)
+- [x] T021: Prove FR-082-002 (L2)
+- [x] T022: Raise targets to L2 and record the proof cost
 
 ## Dependency Graph
 
@@ -60,6 +65,13 @@ graph TD
     T014 --> T016
     T015 --> T016
     T016 --> T017[T017 CI level]
+    T016 --> T018[T018 path proofs]
+    T016 --> T019[T019 plan proofs]
+    T019 --> T020[T020 order proofs]
+    T019 --> T021[T021 reconstruction proofs]
+    T018 --> T022[T022 targets and cost]
+    T020 --> T022
+    T021 --> T022
 ```
 
 ---
@@ -305,6 +317,76 @@ graph TD
 - [x] `formal-build` runs `check-gate.sh` without `--level L0` and passes (verified locally; the CI run is in the PR)
 **Dependencies**: T016
 **Files**: `.github/workflows/ci.yml`
+**Complexity**: low
+
+---
+
+### T018: Prove FR-042-014 (L2)
+
+**Context**: Path round-trip laws.
+**Spec reference**: [[042-domain-crate-contract-and-value-objects/spec|FR-042-014]]
+**Acceptance criteria**:
+- [x] Every statement of the requirement is proved in `Proofs/`, no `sorry`, whitelisted axioms only
+- [x] `Model.lean`, `Model/` and `Spec/` are unchanged, so the approval stays valid
+- [x] `check-gate.sh` passes with the requirement at `target: L2`
+**Dependencies**: T016
+**Files**: `formal/Pjs/Proofs/Path.lean`
+**Complexity**: high
+
+---
+
+### T019: Prove FR-044-026 (L2)
+
+**Context**: Coverage, duplicates, withholding and admission.
+**Spec reference**: [[044-domain-entities-events-priority-heuristic/spec|FR-044-026]]
+**Acceptance criteria**:
+- [x] Every statement of the requirement is proved in `Proofs/`, no `sorry`, whitelisted axioms only
+- [x] `Model.lean`, `Model/` and `Spec/` are unchanged, so the approval stays valid
+- [x] `check-gate.sh` passes with the requirement at `target: L2`
+**Dependencies**: T016
+**Files**: `formal/Pjs/Proofs/Plan.lean`, `formal/Pjs/Proofs/Plan/`
+**Complexity**: high
+
+---
+
+### T020: Prove FR-044-027 (L2)
+
+**Context**: Patch order and chunking.
+**Spec reference**: [[044-domain-entities-events-priority-heuristic/spec|FR-044-027]]
+**Acceptance criteria**:
+- [x] Every statement of the requirement is proved in `Proofs/`, no `sorry`, whitelisted axioms only
+- [x] `Model.lean`, `Model/` and `Spec/` are unchanged, so the approval stays valid
+- [x] `check-gate.sh` passes with the requirement at `target: L2`
+**Dependencies**: T019
+**Files**: `formal/Pjs/Proofs/Order.lean`
+**Complexity**: medium
+
+---
+
+### T021: Prove FR-082-002 (L2)
+
+**Context**: Reconstruction in any delivery order.
+**Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-002]]
+**Acceptance criteria**:
+- [x] Every statement of the requirement is proved in `Proofs/`, no `sorry`, whitelisted axioms only
+- [x] `Model.lean`, `Model/` and `Spec/` are unchanged, so the approval stays valid
+- [x] `check-gate.sh` passes with the requirement at `target: L2`
+**Dependencies**: T019
+**Files**: `formal/Pjs/Proofs/Reconstruct.lean`, `formal/Pjs/Proofs/Reconstruct/`
+**Complexity**: high
+
+---
+
+### T022: Raise targets to L2 and record the proof cost
+
+**Context**: The gate now rejects a `sorry` for these requirements.
+**Spec reference**: [[082-protocol-core-formal-model/spec|spec]]
+**Acceptance criteria**:
+- [x] `trace.yaml` and the specs have `L2` for the four requirements
+- [x] `check-gate.sh` at trace targets: 26 of 26 proved, 0 `sorry` (local run)
+- [x] Proof cost recorded in the gate report
+**Dependencies**: T018, T020, T021
+**Files**: `formal/trace.yaml`, `specs/**`
 **Complexity**: low
 
 ---

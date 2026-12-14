@@ -15,7 +15,7 @@ status: moc
 > [!abstract]
 > Map of Content for all PJS specifications. Specs 001-037 were originally written as issue-driven specs and were re-verified against the code on 2026-11-15; specs 038-079 document existing functionality as built (living specs). Status values: `implemented`, `partial`, `draft`, `obsolete`.
 
-Counts across 82 spec folders: 59 implemented, 17 partial, 0 draft, 6 obsolete.
+Counts across 82 spec folders: 60 implemented, 16 partial, 0 draft, 6 obsolete.
 
 ## Project Foundation
 
@@ -80,7 +80,7 @@ Counts across 82 spec folders: 59 implemented, 17 partial, 0 draft, 6 obsolete.
 | 049 | [[049-secure-byte-compression/spec\|Secure Byte Compression (Layer B)]] | partial |  | #114 |
 | 050 | [[050-compression-bomb-and-rate-limiting/spec\|Compression-Bomb Protection and Per-IP Rate Limiting]] | implemented |  | #346 |
 | 051 | [[051-security-limits-and-validated-config/spec\|Security Limits and Validated Configuration]] | partial |  | #613 |
-| 082 | [[082-protocol-core-formal-model/spec\|Protocol Core Formal Model]] ([[082-protocol-core-formal-model/plan\|plan]], [[082-protocol-core-formal-model/tasks\|tasks]]: T001-T017 done, 15 L1 statements approved, proofs pending; [[082-protocol-core-formal-model/phase1-gate-report\|Phase 1 gate report]]) | partial | P3 |  |
+| 082 | [[082-protocol-core-formal-model/spec\|Protocol Core Formal Model]] ([[082-protocol-core-formal-model/plan\|plan]], [[082-protocol-core-formal-model/tasks\|tasks]]: T001-T022 done, 15 statements approved and proved (L2); [[082-protocol-core-formal-model/phase1-gate-report\|Phase 1 gate report]]) | implemented | P3 |  |
 
 ## Transport
 
@@ -157,4 +157,4 @@ Specs whose work is not complete (`draft` or `partial`); see each Verification c
 | 065 | [[065-http-prometheus-metrics/spec\|Prometheus `/metrics` endpoint]] | partial |
 | 068 | [[068-websocket-client/spec\|`PjsWebSocketClient`: client sessions, caps and TTL]] | partial |
 | 073 | [[073-js-client-core/spec\|TypeScript client core (client, transports, reconstruction)]] | partial |
-| 082 | [[082-protocol-core-formal-model/spec\|Protocol Core Formal Model]] | partial |
+| 082 | [[082-protocol-core-formal-model/spec\|Protocol Core Formal Model]] | implemented |

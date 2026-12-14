@@ -104,6 +104,22 @@ The first two items were decided in Phase 2, see [[082-protocol-core-formal-mode
 > [!note] Assessment, not a measured fact
 > Against the go/no-go criteria of [[082-protocol-core-formal-model/plan|plan]] section 9: "every divergence is resolved" holds (none found); "the model is clearly shorter than the Rust code" holds only in part (not for paths, about equal for `Set`); "the oracle is stable in CI" rests on one passing `formal-diff` run, which does not show stability.
 
+## Phases 2 and 3
+
+L1 statements were approved and then proved (L2). Local run of `bash formal/scripts/check-gate.sh`, requirements at their trace targets:
+
+```
+proof_checked: 6 requirements, 26 checks, 26 proved, sorry_count 0
+```
+
+| Area | Proof lines (lemma files included) | Agent time, as reported by the developer |
+|---|---|---|
+| Paths | 408 | about 80 s |
+| Order | 321 | about 1 min |
+| Plan and reconstruction | 1143 | about 5 min |
+
+The three ran in parallel. No statement turned out false, and proving found no spec or code defect. Token cost: not measured. The CI run at `L2` has not been observed.
+
 ## See Also
 
 - [[082-protocol-core-formal-model/spec|spec]]
