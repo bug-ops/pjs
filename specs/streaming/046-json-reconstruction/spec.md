@@ -68,7 +68,7 @@ WHEN a `Set` is applied to any state, path and value THE SYSTEM SHALL produce th
 **Formal target**: L0
 
 The harness reaches this code through `JsonReconstructor`, the Rust reference applier (`apply_patch` and `json_tree` are crate-private). The TypeScript client's conformance to these semantics is not verified.
-Status: done (behaviour), formalization pending.
+Status: done (behaviour and L0, its target): the model in `formal/Pjs/Model/Patch.lean` is compared with `JsonReconstructor` by `crates/pjs-formal-tests/tests/oracle_diff.rs`.
 
 ### FR-046-005 Append semantics
 `apply_patch` with `WirePatch::Append` shall resolve the target with `json_tree::resolve_mut` and extend the array with the values. A target that is not an array fails with `ExpectedArray`; a path that does not resolve fails as in FR-046-004. The state is unchanged on error.

@@ -90,7 +90,7 @@ value = null | bool | number(token) | string | array [value] | object
 - This is not `JsonData` `==` (FR-042-010), which treats `±0.0` as equal and `NaN` as unequal to itself.
 
 **Priority**: must
-Status: partial (`formal/Pjs/Model/Json.lean` defines the value and `wf`, `crates/pjs-formal-tests` has the Rust tagged codec; the Lean-side tagged codec comes with `apply_set`).
+Status: done (`formal/Pjs/Model/Json.lean` defines the value and `wf`; the tagged codec is in `crates/pjs-formal-tests` and `formal/Oracle.lean`; values are compared by `crates/pjs-formal-tests/tests/oracle_diff.rs`).
 
 ### FR-082-002
 
@@ -108,7 +108,7 @@ WHEN patches of a plan are applied to its skeleton THE SYSTEM SHALL satisfy:
 **Formal target**: L1
 
 Planned level: L2, then L3.
-Status: done (behaviour: no counterexample found in probe tests), formalization pending.
+Status: done (behaviour). L0 model (`formal/Pjs/Model/`) compared with Rust by `crates/pjs-formal-tests/tests/oracle_diff.rs`, no divergence found; L1 statements and L2 proofs pending.
 
 ### FR-082-003
 
@@ -118,7 +118,7 @@ Status: done (behaviour: no counterexample found in probe tests), formalization 
 **Formal**: invariant
 **Formal target**: L0
 
-Status: done (behaviour), formalization pending.
+Status: done (behaviour and L0, its target): path length and state depth are asserted on Rust outputs by `crates/pjs-formal-tests/tests/oracle_diff.rs`.
 
 ## Non-Functional Requirements
 
