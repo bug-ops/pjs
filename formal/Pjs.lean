@@ -1,1 +1,9 @@
 import Pjs.Model
+import Pjs.Spec.Path
+import Pjs.Spec.Plan
+import Pjs.Spec.Order
+import Pjs.Spec.Reconstruct
+import Pjs.Proofs.Path
+import Pjs.Proofs.Plan
+import Pjs.Proofs.Order
+import Pjs.Proofs.Reconstruct

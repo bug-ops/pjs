@@ -21,7 +21,7 @@ inductive Value where
 def isFloatToken (token : String) : Bool :=
   token.toList.any fun c => c == '.' || c == 'e' || c == 'E'
 
-/-- Keys in strictly ascending order; `String` order by code point equals UTF-8 byte order. -/
+/-- Keys in strictly ascending order; `String` `<` compares UTF-8 bytes. -/
 def strictlySorted : List String → Bool
   | a :: b :: rest => decide (a < b) && strictlySorted (b :: rest)
   | _ => true

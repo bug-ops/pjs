@@ -168,7 +168,7 @@ WHEN `plan_patches(d, thr, heuristic, max_depth)` returns THE SYSTEM SHALL guara
 **Formal target**: L1
 
 Planned level: L2. The exact full and pruned skeletons are checked at L0 only (differential testing).
-Status: done (behaviour). L0 model in `formal/Pjs/Model/Plan.lean` compared with Rust by `crates/pjs-formal-tests/tests/oracle_diff.rs`; L1 statements and L2 proofs pending.
+Status: done (behaviour). L0 model in `formal/Pjs/Model/Plan.lean` compared with Rust by `crates/pjs-formal-tests/tests/oracle_diff.rs`; L1 statements in `formal/Pjs/Spec/Plan.lean` approved by the user on 2026-12-14; L2 proofs pending.
 
 ### FR-044-027 Deterministic patch order and frame chunking
 
@@ -183,7 +183,7 @@ Non-increasing priority is claimed for patch frames only: the skeleton frame is 
 **Formal target**: L1
 
 Planned level: L2. Frame layout (skeleton first, completion last), sequence numbers and chunk priority = maximum of its patches are checked at L0 only.
-Status: done (behaviour, #920). L0 model in `formal/Pjs/Model/Order.lean` and `Plan.lean` compared with Rust by `crates/pjs-formal-tests/tests/oracle_diff.rs`; L1 statements and L2 proofs pending. `plan_patches` walks object members in key byte order and sorts stably by priority. Known cost: extraction of wide objects whose keys share a prefix longer than 16 bytes is slower (#930).
+Status: done (behaviour, #920). L0 model in `formal/Pjs/Model/Order.lean` and `Plan.lean` compared with Rust by `crates/pjs-formal-tests/tests/oracle_diff.rs`; L1 statements in `formal/Pjs/Spec/Order.lean` approved by the user on 2026-12-14; L2 proofs pending. `plan_patches` walks object members in key byte order and sorts stably by priority. Known cost: extraction of wide objects whose keys share a prefix longer than 16 bytes is slower (#930).
 
 ## Non-Functional Requirements
 

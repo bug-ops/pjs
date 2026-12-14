@@ -13,10 +13,10 @@ related:
   - "[[082-protocol-core-formal-model/plan]]"
 ---
 
-# Implementation Tasks: Protocol Core Formal Model (Phase 1, L0)
+# Implementation Tasks: Protocol Core Formal Model (Phase 1 L0, Phase 2 L1)
 
 > [!info] References
-> **Spec**: [[082-protocol-core-formal-model/spec|spec]]. **Plan**: [[082-protocol-core-formal-model/plan|plan]]. **Total tasks**: 11
+> **Spec**: [[082-protocol-core-formal-model/spec|spec]]. **Plan**: [[082-protocol-core-formal-model/plan|plan]]. **Total tasks**: 17
 
 ## Progress
 
@@ -31,6 +31,12 @@ related:
 - [x] T009: Formalize FR-082-003 (L0)
 - [x] T010: `formal-diff` CI job
 - [x] T011: Spec sync and Phase 1 gate report
+- [x] T012: Formalize FR-042-014 (L1)
+- [x] T013: Formalize FR-044-026 (L1)
+- [x] T014: Formalize FR-044-027 (L1)
+- [x] T015: Formalize FR-082-002 (L1)
+- [x] T016: Statement review and approval
+- [x] T017: `formal-build` without the level cap
 
 ## Dependency Graph
 
@@ -46,6 +52,14 @@ graph TD
     T008 --> T009[T009 depth limits]
     T009 --> T010[T010 formal-diff]
     T010 --> T011[T011 sync]
+    T011 --> T012[T012 path statements]
+    T011 --> T013[T013 plan statements]
+    T013 --> T014[T014 order statements]
+    T013 --> T015[T015 reconstruction statements]
+    T012 --> T016[T016 approval]
+    T014 --> T016
+    T015 --> T016
+    T016 --> T017[T017 CI level]
 ```
 
 ---
@@ -192,7 +206,7 @@ graph TD
 - [x] Both runs set `PROPTEST_CASES` to at least 256 for the random search for divergences; branch coverage comes from the fixed witnesses in `tests/oracle/witnesses.rs` and does not depend on the case count
 **Dependencies**: T009
 **Files**: `.github/workflows/ci.yml`, `.github/workflows/formal.yml`, `.github/actions/{setup-lean,formal-diff}/action.yml`
-**Status**: done for pull requests (run 49360953482). Excluded: the nightly run cannot be observed before merge; its first run is tracked in #938
+**Status**: done for pull requests (run 49360953482). The first nightly-equivalent run of `formal.yml`, dispatched by hand on `main` (run 49373888814), passed at 20000 cases (#938)
 **Complexity**: low
 
 ---
@@ -210,9 +224,90 @@ graph TD
 
 ---
 
-## Next (not in this phase, no checkboxes)
+### T012: Formalize FR-042-014 (L1)
 
-Plan Phase 2 (L1): statements, witnesses, proof stubs and `trace.yaml` entries for FR-042-014, FR-044-026, FR-044-027 and FR-082-002; critic `spec_strength` review; human approval. Its tasks are written after the Phase 1 go/no-go.
+**Context**: Path round-trip laws.
+**Spec reference**: [[042-domain-crate-contract-and-value-objects/spec|FR-042-014]]
+**Acceptance criteria**:
+- [x] One `def ... : Prop` per clause, quoting the requirement; proof stubs with `sorry` in `Proofs/`; `trace.yaml` entry
+- [x] Every premise is satisfied by a proved witness
+- [x] No false case found on random inputs against the model
+- [x] `check-gate.sh --allow-unapproved --level L1` passes
+**Dependencies**: T011
+**Files**: `formal/Pjs/{Spec,Proofs}/Path.lean`, `formal/trace.yaml`
+**Complexity**: medium
+
+---
+
+### T013: Formalize FR-044-026 (L1)
+
+**Context**: Coverage, duplicates, withholding and admission over the spec's frontier paths.
+**Spec reference**: [[044-domain-entities-events-priority-heuristic/spec|FR-044-026]]
+**Acceptance criteria**:
+- [x] One `def ... : Prop` per clause, quoting the requirement; proof stubs with `sorry` in `Proofs/`; `trace.yaml` entry
+- [x] Every premise is satisfied by a proved witness
+- [x] No false case found on random inputs against the model
+- [x] `check-gate.sh --allow-unapproved --level L1` passes
+**Dependencies**: T011
+**Files**: `formal/Pjs/{Spec,Proofs}/Plan.lean`, `formal/trace.yaml`
+**Complexity**: medium
+
+---
+
+### T014: Formalize FR-044-027 (L1)
+
+**Context**: Patch order and chunking.
+**Spec reference**: [[044-domain-entities-events-priority-heuristic/spec|FR-044-027]]
+**Acceptance criteria**:
+- [x] One `def ... : Prop` per clause, quoting the requirement; proof stubs with `sorry` in `Proofs/`; `trace.yaml` entry
+- [x] Every premise is satisfied by a proved witness
+- [x] No false case found on random inputs against the model
+- [x] `check-gate.sh --allow-unapproved --level L1` passes
+**Dependencies**: T013
+**Files**: `formal/Pjs/Model/Order.lean`, `formal/Pjs/{Spec,Proofs}/Order.lean`, `formal/trace.yaml`
+**Complexity**: medium
+
+---
+
+### T015: Formalize FR-082-002 (L1)
+
+**Context**: Reconstruction in any delivery order.
+**Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-002]]
+**Acceptance criteria**:
+- [x] One `def ... : Prop` per clause, quoting the requirement; proof stubs with `sorry` in `Proofs/`; `trace.yaml` entry
+- [x] Every premise is satisfied by a proved witness
+- [x] No false case found on random inputs against the model
+- [x] `check-gate.sh --allow-unapproved --level L1` passes
+**Dependencies**: T013
+**Files**: `formal/Pjs/{Spec,Proofs}/Reconstruct.lean`, `formal/trace.yaml`
+**Complexity**: medium
+
+---
+
+### T016: Statement review and approval
+
+**Context**: A human approves what the statements say.
+**Spec reference**: [[082-protocol-core-formal-model/spec|spec]] SC-003
+**Acceptance criteria**:
+- [x] Critic `spec_strength` has no unresolved Critical or Significant finding
+- [x] The user approved the statements and the lead recorded `statements_approved` for the current digest
+**Dependencies**: T012, T014, T015
+**Files**: `formal/events/**`
+**Complexity**: low
+
+---
+
+### T017: `formal-build` without the level cap
+
+**Context**: Plan section 9: the cap holds only until statements are approved.
+**Spec reference**: [[078-ci-pipeline/spec|078]] FR-019
+**Acceptance criteria**:
+- [x] `formal-build` runs `check-gate.sh` without `--level L0` and passes (verified locally; the CI run is in the PR)
+**Dependencies**: T016
+**Files**: `.github/workflows/ci.yml`
+**Complexity**: low
+
+---
 
 ## Implementation Notes
 
