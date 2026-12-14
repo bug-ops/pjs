@@ -1,0 +1,37 @@
+version: 1
+package: Pjs
+requirements:
+  FR-042-014:
+    source: specs/domain/042-domain-crate-contract-and-value-objects/spec.md
+    kind: algorithm
+    target: L1
+    modules: [crates/pjs-domain/src/value_objects/json_path.rs]
+    oracle_ops: [path_render, path_parse]
+  FR-044-026:
+    source: specs/domain/044-domain-entities-events-priority-heuristic/spec.md
+    kind: invariant
+    target: L1
+    modules: [crates/pjs-domain/src/services/skeleton.rs, crates/pjs-domain/src/services/patch_plan.rs]
+  FR-044-027:
+    source: specs/domain/044-domain-entities-events-priority-heuristic/spec.md
+    kind: invariant
+    target: L1
+    modules: [crates/pjs-domain/src/services/patch_plan.rs, crates/pjs-domain/src/entities/stream.rs]
+  FR-046-004:
+    source: specs/streaming/046-json-reconstruction/spec.md
+    kind: algorithm
+    target: L0
+    modules: [crates/pjs-core/src/stream/patch.rs, crates/pjs-core/src/json_tree.rs, crates/pjs-core/src/stream/reconstruction.rs]
+  FR-082-002:
+    source: specs/streaming/082-protocol-core-formal-model/spec.md
+    kind: invariant
+    target: L1
+    modules: [crates/pjs-domain/src/value_objects/json_data.rs, crates/pjs-domain/src/services/skeleton.rs, crates/pjs-domain/src/services/patch_plan.rs, crates/pjs-core/src/stream/patch.rs, crates/pjs-core/src/stream/reconstruction.rs]
+  FR-082-003:
+    source: specs/streaming/082-protocol-core-formal-model/spec.md
+    kind: invariant
+    target: L0
+    modules: [crates/pjs-domain/src/services/patch_plan.rs]
+exceptions:
+  native_decide: []
+  implemented_by: []

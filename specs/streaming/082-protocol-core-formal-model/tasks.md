@@ -21,9 +21,9 @@ related:
 ## Progress
 
 - [x] T001: Deterministic patch order (separate PR)
-- [ ] T002: `formal/` scaffold and trace
-- [ ] T003: Formalize FR-042-014, L0 model
-- [ ] T004: Harness crate and path differential tests
+- [x] T002: `formal/` scaffold and trace
+- [x] T003: Formalize FR-042-014, L0 model
+- [x] T004: Harness crate and path differential tests
 - [ ] T005: Formalize FR-046-004 (L0)
 - [ ] T006: Formalize FR-044-026, L0 model
 - [ ] T007: Formalize FR-044-027, L0 model
@@ -70,11 +70,11 @@ graph TD
 **Context**: Foundation for all later tasks (deviation 1: moved here from Phase 0).
 **Spec reference**: [[082-protocol-core-formal-model/spec|spec]] NFR-COMPAT-082-001
 **Acceptance criteria**:
-- [ ] Scaffolded with the `init-project --formal` scripts, package `Pjs`, toolchain `leanprover/lean4:v4.36.0`, `lake-manifest.json` committed
-- [ ] `trace.yaml` lists FR-042-014, FR-044-026, FR-044-027, FR-046-004, FR-082-002, FR-082-003 with `source`, `kind`, `target`, `modules`
-- [ ] `formal_candidates_marked` event recorded under `formal/events/`
-- [ ] `formal-build` runs `check-gate.sh --level L0`; actions pinned by SHA
-- [ ] `cargo build` needs no Lean
+- [x] Scaffolded with the `init-project --formal` scripts, package `Pjs`, toolchain `leanprover/lean4:v4.36.0`, `lake-manifest.json` committed
+- [x] `trace.yaml` lists FR-042-014, FR-044-026, FR-044-027, FR-046-004, FR-082-002, FR-082-003 with `source`, `kind`, `target`, `modules`
+- [x] `formal_candidates_marked` event recorded under `formal/events/`
+- [x] `formal-build` runs `check-gate.sh --level L0`; actions pinned by SHA
+- [x] `cargo build` needs no Lean
 **Dependencies**: none
 **Files**: `formal/**`, `.github/workflows/formal.yml`, `.gitignore`
 **Complexity**: medium
@@ -86,9 +86,9 @@ graph TD
 **Context**: Value model (FR-082-001) and path render/parse; the warm-up candidate that exercises the whole process.
 **Spec reference**: FR-082-001, [[042-domain-crate-contract-and-value-objects/spec|FR-042-014]], FR-042-011
 **Acceptance criteria**:
-- [ ] `Pjs/Model/Json.lean` and `Path.lean` as total functions, `parse` parameterized by `idxMax`, escape table as in FR-042-011
-- [ ] `Oracle.lean` answers `path_render` and `path_parse` with the tagged protocol; `lake build` green
-- [ ] `formal_model_drafted` event recorded
+- [x] `Pjs/Model/Json.lean` and `Path.lean` as total functions, `parse` parameterized by `idxMax`, escape table as in FR-042-011
+- [x] `Oracle.lean` answers `path_render` and `path_parse` with the tagged protocol; `lake build` green
+- [x] `formal_model_drafted` event recorded
 **Dependencies**: T002
 **Files**: `formal/Pjs/Model/{Json,Path}.lean`, `formal/Pjs/Model.lean`, `formal/Pjs.lean`, `formal/Oracle.lean`, `formal/trace.yaml`
 **Complexity**: medium
@@ -100,10 +100,10 @@ graph TD
 **Context**: The shared bridge between Rust and the oracle.
 **Spec reference**: NFR-MNT-082-001, [[042-domain-crate-contract-and-value-objects/spec|FR-042-014]]
 **Acceptance criteria**:
-- [ ] `crates/pjs-formal-tests` (`publish = false`, not in `default-members`, MSRV matching `pjson-rs`), workspace lints pass
-- [ ] Non-ignored proptest: conversion round-trip is the identity, including `-0.0`, `u64` extremes, special keys
-- [ ] `tests/oracle_diff.rs` `#[ignore]` covers `path_render` and `path_parse`, including arbitrary strings for parsing; 0 divergences
-- [ ] Contracts of section 12 for encode/decode hold
+- [x] `crates/pjs-formal-tests` (`publish = false`, not in `default-members`, MSRV matching `pjson-rs`), workspace lints pass
+- [x] Non-ignored proptest: conversion round-trip is the identity, including `-0.0`, `u64` extremes, special keys
+- [x] `tests/oracle_diff.rs` `#[ignore]` covers `path_render` and `path_parse`, including arbitrary strings for parsing; 0 divergences
+- [x] Contracts of section 12 for encode/decode hold
 **Dependencies**: T003
 **Files**: `crates/pjs-formal-tests/**`, `Cargo.lock`
 **Complexity**: medium

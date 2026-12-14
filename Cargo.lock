@@ -2059,6 +2059,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pjs-formal-tests"
+version = "0.9.0"
+dependencies = [
+ "pjson-rs-domain",
+ "proptest",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "pjs-wasm"
 version = "0.9.0"
 dependencies = [

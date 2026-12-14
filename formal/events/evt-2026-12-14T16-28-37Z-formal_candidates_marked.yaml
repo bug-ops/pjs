@@ -1,0 +1,10 @@
+event: formal_candidates_marked
+id: evt-2026-12-14T16-28-37Z-formal_candidates_marked
+created: "2026-12-14T16:28:37Z"
+package: Pjs
+commit: cae82bdf7c9a16c48bad7b6c9f312448155dd3d1
+dirty: false
+produced_by: sdd-orchestrator
+requirements: [FR-042-014, FR-044-026, FR-044-027, FR-046-004, FR-082-002, FR-082-003]
+spec: specs/streaming/082-protocol-core-formal-model/spec.md
+statements_sha256: "0a6c15543b336c74a6c941661400b5ff0192afcff52d0e0362a378b0f298ba3c"

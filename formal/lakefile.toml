@@ -1,0 +1,13 @@
+name = "pjs"
+defaultTargets = ["Pjs", "oracle"]
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+[[lean_lib]]
+name = "Pjs"
+
+[[lean_exe]]
+name = "oracle"
+root = "Oracle"
