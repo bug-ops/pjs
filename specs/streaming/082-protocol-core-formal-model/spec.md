@@ -133,7 +133,7 @@ WHEN `pjson_rs::json_tree::set`, as extracted by Charon and Aeneas, runs on a `s
 The claim holds relative to the trusted base below and only for builds without `serde_json/preserve_order`.
 
 **Priority**: should
-Status: stated, not proved; statement, witnesses and trusted models approved by the user on 2026-12-14 (`formal/Extracted/approvals/evt-2026-12-14T23-00-49Z-l3_statements_approved.yaml`). Statement `setRefines` in `formal/Extracted/Spec/SetRefines.lean`; `set_refines` is a `sorry` stub in `formal/Extracted/Proofs/SetRefines.lean`; witnesses of both outcomes, in the model and in the extracted code, are proved in `formal/Extracted/Spec/Witnesses.lean`.
+Status: stated, not proved; statement, witnesses and trusted models approved by the user on 2026-12-14 (`formal/Extracted/approvals/evt-2026-12-14T23-00-49Z-l3_statements_approved.yaml`). Statement `setRefines` in `formal/Extracted/Spec/SetRefines.lean`; `set_refines` is a `sorry` stub in `formal/Extracted/Proofs/SetRefines.lean`; witnesses of both outcomes, in the model and in the extracted code, are proved in `formal/Extracted/Spec/Witnesses.lean`. Delivered by #951; the `formal-extract` job first ran on Linux there and passed (run 49418296601, 6 min 48 s), so the output extracted on macOS matches the Linux output.
 
 No `Formal`/`Formal target` line and no `formal/trace.yaml` entry: the trace schema and `check-gate.sh` stop at L2.
 

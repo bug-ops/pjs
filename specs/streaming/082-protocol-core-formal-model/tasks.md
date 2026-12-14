@@ -7,7 +7,7 @@ tags:
   - formal-verification
   - lean
 created: 2026-12-14
-status: draft
+status: implemented
 related:
   - "[[082-protocol-core-formal-model/spec]]"
   - "[[082-protocol-core-formal-model/plan]]"
@@ -46,10 +46,10 @@ related:
 - [x] T024: `formal/Extracted` package and scripts
 - [x] T025: Extract, state FR-082-004, prove witnesses
 - [x] T026: Benchmark gate
-- [ ] T027: CI: approval check and `formal-extract`
+- [x] T027: CI: approval check and `formal-extract`
 - [x] T028: Spec delta for Phase 4a
 - [x] T029: L3 statement review and approval
-- [ ] T030: Limitation issue and CHANGELOG
+- [x] T030: Limitation issue and CHANGELOG
 
 ## Dependency Graph
 
@@ -467,11 +467,12 @@ graph TD
 **Context**: Keeps the extraction and the approval linked to the code.
 **Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-004]]
 **Acceptance criteria**:
-- [ ] `formal-build` runs `check-approval.sh`
-- [ ] `formal-extract` runs on pull requests (path filter) and nightly; actions pinned by SHA
+- [x] `formal-build` runs `check-approval.sh`
+- [x] `formal-extract` runs on pull requests (path filter) and nightly; actions pinned by SHA
 - [x] Spec 078 FR-019 updated by a delta
 **Dependencies**: T025
-**Files**: `.github/workflows/{ci,formal}.yml`, `.github/actions/formal-extract/`, `specs/tooling/078-ci-pipeline/changes/`
+**Files**: `.github/workflows/{ci,formal}.yml`, `.github/actions/formal-extract/`, `specs/tooling/078-ci-pipeline/changes/archive/`
+**Status**: done. First Linux run on a pull request passed (run 49418296601, #951: `formal-build` 32 s, `formal-extract` 6 min 48 s). The nightly run in `formal.yml` is configured and has not run yet
 **Complexity**: medium
 
 ---
@@ -508,7 +509,7 @@ graph TD
 **Acceptance criteria**:
 - [x] #946 filed
 - [x] `[Unreleased]` entry added
-- [ ] The entry links the PR number
+- [x] The entry links the PR number
 **Dependencies**: none
 **Files**: `CHANGELOG.md`
 **Complexity**: low
