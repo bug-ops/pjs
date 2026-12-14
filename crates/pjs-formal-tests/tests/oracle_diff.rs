@@ -3,178 +3,28 @@
 //! The Lean oracle (`formal/.lake/build/bin/oracle`, built by `lake build` in `formal/`) reads
 //! one JSON request per line and answers `{"ok": <output>}` or `{"error": "<message>"}`. The
 //! tests are ignored by default, so `cargo test` needs no Lean toolchain; run them with
-//! `--ignored`. `FORMAL_ORACLE` overrides the binary path and `PROPTEST_CASES` the case count.
+//! `--ignored`. `FORMAL_ORACLE` overrides the binary path, a relative one against the workspace
+//! root; `PROPTEST_CASES` sets the case count.
 
 mod common;
-
-use std::cell::{OnceCell, RefCell};
-use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
-use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+mod oracle;
 
 use common::{SPECIAL_KEYS, arb_path};
-use pjs_formal_tests::{path_from_json, path_to_json};
-use pjson_rs_domain::{JsonPath, PathSegment};
+use oracle::generators::{
+    arb_apply_set_input, arb_chunk_input, arb_frames_input, arb_plan_input, arb_reconstruct_input,
+    arb_skeleton_input, table,
+};
+use oracle::properties::{
+    DEPTH_CAP, check_patch_order_and_admission, check_path_lengths, check_trajectory, depth,
+};
+use oracle::{Coverage, Op, Oracle, OracleError, agree, parse_deep, rust, witnesses};
+use pjs_formal_tests::{encode, path_to_json};
+use pjson_rs_domain::value_objects::{JsonPath, PathSegment};
 use proptest::prelude::*;
-use proptest::test_runner::{Config, TestRunner};
 use serde_json::{Value, json};
 
 /// Inputs on which Rust and the model once disagreed: `(op, JSON input)`, kept forever.
 const REGRESSIONS: &[(Op, &str)] = &[];
-
-/// An operation that both sides implement.
-#[derive(Debug, Clone, Copy)]
-enum Op {
-    PathRender,
-    PathParse,
-}
-
-impl Op {
-    /// The name the oracle knows the operation by.
-    fn name(self) -> &'static str {
-        match self {
-            Self::PathRender => "path_render",
-            Self::PathParse => "path_parse",
-        }
-    }
-}
-
-/// The oracle gave no result, which says nothing about whether Rust and the model agree.
-#[derive(Debug, thiserror::Error)]
-enum OracleError {
-    #[error("broken pipe to the oracle: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("the oracle closed its output")]
-    Closed,
-    #[error("the oracle replied with invalid JSON: {0}")]
-    NotJson(#[from] serde_json::Error),
-    #[error("the oracle rejected the request: {0}")]
-    Rejected(Value),
-}
-
-/// A running oracle process, killed when dropped.
-struct Oracle {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<ChildStdout>,
-}
-
-impl Oracle {
-    #[expect(
-        clippy::expect_used,
-        reason = "test helpers fail the test by panicking"
-    )]
-    fn spawn() -> Self {
-        let path = std::env::var_os("FORMAL_ORACLE").map_or_else(
-            || {
-                PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("../../formal/.lake/build/bin/oracle")
-            },
-            PathBuf::from,
-        );
-        let mut child = Command::new(&path)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap_or_else(|err| {
-                panic!(
-                    "cannot start the Lean oracle at {}: {err}; run `lake build` in formal/",
-                    path.display()
-                )
-            });
-        let stdin = child.stdin.take().expect("oracle stdin is piped");
-        let stdout = BufReader::new(child.stdout.take().expect("oracle stdout is piped"));
-        Self {
-            child,
-            stdin,
-            stdout,
-        }
-    }
-
-    /// Runs `op` on the model.
-    fn call(&mut self, op: Op, input: &Value) -> Result<Value, OracleError> {
-        let request = json!({ "op": op.name(), "input": input });
-        writeln!(self.stdin, "{request}")?;
-        self.stdin.flush()?;
-        let mut line = String::new();
-        if self.stdout.read_line(&mut line)? == 0 {
-            return Err(OracleError::Closed);
-        }
-        let mut reply: Value = serde_json::from_str(&line)?;
-        match reply.get_mut("ok") {
-            Some(output) => Ok(output.take()),
-            None => Err(OracleError::Rejected(reply)),
-        }
-    }
-}
-
-impl Drop for Oracle {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-/// Runs `op` on the Rust implementation, with the oracle's JSON input and output shapes.
-#[expect(
-    clippy::expect_used,
-    reason = "test helpers fail the test by panicking"
-)]
-fn rust(op: Op, input: &Value) -> Value {
-    match op {
-        Op::PathRender => {
-            let path = path_from_json(input).expect("input is a segment array");
-            json!(path.to_string())
-        }
-        Op::PathParse => match input
-            .as_str()
-            .expect("input is a string")
-            .parse::<JsonPath>()
-        {
-            Ok(path) => path_to_json(&path),
-            Err(_) => json!({ "err": "invalid_path" }),
-        },
-    }
-}
-
-/// Fails with the shrunk counterexample when Rust and the model disagree on a generated input.
-///
-/// An [`OracleError`] is not a disagreement: it is reported with the first input that hit it, and
-/// every later case passes so that proptest does not shrink towards an unrelated input.
-fn agree(op: Op, inputs: impl Strategy<Value = Value>) {
-    let oracle = RefCell::new(Oracle::spawn());
-    let broken: OnceCell<(Value, OracleError)> = OnceCell::new();
-    let mut runner = TestRunner::new(Config::default());
-    let result = runner.run(&inputs, |input| {
-        if broken.get().is_some() {
-            return Ok(());
-        }
-        let reply = oracle.borrow_mut().call(op, &input);
-        match reply {
-            Ok(expected) => {
-                prop_assert_eq!(
-                    rust(op, &input),
-                    expected,
-                    "op {} on input {}",
-                    op.name(),
-                    input
-                );
-            }
-            Err(error) => {
-                // Cannot be occupied: the check above returns first.
-                let _ = broken.set((input, error));
-            }
-        }
-        Ok(())
-    });
-    // A mismatch found before the oracle failed (while shrinking) takes precedence.
-    if let Err(failure) = result {
-        panic!("{}: Rust and the Lean model disagree: {failure}", op.name());
-    }
-    if let Some((input, error)) = broken.into_inner() {
-        panic!("{}: oracle failed on input {input}: {error}", op.name());
-    }
-}
 
 /// Pieces of the path grammar and near misses, so both accepted and rejected texts are frequent.
 fn arb_fragment() -> impl Strategy<Value = String> {
@@ -251,14 +101,30 @@ fn arb_path_text() -> impl Strategy<Value = String> {
 fn test_path_render_agrees_with_the_model() {
     agree(
         Op::PathRender,
+        &[],
         arb_path().prop_map(|path| path_to_json(&path)),
+        |_, _| Ok(()),
     );
 }
 
 #[test]
 #[ignore = "needs the Lean oracle; run with --ignored"]
 fn test_path_parse_agrees_with_the_model() {
-    agree(Op::PathParse, arb_path_text().prop_map(Value::from));
+    agree(
+        Op::PathParse,
+        &[],
+        arb_path_text().prop_map(Value::from),
+        |_, _| Ok(()),
+    );
+}
+
+/// A reply or regression input is one JSON value and nothing else.
+#[test]
+fn test_parse_deep_trailing_or_missing_value_is_an_error() {
+    assert!(parse_deep("[1]\n").is_ok());
+    for text in ["", "\n", "1 2", "{} x", "[1]]"] {
+        assert!(parse_deep(text).is_err(), "accepted {text:?}");
+    }
 }
 
 /// Every row of the FR-042-011 escape table, and each spelling that is not its canonical one.
@@ -267,8 +133,7 @@ fn test_path_parse_agrees_with_the_model() {
 fn test_path_escapes_agree_with_the_model() {
     let mut oracle = Oracle::spawn();
     let mut check = |op: Op, input: Value| {
-        let expected = oracle.call(op, &input).expect("the oracle answers");
-        assert_eq!(rust(op, &input), expected, "op {op:?} on input {input}");
+        oracle.assert_agrees(op, &input);
     };
     for c in '\0'..='\u{7f}' {
         // The leading `.` makes the key non-plain, so it is written quoted and escaped.
@@ -291,8 +156,308 @@ fn test_path_escapes_agree_with_the_model() {
 fn test_regressions_agree_with_the_model() {
     let mut oracle = Oracle::spawn();
     for &(op, input) in REGRESSIONS {
-        let input: Value = serde_json::from_str(input).expect("regression input is JSON");
-        let expected = oracle.call(op, &input).expect("the oracle answers");
-        assert_eq!(rust(op, &input), expected, "op {op:?} on input {input}");
+        let input = parse_deep(input).expect("regression input is JSON");
+        oracle.assert_agrees(op, &input);
     }
+}
+
+#[test]
+#[ignore = "needs the Lean oracle; run with --ignored"]
+fn test_apply_set_agrees_with_the_model() {
+    let seen = Coverage::default();
+    agree(
+        Op::ApplySet,
+        &witnesses::apply_set(),
+        arb_apply_set_input(),
+        |input, output| {
+            let error = output.get("err").and_then(Value::as_str);
+            seen.hit("applied", error.is_none());
+            seen.hit("root", input["path"] == json!([]));
+            seen.hit("key_not_found", error == Some("key_not_found"));
+            seen.hit("index_out_of_bounds", error == Some("index_out_of_bounds"));
+            seen.hit("expected_object", error == Some("expected_object"));
+            seen.hit("expected_array", error == Some("expected_array"));
+            Ok(())
+        },
+    );
+    seen.require(&[
+        "applied",
+        "root",
+        "key_not_found",
+        "index_out_of_bounds",
+        "expected_object",
+        "expected_array",
+    ]);
+}
+
+/// Every path of up to three segments over a small state, so that each rule of `Set` and each
+/// insertion position of a new key is compared on every run.
+#[test]
+#[ignore = "needs the Lean oracle; run with --ignored"]
+fn test_apply_set_every_short_path_agrees_with_the_model() {
+    let mut oracle = Oracle::spawn();
+    let state = encode(&json!({
+        "b": {"b": 1, "d": [true, {"b": null}]},
+        "d": [[0.5], {}],
+        "\u{ffff}": "s",
+    }));
+    let value = encode(&json!({"new": -0.0}));
+    let segments: Vec<PathSegment> = ["", "a", "b", "c", "d", "e", "\u{ffff}", "😀"]
+        .into_iter()
+        .map(|key| PathSegment::Key(key.to_owned()))
+        .chain([0, 1, 2, 3].into_iter().map(PathSegment::Index))
+        .collect();
+    let mut paths = vec![Vec::new()];
+    let mut longest = paths.clone();
+    for _ in 0..3 {
+        longest = longest
+            .iter()
+            .flat_map(|path| {
+                segments.iter().map(move |segment| {
+                    let mut next = path.clone();
+                    next.push(segment.clone());
+                    next
+                })
+            })
+            .collect();
+        paths.extend(longest.iter().cloned());
+    }
+    for path in paths {
+        let path = path_to_json(&JsonPath::from_segments(path));
+        let input = json!({ "state": state, "path": path, "value": value });
+        oracle.assert_agrees(Op::ApplySet, &input);
+    }
+}
+
+#[test]
+#[ignore = "needs the Lean oracle; run with --ignored"]
+fn test_skeleton_agrees_with_the_model() {
+    let seen = Coverage::default();
+    agree(
+        Op::Skeleton,
+        &witnesses::skeleton(),
+        arb_skeleton_input(),
+        |input, output| {
+            let source = rust::value(&input["data"]);
+            let skeleton = rust::value(output);
+            let max_depth = rust::number(&input["max_depth"]);
+            prop_assert!(depth(&skeleton) <= depth(&source));
+            seen.hit("depth_zero", max_depth == 0);
+            seen.hit("truncated", max_depth > 0 && depth(&source) > max_depth);
+            seen.hit("above_the_cap", depth(&skeleton) > DEPTH_CAP);
+            seen.hit("array_root", source.is_array() && max_depth > 0);
+            Ok(())
+        },
+    );
+    seen.require(&["depth_zero", "truncated", "above_the_cap", "array_root"]);
+}
+
+#[test]
+#[ignore = "needs the Lean oracle; run with --ignored"]
+fn test_plan_agrees_with_the_model() {
+    let seen = Coverage::default();
+    agree(
+        Op::Plan,
+        &witnesses::plan(),
+        arb_plan_input(),
+        |input, _| {
+            let source = rust::value(&input["data"]);
+            let max_depth = rust::number(&input["max_depth"]);
+            let plan = rust::plan(input);
+            let paths: Vec<JsonPath> = plan.patches.iter().map(|(p, _)| p.path().clone()).collect();
+            check_path_lengths(&paths, max_depth)?;
+            check_patch_order_and_admission(&plan)?;
+            let ranks: Vec<_> = plan.patches.iter().map(|(_, rank)| *rank).collect();
+            seen.hit("withheld", plan.withheld);
+            seen.hit("nothing_withheld", !plan.withheld);
+            seen.hit("partly_delivered", plan.withheld && !ranks.is_empty());
+            seen.hit("nothing_delivered", ranks.is_empty());
+            seen.hit("tie", ranks.windows(2).any(|w| w[0] == w[1]));
+            seen.hit("two_ranks", ranks.windows(2).any(|w| w[0] > w[1]));
+            seen.hit(
+                "capped",
+                max_depth > DEPTH_CAP && paths.iter().any(|p| p.depth() == DEPTH_CAP),
+            );
+            seen.hit("deep_source", depth(&source) > DEPTH_CAP);
+            Ok(())
+        },
+    );
+    seen.require(&[
+        "withheld",
+        "nothing_withheld",
+        "partly_delivered",
+        "nothing_delivered",
+        "tie",
+        "two_ranks",
+        "capped",
+        "deep_source",
+    ]);
+}
+
+/// A frontier path missing from the priority table is a protocol error, not a default priority.
+#[test]
+#[ignore = "needs the Lean oracle; run with --ignored"]
+fn test_plan_missing_priority_is_a_protocol_error() {
+    let mut oracle = Oracle::spawn();
+    let data = encode(&json!({"a": {"b": 1}, "c": [2]}));
+    let mut input = json!({ "data": data, "threshold": 1, "max_depth": 64, "max_frames": 1 });
+    let complete = table(&input);
+    for op in [Op::Plan, Op::Frames] {
+        input["table"] = complete.clone();
+        oracle.call(op, &input).expect("the full table is accepted");
+        for needed in [json!(["a", "b"]), json!(["c"])] {
+            input["table"] = rust::items(&complete)
+                .iter()
+                .filter(|entry| entry[0] != needed)
+                .cloned()
+                .collect();
+            let reply = oracle.call(op, &input);
+            assert!(
+                matches!(&reply, Err(OracleError::Rejected(_))),
+                "{} without {needed}: {reply:?}",
+                op.name()
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "needs the Lean oracle; run with --ignored"]
+fn test_reconstruct_agrees_with_the_model() {
+    let seen = Coverage::default();
+    agree(
+        Op::Reconstruct,
+        &witnesses::reconstruct(),
+        arb_reconstruct_input(),
+        |input, output| {
+            check_trajectory(input, output)?;
+            let plan = rust::plan(input);
+            let order: Vec<usize> = rust::items(&input["order"])
+                .iter()
+                .map(rust::number)
+                .collect();
+            let full = order.len() == plan.patches.len();
+            let reordered = order.windows(2).any(|w| w[0] > w[1]);
+            seen.hit("full_permutation", full && reordered);
+            seen.hit("proper_subset", !full && reordered);
+            seen.hit("withheld", full && plan.withheld);
+            seen.hit("complete_delivery", full && !plan.withheld);
+            seen.hit(
+                "deep",
+                plan.patches
+                    .iter()
+                    .any(|(p, _)| p.path().depth() == DEPTH_CAP),
+            );
+            Ok(())
+        },
+    );
+    seen.require(&[
+        "full_permutation",
+        "proper_subset",
+        "withheld",
+        "complete_delivery",
+        "deep",
+    ]);
+}
+
+#[test]
+#[ignore = "needs the Lean oracle; run with --ignored"]
+fn test_chunk_agrees_with_the_model() {
+    let seen = Coverage::default();
+    agree(
+        Op::Chunk,
+        &witnesses::chunk(),
+        arb_chunk_input(),
+        |input, output| {
+            let patches = rust::items(&input["patches"]);
+            let max_frames = rust::number(&input["max_frames"]);
+            let chunks = rust::items(output);
+            prop_assert!(chunks.len() <= max_frames);
+            let mut rest = patches.iter();
+            for chunk in chunks {
+                let members = rust::items(&chunk[1]);
+                prop_assert!(!members.is_empty(), "an empty chunk");
+                let mut highest = 0;
+                for member in members {
+                    let patch = rest.next().expect("chunks hold no extra patch");
+                    prop_assert_eq!(&member[0], &patch[0]);
+                    prop_assert_eq!(&member[1], &patch[1]);
+                    highest = highest.max(rust::number(&patch[2]));
+                }
+                prop_assert_eq!(rust::number(&chunk[0]), highest, "chunk priority");
+            }
+            prop_assert!(rest.next().is_none(), "a patch is missing from the chunks");
+            seen.hit("no_patches", patches.is_empty());
+            seen.hit(
+                "one_per_chunk",
+                patches.len() > 1 && max_frames >= patches.len(),
+            );
+            seen.hit(
+                "short_last_chunk",
+                chunks.len() > 1
+                    && rust::items(&chunks[0][1]).len()
+                        > rust::items(&chunks[chunks.len() - 1][1]).len(),
+            );
+            seen.hit(
+                "fewer_chunks_than_allowed",
+                !chunks.is_empty() && chunks.len() < max_frames && patches.len() > max_frames,
+            );
+            Ok(())
+        },
+    );
+    seen.require(&[
+        "no_patches",
+        "one_per_chunk",
+        "short_last_chunk",
+        "fewer_chunks_than_allowed",
+    ]);
+}
+
+#[test]
+#[ignore = "needs the Lean oracle; run with --ignored"]
+fn test_frames_agrees_with_the_model() {
+    let seen = Coverage::default();
+    agree(
+        Op::Frames,
+        &witnesses::frames(),
+        arb_frames_input(),
+        |input, output| {
+            let frames = rust::items(output);
+            let kinds: Vec<_> = frames.iter().map(|f| f[0].as_str()).collect();
+            prop_assert_eq!(kinds.first(), Some(&Some("skeleton")));
+            prop_assert_eq!(kinds.last(), Some(&Some("complete")));
+            let patches = &frames[1..frames.len() - 1];
+            prop_assert!(patches.iter().all(|f| f[0] == "patch"));
+            prop_assert!(patches.len() <= rust::number(&input["max_frames"]));
+            let table = rust::items(&input["table"]);
+            let mut previous = usize::MAX;
+            for frame in patches {
+                let members = rust::items(&frame[2]);
+                prop_assert!(!members.is_empty(), "an empty patch frame");
+                let mut highest = 0;
+                for member in members {
+                    let path = rust::path(&member[0]);
+                    check_path_lengths(std::slice::from_ref(&path), DEPTH_CAP)?;
+                    let entry = table.iter().find(|entry| entry[0] == member[0]);
+                    highest = highest.max(rust::number(&entry.expect("a planned path")[1]));
+                }
+                let rank = rust::number(&frame[1]);
+                prop_assert_eq!(rank, highest, "frame priority");
+                prop_assert!(rank <= previous, "patch frame priorities increase");
+                previous = rank;
+            }
+            seen.hit("no_patch_frame", patches.is_empty());
+            seen.hit("several_patch_frames", patches.len() > 1);
+            seen.hit(
+                "frame_above_the_skeleton",
+                patches.iter().any(|f| rust::number(&f[1]) > 100),
+            );
+            Ok(())
+        },
+    );
+    seen.require(&[
+        "no_patch_frame",
+        "several_patch_frames",
+        "frame_above_the_skeleton",
+    ]);
 }

@@ -24,11 +24,11 @@ related:
 - [x] T002: `formal/` scaffold and trace
 - [x] T003: Formalize FR-042-014, L0 model
 - [x] T004: Harness crate and path differential tests
-- [ ] T005: Formalize FR-046-004 (L0)
-- [ ] T006: Formalize FR-044-026, L0 model
-- [ ] T007: Formalize FR-044-027, L0 model
-- [ ] T008: Formalize FR-082-002, L0 model
-- [ ] T009: Formalize FR-082-003 (L0)
+- [x] T005: Formalize FR-046-004 (L0)
+- [x] T006: Formalize FR-044-026, L0 model
+- [x] T007: Formalize FR-044-027, L0 model
+- [x] T008: Formalize FR-082-002, L0 model
+- [x] T009: Formalize FR-082-003 (L0)
 - [ ] T010: `formal-diff` CI job
 - [ ] T011: Spec sync and Phase 1 gate report
 
@@ -115,9 +115,9 @@ graph TD
 **Context**: The applier the reconstruction law depends on.
 **Spec reference**: [[046-json-reconstruction/spec|FR-046-004]]
 **Acceptance criteria**:
-- [ ] `Model/Patch.lean` defines `Set` and its four error cases
-- [ ] `apply_set` op compared with `JsonReconstructor` (one `Skeleton` frame plus one `Set` patch frame): equal state, or equal error kind and payload with state unchanged
-- [ ] Arbitrary state, path and value, including non-resolving paths
+- [x] `Model/Patch.lean` defines `Set` and its four error cases
+- [x] `apply_set` op compared with `JsonReconstructor` (one `Skeleton` frame plus one `Set` patch frame): equal state, or equal error kind and payload with state unchanged
+- [x] Arbitrary state, path and value, including non-resolving paths
 **Dependencies**: T004
 **Files**: `formal/Pjs/Model/Patch.lean`, `formal/Oracle.lean`, `crates/pjs-formal-tests/**`
 **Complexity**: low
@@ -129,10 +129,10 @@ graph TD
 **Context**: Skeleton and plan, the second candidate.
 **Spec reference**: [[044-domain-entities-events-priority-heuristic/spec|FR-044-026]]
 **Acceptance criteria**:
-- [ ] `Model/Plan.lean`: skeleton, walk over sorted keys, pruning, `withheld`; priority as a parameter
-- [ ] `skeleton` and `plan` ops agree (patch comparison order-insensitive until T007); `max_depth` in `{0..4, 64}`, thresholds that withhold and do not
-- [ ] A missing priority-table entry is a protocol error
-- [ ] The depth cap is exercised: documents deeper than 64 object levels with `max_depth` above 64, built directly (the `JsonData` deserializer rejects them); the tagged encoding adds 3 JSON levels per object level, so the harness codec must get past `serde_json`'s recursion limit of 128
+- [x] `Model/Plan.lean`: skeleton, walk over sorted keys, pruning, `withheld`; priority as a parameter
+- [x] `skeleton` and `plan` ops agree (patch comparison order-insensitive until T007); `max_depth` in `{0..4, 64}`, thresholds that withhold and do not
+- [x] A missing priority-table entry is a protocol error
+- [x] The depth cap is exercised: documents deeper than 64 object levels with `max_depth` above 64, built directly (the `JsonData` deserializer rejects them); the tagged encoding adds 3 JSON levels per object level, so the harness codec must get past `serde_json`'s recursion limit of 128
 **Dependencies**: T005
 **Files**: `formal/Pjs/Model/Plan.lean`, `formal/Oracle.lean`, `crates/pjs-formal-tests/**`
 **Complexity**: high
@@ -144,9 +144,9 @@ graph TD
 **Context**: Exact order and framing; needs the fixed code.
 **Spec reference**: [[044-domain-entities-events-priority-heuristic/spec|FR-044-027]]
 **Acceptance criteria**:
-- [ ] `Model/Order.lean`: path order and stable priority sort; chunking
-- [ ] `plan` compares exact order; `chunk` and `frames` agree for `m >= 1`, every chunk non-empty
-- [ ] Skeleton first, completion last, sequences and chunk priority = maximum asserted
+- [x] `Model/Order.lean`: path order and stable priority sort; chunking
+- [x] `plan` compares exact order; `chunk` and `frames` agree for `m >= 1`, every chunk non-empty
+- [x] Skeleton first, completion last, sequences and chunk priority = maximum asserted
 **Dependencies**: T001, T006
 **Files**: `formal/Pjs/Model/Order.lean`, `formal/Oracle.lean`, `crates/pjs-formal-tests/**`
 **Complexity**: medium
@@ -158,11 +158,11 @@ graph TD
 **Context**: The main candidate: reconstruction over arbitrary delivery orders.
 **Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-002]]
 **Acceptance criteria**:
-- [ ] `reconstruct` op returns the trajectory of states for a list of distinct patch indices (any subset, any order); Rust feeds one patch per frame
-- [ ] Trajectories equal for generated full permutations and for proper subsets in any order
-- [ ] Thresholds both withhold and do not; final state equals the source when nothing is withheld
-- [ ] Projection clause asserted on Rust outputs when values are withheld: agreement at and below delivered paths, no other non-object value or empty object except the undelivered root
-- [ ] Intermediate states asserted on Rust outputs: paths incomparable with every applied path keep their skeleton value
+- [x] `reconstruct` op returns the trajectory of states for a list of distinct patch indices (any subset, any order); Rust feeds one patch per frame
+- [x] Trajectories equal for generated full permutations and for proper subsets in any order
+- [x] Thresholds both withhold and do not; final state equals the source when nothing is withheld
+- [x] Projection clause asserted on Rust outputs when values are withheld: agreement at and below delivered paths, no other non-object value or empty object except the undelivered root
+- [x] Intermediate states asserted on Rust outputs: paths incomparable with every applied path keep their skeleton value
 **Dependencies**: T007
 **Files**: `formal/Oracle.lean`, `crates/pjs-formal-tests/**`
 **Complexity**: medium
@@ -174,7 +174,7 @@ graph TD
 **Context**: Depth limits, checked on Rust outputs.
 **Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-003]]
 **Acceptance criteria**:
-- [ ] Harness asserts patch path length `<= min(max_depth, 64)` and state depth `<=` source depth on every generated case, including the cases deeper than 64 from T006
+- [x] Harness asserts patch path length `<= min(max_depth, 64)` and state depth `<=` source depth on every generated case, including the cases deeper than 64 from T006
 **Dependencies**: T008
 **Files**: `crates/pjs-formal-tests/tests/oracle_diff.rs`
 **Complexity**: low
@@ -188,6 +188,7 @@ graph TD
 **Acceptance criteria**:
 - [ ] Runs `cargo test -p pjs-formal-tests --test oracle_diff -- --ignored` with `FORMAL_ORACLE` and `PROPTEST_CASES` on PRs touching `formal/` or traced modules, plus a nightly run with several times more cases
 - [ ] `.lake` cache; actions pinned by SHA; required only after T001 is merged
+- [ ] Both runs set `PROPTEST_CASES` to at least 256 for the random search for divergences; branch coverage comes from the fixed witnesses in `tests/oracle/witnesses.rs` and does not depend on the case count
 **Dependencies**: T009
 **Files**: `.github/workflows/formal.yml`
 **Complexity**: low

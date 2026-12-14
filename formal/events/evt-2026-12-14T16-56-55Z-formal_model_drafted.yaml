@@ -1,0 +1,10 @@
+event: formal_model_drafted
+id: evt-2026-12-14T16-56-55Z-formal_model_drafted
+created: "2026-12-14T16:56:55Z"
+package: Pjs
+commit: "40d1c5148ed479bf45b78b50f6106420675fcf0b"
+dirty: true
+produced_by: sdd-orchestrator
+requirements: [FR-046-004, FR-044-026, FR-044-027, FR-082-002, FR-082-003]
+oracle_ops: [apply_set, skeleton, plan, chunk, frames, reconstruct]
+statements_sha256: d5b39370601e20f8dec16274a11f075aae9f75ed9271c3b5302962ffd2b032ff

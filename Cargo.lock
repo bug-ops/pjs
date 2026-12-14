@@ -2062,6 +2062,8 @@ dependencies = [
 name = "pjs-formal-tests"
 version = "0.9.0"
 dependencies = [
+ "jiff",
+ "pjson-rs",
  "pjson-rs-domain",
  "proptest",
  "serde_json",

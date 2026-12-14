@@ -1,5 +1,8 @@
 import Pjs.Model.Json
 import Pjs.Model.Path
+import Pjs.Model.Patch
+import Pjs.Model.Order
+import Pjs.Model.Plan
 /-!
 # Pjs model
 
