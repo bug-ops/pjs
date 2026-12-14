@@ -18,7 +18,7 @@ related:
 > [!info] References
 > **Spec**: [[082-protocol-core-formal-model/spec|spec]]. **Inputs**: the pilot plan "Lean verification in pjs" (Phase 0), the architect's design and the critic's review of it (two minor findings: non-empty chunks, per-file trace granularity).
 
-This plan covers Phase 1 (L0 oracle). Phase 2 (L1 statements) is next and is not part of the current work; it is listed only to fix the shapes Phase 1 must support.
+Sections 1 to 12 cover Phase 1 (L0 oracle). Phase 2 (L1 statements) is described in [[#Phase 2: L1 Statements]].
 
 ## 1. Architecture
 
@@ -113,7 +113,7 @@ The #920 fix sorts object keys during the plan walk, which adds work proportiona
 
 1. The tie-order fix (#920) as its own PR, before anything else depends on exact plan order. It must land before `formal-diff` becomes a required check.
 2. Scaffold and model in Phase 1. `formal-build` runs `check-gate.sh --level L0` until statements are approved in Phase 2, because the L1 targets have no statements yet.
-3. Phase 2 (next, out of scope here): statements, witnesses and proof stubs, critic `spec_strength`, human approval, then `formal-build` without the level cap.
+3. Phase 2 (done, see [[#Phase 2: L1 Statements]]): statements, witnesses and proof stubs, critic `spec_strength`, human approval, then `formal-build` without the level cap.
 
 Go/no-go from Phase 1 to 2: the oracle is stable in CI, the model is clearly shorter than the Rust code, and every divergence is resolved.
 
@@ -178,6 +178,50 @@ Recorded during implementation; where they differ from sections 2, 5, 7 and 12, 
 | FR-082-003 | invariant / L0 | `plan`, `reconstruct` plus harness assertions | none |
 
 **Limit justification (6 > 3).** The four L1 requirements are the pilot's candidates 1 to 4. Each is crisp (round-trip law, frontier partition, total order, projection), pure, and expensive to get wrong: a wrong path, plan or order silently corrupts every peer's document. FR-046-004 is the applier that the reconstruction law depends on. FR-082-003 is candidate 5, approved at L0.
+
+## Phase 2: L1 Statements
+
+| Area | Statement files | Props | Witnesses |
+|---|---|---|---|
+| FR-042-014 | `Spec/Path.lean` | `renderParse`, `parseRender` | `renderParse_witness`, `parseRender_witness` |
+| FR-044-026 | `Spec/Plan.lean` | `planCoverage`, `planNoDuplicates`, `planWithheld`, `planAdmits` | `planCoverage_witness`, `frontierDepth_witness`, `reconstructFull_witness`, `reconstructProjection_witness` |
+| FR-044-027 | `Spec/Order.lean` | `patchOrder`, `segmentOrderTotal`, `pathOrderTotal`, `chunkPartition`, `chunkPriorities` | `chunk_witness`, `order_witness`, `reconstructProjection_witness` |
+| FR-082-002 | `Spec/Reconstruct.lean` | `reconstructFull`, `reconstructProjection`, `reconstructOrder`, `reconstructIntermediate` | `reconstructFull_witness`, `reconstructProjection_witness` |
+
+FR-046-004 and FR-082-003 stay at L0 and have no statement. Proof stubs are in `formal/Pjs/Proofs/`.
+
+| Decision | Choice |
+|---|---|
+| `Value` equality | stays `BEq` only (no deriving handler for `DecidableEq` on this nested type); statements use propositional `=` |
+| Path order | `Segment.lt` and `pathLt` are removed from the model, which never used them; `Spec/Order.lean` states the order as `SegmentBefore` and `PathBefore` |
+| UTF-8 key order | `SegmentBefore` compares `toUTF8` bytes; `String` `<`, used by the model, is defined as the same comparison in Lean 4.36, so no separate statement is needed |
+| Sub-permutation | `SubPerm` is defined in `Spec/Reconstruct.lean` (core has no `List.Subperm`) |
+| Well-formedness | every statement about a document assumes `d.wf` (FR-082-001) |
+| Quantifiers | all `idxMax`, priority functions, thresholds and `maxDepth` are natural numbers, wider than the Rust types |
+
+**Expected Phase 3 difficulty** (an estimate, no proof has been attempted; no Mathlib):
+
+| Difficulty | Statements | Why |
+|---|---|---|
+| hard | `renderParse`, `parseRender` | decimal round trip of indices, escape tables, `String` and `List Char` conversions |
+| hard | `planCoverage`, `planNoDuplicates`, `reconstructIntermediate` | mutual induction over the nested value type; commutation of `Set` on incomparable paths |
+| medium | `segmentOrderTotal`, `pathOrderTotal` | order lemmas for byte arrays; case analysis on lists |
+| medium | `patchOrder`, `planAdmits`, `reconstructProjection` | `mergeSort` stability; pruning |
+| easy once the above hold | `planWithheld`, `chunkPartition`, `chunkPriorities`, `reconstructFull`, `reconstructOrder` | list lemmas or corollaries |
+
+The model is unchanged apart from the removal above and a doc comment; the oracle protocol is unchanged.
+
+The user approved the 15 statements on 2026-12-14 (`formal/events/evt-2026-12-14T19-57-15Z-statements_approved.yaml`), accepting two limits: the direction of the path order rests on the definitions `SegmentBefore` and `PathBefore`, and `chunkPriorities` does not pin the value of a frame priority ("maximum of its patches" stays at L0).
+
+**Go criteria from Phase 2 to 3** (pilot plan), as of 2026-12-14:
+
+| Criterion | Status |
+|---|---|
+| Statements approved | met: 15 statements approved by the user |
+| No open vacuity findings from the critic | met |
+| Formalization produced at least one spec or code correction | met only over the formalization work as a whole: #920, found in Phase 1 and fixed by #931; Phase 2 itself found no code or spec defect |
+
+The user decided on 2026-12-14, before the Phase 2 results, to run Phases 2 to 4. The user's statement review took about 6 minutes.
 
 ## See Also
 

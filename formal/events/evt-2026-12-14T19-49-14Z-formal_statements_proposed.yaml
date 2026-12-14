@@ -1,0 +1,10 @@
+event: formal_statements_proposed
+id: evt-2026-12-14T19-49-14Z-formal_statements_proposed
+created: "2026-12-14T19:49:14Z"
+package: Pjs
+commit: b27bcca31fa8a9657530d8570c4ead1130e530e2
+dirty: true
+produced_by: sdd-orchestrator
+requirements: [FR-042-014, FR-044-026, FR-044-027, FR-082-002]
+statement_files: [formal/Pjs/Spec/Path.lean, formal/Pjs/Spec/Plan.lean, formal/Pjs/Spec/Order.lean, formal/Pjs/Spec/Reconstruct.lean]
+statements_sha256: "2f2b3c919afe7df49bd13730f07478578da50d2f8cdd642170af6b8962348cb3"

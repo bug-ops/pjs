@@ -7,18 +7,46 @@ requirements:
     target: L1
     modules: [crates/pjs-domain/src/value_objects/json_path.rs]
     oracle_ops: [path_render, path_parse]
+    statements:
+      - prop: Pjs.Spec.renderParse
+        theorem: Pjs.Proofs.renderParse
+      - prop: Pjs.Spec.parseRender
+        theorem: Pjs.Proofs.parseRender
+    witnesses: [Pjs.Spec.renderParse_witness, Pjs.Spec.parseRender_witness]
   FR-044-026:
     source: specs/domain/044-domain-entities-events-priority-heuristic/spec.md
     kind: invariant
     target: L1
     modules: [crates/pjs-domain/src/services/skeleton.rs, crates/pjs-domain/src/services/patch_plan.rs]
     oracle_ops: [skeleton, plan]
+    statements:
+      - prop: Pjs.Spec.planCoverage
+        theorem: Pjs.Proofs.planCoverage
+      - prop: Pjs.Spec.planNoDuplicates
+        theorem: Pjs.Proofs.planNoDuplicates
+      - prop: Pjs.Spec.planWithheld
+        theorem: Pjs.Proofs.planWithheld
+      - prop: Pjs.Spec.planAdmits
+        theorem: Pjs.Proofs.planAdmits
+    witnesses: [Pjs.Spec.planCoverage_witness, Pjs.Spec.frontierDepth_witness, Pjs.Spec.reconstructFull_witness, Pjs.Spec.reconstructProjection_witness]
   FR-044-027:
     source: specs/domain/044-domain-entities-events-priority-heuristic/spec.md
     kind: invariant
     target: L1
     modules: [crates/pjs-domain/src/services/patch_plan.rs, crates/pjs-domain/src/entities/stream.rs]
     oracle_ops: [plan, chunk, frames]
+    statements:
+      - prop: Pjs.Spec.patchOrder
+        theorem: Pjs.Proofs.patchOrder
+      - prop: Pjs.Spec.segmentOrderTotal
+        theorem: Pjs.Proofs.segmentOrderTotal
+      - prop: Pjs.Spec.pathOrderTotal
+        theorem: Pjs.Proofs.pathOrderTotal
+      - prop: Pjs.Spec.chunkPartition
+        theorem: Pjs.Proofs.chunkPartition
+      - prop: Pjs.Spec.chunkPriorities
+        theorem: Pjs.Proofs.chunkPriorities
+    witnesses: [Pjs.Spec.chunk_witness, Pjs.Spec.order_witness, Pjs.Spec.reconstructProjection_witness]
   FR-046-004:
     source: specs/streaming/046-json-reconstruction/spec.md
     kind: algorithm
@@ -31,6 +59,16 @@ requirements:
     target: L1
     modules: [crates/pjs-domain/src/value_objects/json_data.rs, crates/pjs-domain/src/services/skeleton.rs, crates/pjs-domain/src/services/patch_plan.rs, crates/pjs-core/src/stream/patch.rs, crates/pjs-core/src/stream/reconstruction.rs]
     oracle_ops: [reconstruct]
+    statements:
+      - prop: Pjs.Spec.reconstructFull
+        theorem: Pjs.Proofs.reconstructFull
+      - prop: Pjs.Spec.reconstructProjection
+        theorem: Pjs.Proofs.reconstructProjection
+      - prop: Pjs.Spec.reconstructOrder
+        theorem: Pjs.Proofs.reconstructOrder
+      - prop: Pjs.Spec.reconstructIntermediate
+        theorem: Pjs.Proofs.reconstructIntermediate
+    witnesses: [Pjs.Spec.reconstructFull_witness, Pjs.Spec.reconstructProjection_witness]
   FR-082-003:
     source: specs/streaming/082-protocol-core-formal-model/spec.md
     kind: invariant

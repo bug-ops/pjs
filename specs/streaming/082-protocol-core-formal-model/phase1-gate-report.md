@@ -48,7 +48,7 @@ No `oracle_divergence_found` event exists under `formal/events/`.
 | `formal-build` in `ci.yml` (run 49360953482, PR #937) | success, 25 s; `proof_checked: 6 requirements, 0 checks, 0 proved, sorry_count 0` |
 | `formal-diff` in `ci.yml` (same run) | success, 2 min 24 s; cold test build 1 min 09 s; 12 oracle tests at 2048 cases in 22 s |
 | `CI Success` (same run) | success |
-| nightly `formal-diff` in `formal.yml` | not run; a schedule runs only from the default branch, tracked in #938 |
+| nightly `formal-diff` in `formal.yml` (run 49373888814, dispatched by hand on `main`) | success, `PROPTEST_CASES=20000`; 12 oracle tests passed in 251.86 s; job 6 min 21 s of a 30 min timeout |
 
 ## Harness Defects Found by Review
 
@@ -93,9 +93,11 @@ Found by the model work or by its reviews.
 
 ## Open Items for Phase 2
 
+The first two items were decided in Phase 2, see [[082-protocol-core-formal-model/plan|plan]].
+
 - `Value` derives `BEq`, not `DecidableEq`; to be decided before statements about values (comment on #927).
 - `pathLt` and `Segment.lt` are unused at L0. The FR-044-027 order is asserted on Rust output by the harness (`check_patch_order_and_admission`), not through the model's definition.
-- The nightly run with 20000 cases has not been observed (#938).
+- The nightly run with 20000 cases was observed once, dispatched by hand (run 49373888814, #938); no scheduled run is recorded here.
 
 ## Assessment
 

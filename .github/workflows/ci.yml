@@ -1123,9 +1123,8 @@ jobs:
           echo "fastyaml-rs==0.8.0 --hash=sha256:63869ecc60e35d9ec0a8628ec987788668c255f60065a7c99851927702ba91d7" > "$RUNNER_TEMP/requirements.txt"
           pip install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/requirements.txt"
 
-      # Capped at L0 until the L1 statements exist and are approved.
       - name: Proof gate
-        run: bash formal/scripts/check-gate.sh --formal-dir formal --level L0 --emit-dir "$RUNNER_TEMP/formal-events"
+        run: bash formal/scripts/check-gate.sh --formal-dir formal --emit-dir "$RUNNER_TEMP/formal-events"
 
       - name: Upload gate event
         if: always()

@@ -108,7 +108,7 @@ WHEN patches of a plan are applied to its skeleton THE SYSTEM SHALL satisfy:
 **Formal target**: L1
 
 Planned level: L2, then L3.
-Status: done (behaviour). L0 model (`formal/Pjs/Model/`) compared with Rust by `crates/pjs-formal-tests/tests/oracle_diff.rs`, no divergence found; L1 statements and L2 proofs pending.
+Status: done (behaviour). L0 model (`formal/Pjs/Model/`) compared with Rust by `crates/pjs-formal-tests/tests/oracle_diff.rs`, no divergence found; L1 statements in `formal/Pjs/Spec/Reconstruct.lean` (`reconstructFull`, `reconstructProjection`, `reconstructOrder`, `reconstructIntermediate`) approved by the user on 2026-12-14; L2 proofs pending.
 
 ### FR-082-003
 
