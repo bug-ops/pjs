@@ -133,7 +133,7 @@ Go/no-go from Phase 1 to 2: the oracle is stable in CI, the model is clearly sho
 | Model drifts from code | high | `formal-diff` required for PRs touching traced modules |
 | Model copies the code line by line | med | declarative statements; go/no-go criterion |
 | Tie-order fix (#920) delayed | med | `plan` op diverges from day one; task T007 is blocked on T001 |
-| Whole-file trace granularity | low | revisit at the Phase 2 to 3 gate |
+| Whole-file trace granularity | low | the Phase 2 to 3 gate was passed without moving code, see [[082-protocol-core-formal-model/spec#Known Risk|spec]] |
 | `serde_json` `preserve_order` enabled by feature unification | low | the harness normalizes key order on encoding |
 
 ## 12. Contracts
@@ -170,11 +170,11 @@ Recorded during implementation; where they differ from sections 2, 5, 7 and 12, 
 
 | Id | Kind / target | Phase 1 (L0) | Phase 2 statements |
 |---|---|---|---|
-| FR-042-014 | algorithm / L1 | `path_render`, `path_parse` | renderParse: `wfIdx idxMax p -> parse idxMax (render p) = ok p`. parseRender: `parse idxMax t = ok p -> render p = t && wfIdx idxMax p` |
-| FR-044-026 | invariant / L1 | `skeleton`, `plan` | coverage, nodup, withheld, admits over `IsFrontier` |
-| FR-044-027 | invariant / L1 | `plan`, `chunk`, `frames` | pairwise order; flatten = patches, count `<= m`, every chunk non-empty, non-increasing priorities |
+| FR-042-014 | algorithm / L2 | `path_render`, `path_parse` | renderParse: `wfIdx idxMax p -> parse idxMax (render p) = ok p`. parseRender: `parse idxMax t = ok p -> render p = t && wfIdx idxMax p` |
+| FR-044-026 | invariant / L2 | `skeleton`, `plan` | coverage, nodup, withheld, admits over `IsFrontier` |
+| FR-044-027 | invariant / L2 | `plan`, `chunk`, `frames` | pairwise order; flatten = patches, count `<= m`, every chunk non-empty, non-increasing priorities |
 | FR-046-004 | algorithm / L0 | `apply_set` | none |
-| FR-082-002 | invariant / L1 | `reconstruct` | full, projection, order (`Perm`), intermediate (`Subperm`) |
+| FR-082-002 | invariant / L2 | `reconstruct` | full, projection, order (`Perm`), intermediate (`Subperm`) |
 | FR-082-003 | invariant / L0 | `plan`, `reconstruct` plus harness assertions | none |
 
 **Limit justification (6 > 3).** The four L1 requirements are the pilot's candidates 1 to 4. Each is crisp (round-trip law, frontier partition, total order, projection), pure, and expensive to get wrong: a wrong path, plan or order silently corrupts every peer's document. FR-046-004 is the applier that the reconstruction law depends on. FR-082-003 is candidate 5, approved at L0.
@@ -188,7 +188,7 @@ Recorded during implementation; where they differ from sections 2, 5, 7 and 12, 
 | FR-044-027 | `Spec/Order.lean` | `patchOrder`, `segmentOrderTotal`, `pathOrderTotal`, `chunkPartition`, `chunkPriorities` | `chunk_witness`, `order_witness`, `reconstructProjection_witness` |
 | FR-082-002 | `Spec/Reconstruct.lean` | `reconstructFull`, `reconstructProjection`, `reconstructOrder`, `reconstructIntermediate` | `reconstructFull_witness`, `reconstructProjection_witness` |
 
-FR-046-004 and FR-082-003 stay at L0 and have no statement. Proof stubs are in `formal/Pjs/Proofs/`.
+FR-046-004 and FR-082-003 stay at L0 and have no statement. The proofs (Phase 3) are in `formal/Pjs/Proofs/`.
 
 | Decision | Choice |
 |---|---|
@@ -199,7 +199,7 @@ FR-046-004 and FR-082-003 stay at L0 and have no statement. Proof stubs are in `
 | Well-formedness | every statement about a document assumes `d.wf` (FR-082-001) |
 | Quantifiers | all `idxMax`, priority functions, thresholds and `maxDepth` are natural numbers, wider than the Rust types |
 
-**Expected Phase 3 difficulty** (an estimate, no proof has been attempted; no Mathlib):
+**Expected Phase 3 difficulty** (an estimate made before proving, kept for comparison; all 15 statements were later proved without Mathlib, see [[082-protocol-core-formal-model/phase1-gate-report|gate report]]):
 
 | Difficulty | Statements | Why |
 |---|---|---|
@@ -221,7 +221,7 @@ The user approved the 15 statements on 2026-12-14 (`formal/events/evt-2026-12-14
 | No open vacuity findings from the critic | met |
 | Formalization produced at least one spec or code correction | met only over the formalization work as a whole: #920, found in Phase 1 and fixed by #931; Phase 2 itself found no code or spec defect |
 
-The user decided on 2026-12-14, before the Phase 2 results, to run Phases 2 to 4. The user's statement review took about 6 minutes.
+**Decision: go**, by the user on 2026-12-14, who chose to run Phases 2, 3 and 4 (before the Phase 2 results) and then approved the statements. The user's statement review took about 6 minutes.
 
 ## See Also
 

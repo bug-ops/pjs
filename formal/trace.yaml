@@ -4,7 +4,7 @@ requirements:
   FR-042-014:
     source: specs/domain/042-domain-crate-contract-and-value-objects/spec.md
     kind: algorithm
-    target: L1
+    target: L2
     modules: [crates/pjs-domain/src/value_objects/json_path.rs]
     oracle_ops: [path_render, path_parse]
     statements:
@@ -16,7 +16,7 @@ requirements:
   FR-044-026:
     source: specs/domain/044-domain-entities-events-priority-heuristic/spec.md
     kind: invariant
-    target: L1
+    target: L2
     modules: [crates/pjs-domain/src/services/skeleton.rs, crates/pjs-domain/src/services/patch_plan.rs]
     oracle_ops: [skeleton, plan]
     statements:
@@ -32,7 +32,7 @@ requirements:
   FR-044-027:
     source: specs/domain/044-domain-entities-events-priority-heuristic/spec.md
     kind: invariant
-    target: L1
+    target: L2
     modules: [crates/pjs-domain/src/services/patch_plan.rs, crates/pjs-domain/src/entities/stream.rs]
     oracle_ops: [plan, chunk, frames]
     statements:
@@ -56,7 +56,7 @@ requirements:
   FR-082-002:
     source: specs/streaming/082-protocol-core-formal-model/spec.md
     kind: invariant
-    target: L1
+    target: L2
     modules: [crates/pjs-domain/src/value_objects/json_data.rs, crates/pjs-domain/src/services/skeleton.rs, crates/pjs-domain/src/services/patch_plan.rs, crates/pjs-core/src/stream/patch.rs, crates/pjs-core/src/stream/reconstruction.rs]
     oracle_ops: [reconstruct]
     statements:

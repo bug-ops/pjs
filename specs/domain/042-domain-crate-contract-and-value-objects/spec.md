@@ -155,10 +155,10 @@ Let `idxMax` be the largest native index (`2^64 - 1` on 64-bit targets, `2^32 - 
 
 **Priority**: must
 **Formal**: algorithm
-**Formal target**: L1
+**Formal target**: L2
 
-Planned level: L2 (first requirement to be proved). Model and statements: [[082-protocol-core-formal-model/spec|spec 082]].
-Status: done (behaviour; proptest in `tests/json_path_grammar_acceptance.rs`); L0 model in `formal/Pjs/Model/Path.lean`, compared with Rust by `crates/pjs-formal-tests/tests/oracle_diff.rs`; L1 statements in `formal/Pjs/Spec/Path.lean` approved by the user on 2026-12-14; proofs pending.
+Model and statements: [[082-protocol-core-formal-model/spec|spec 082]].
+Status: done (behaviour; proptest in `tests/json_path_grammar_acceptance.rs`); L0 model in `formal/Pjs/Model/Path.lean`, compared with Rust by `crates/pjs-formal-tests/tests/oracle_diff.rs`; L1 statements in `formal/Pjs/Spec/Path.lean` approved by the user on 2026-12-14; proved (L2) in `formal/Pjs/Proofs/`, no `sorry`.
 
 ## Non-Functional Requirements
 

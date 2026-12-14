@@ -9,7 +9,7 @@ tags:
   - formal-verification
   - lean
 created: 2026-12-14
-status: partial
+status: implemented
 priority: P3
 code:
   - crates/pjs-domain/src/value_objects/json_data.rs
@@ -105,10 +105,10 @@ WHEN patches of a plan are applied to its skeleton THE SYSTEM SHALL satisfy:
 
 **Priority**: must
 **Formal**: invariant
-**Formal target**: L1
+**Formal target**: L2
 
-Planned level: L2, then L3.
-Status: done (behaviour). L0 model (`formal/Pjs/Model/`) compared with Rust by `crates/pjs-formal-tests/tests/oracle_diff.rs`, no divergence found; L1 statements in `formal/Pjs/Spec/Reconstruct.lean` (`reconstructFull`, `reconstructProjection`, `reconstructOrder`, `reconstructIntermediate`) approved by the user on 2026-12-14; L2 proofs pending.
+Planned level: L3 next.
+Status: done (behaviour). L0 model (`formal/Pjs/Model/`) compared with Rust by `crates/pjs-formal-tests/tests/oracle_diff.rs`, no divergence found; L1 statements in `formal/Pjs/Spec/Reconstruct.lean` (`reconstructFull`, `reconstructProjection`, `reconstructOrder`, `reconstructIntermediate`) approved by the user on 2026-12-14; proved (L2) in `formal/Pjs/Proofs/`, no `sorry`.
 
 ### FR-082-003
 
@@ -179,7 +179,12 @@ Six requirements are tagged `Formal` across four specs against the usual limit o
 
 ## Known Risk
 
-Trace modules are whole files. From Phase 3 on, any change to `entities/stream.rs` or `stream/patch.rs` needs a green formal gate, although only chunking, `commit_frame_plan` and `Set` are traced. Accepted for Phase 0; revisit at the Phase 2 to 3 gate (either move `chunk_patches_for_commit` into a small module or accept the wider gate).
+Trace modules are whole files. From Phase 3 on, any change to `entities/stream.rs` or `stream/patch.rs` needs a green formal gate, although only chunking, `commit_frame_plan` and `Set` are traced. Accepted for Phase 0. The Phase 2 to 3 gate was to revisit it (move `chunk_patches_for_commit` into a small module or accept the wider gate); the user's decision there was go (2026-12-14: run Phases 2 to 4, statements approved). The code was not moved, so the wider gate applies.
+
+Known limits of the formal gate:
+
+- A proof module that extends Lean syntax can make the gate report an unproved theorem as proved (#942). The current proofs define no syntax extension; until the fix, a change under `formal/Pjs/Proofs/` needs review for one.
+- A hashed reconstruction witness unfolds a Lean core internal, so a toolchain bump may force a new approval although no statement changes (#943).
 
 ## Agent Boundaries
 

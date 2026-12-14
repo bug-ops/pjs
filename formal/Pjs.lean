@@ -4,6 +4,8 @@ import Pjs.Spec.Plan
 import Pjs.Spec.Order
 import Pjs.Spec.Reconstruct
 import Pjs.Proofs.Path
+import Pjs.Proofs.Plan.Lemmas
 import Pjs.Proofs.Plan
 import Pjs.Proofs.Order
+import Pjs.Proofs.Reconstruct.Lemmas
 import Pjs.Proofs.Reconstruct
