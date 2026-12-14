@@ -35,6 +35,8 @@ verified: 2026-12-07
 
 **Goal (as built).** `PriorityStreamer::analyze` turns one JSON value into a finite, ordered `StreamingPlan`: one Skeleton frame, then Patch frames in descending priority, then one Complete frame.
 
+**Not formalized.** `analyze` is outside the formal model of [[082-protocol-core-formal-model/spec|spec 082]]: a leaf may be delivered more than once by design (FR-003, FR-007), so exactly-once coverage is false for this planner.
+
 **Out of scope.** Transport (HTTP/WS/SSE), compression ([[047-streaming-frame-compression/spec|spec 047]]), the architecture document `docs/architecture/SPECIFICATION.md` (informative; sections 3-8 and 11 describe the shipped protocol), per-frame sequence numbers, error/heartbeat frames.
 
 ## User Stories
@@ -101,7 +103,7 @@ Status: done. Code: `PriorityStreamer::check_depth`. Tests: depth 128 accepted, 
 ## Non-Functional Requirements
 
 - NFR-CORR-001: `analyze` followed by in-order replay through `JsonReconstructor` shall reproduce the input for objects, nested arrays, arrays of arrays and top-level arrays. Verified by 14 `test_round_trip_*` tests in `stream/priority.rs`.
-- NFR-DET-001: for identical input and config the plan is identical (stable sort; key traversal follows `serde_json::Map` order).
+- NFR-DET-001: for identical input and config the plan is identical (stable sort; key traversal follows `serde_json::Map` order). This assumes `serde_json` without the `preserve_order` feature (keys sorted); if feature unification enables it, traversal follows insertion order and the plan order changes.
 - NFR-SEC-001: `analyze` bounds container nesting at `MAX_PATCH_PATH_DEPTH` (FR-011) with an iterative probe before any recursion.
 - Performance: no dedicated benchmark for `analyze`. `[NEEDS CLARIFICATION]`.
 
@@ -142,7 +144,7 @@ Status: done. Code: `PriorityStreamer::check_depth`. Tests: depth 128 accepted, 
 
 1. Resolved (#760): the never-read `StreamerConfig::detect_semantics` and `priority_threshold` are removed.
 2. Resolved (#770): a child `Set` that an ancestor `Set` of at least the same priority already covers is no longer emitted (FR-003).
-3. Resolved (#626): a scalar root, or an object root with a key `JsonPath` cannot encode, is transmitted through a root `Set` patch at CRITICAL priority; the skeleton stays `null` for a scalar root.
+3. Resolved (#626, narrowed by #698): a scalar root is transmitted through a root `Set` patch at CRITICAL priority and its skeleton stays `null`. Every object key is addressable, so an object root needs no root `Set`.
 4. Resolved (#751): `PatchOperation` and its `Replace` and `Remove` are removed; patches use the `WirePatch` vocabulary.
 5. `Complete.checksum` is always `None`.
 6. Resolved: `docs/architecture/SPECIFICATION.md` sections 3-8 and 11 were rewritten to the shipped protocol (externally tagged enum, `$.a[0]` paths, ops `set|merge|append|append_str`); the former `@type` draft survives in git history only.

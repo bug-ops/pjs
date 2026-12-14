@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Specs: formal-verification requirements for JSON paths, patch planning, application and reconstruction
+
 ## [0.9.0] - 2026-12-07
 
 ### Security

@@ -110,7 +110,8 @@ Status: done. Note the construction paths are asymmetric: the variant `JsonData:
 ### FR-042-010 `JsonData` Eq/Hash/Display/size
 
 `JsonData` shall implement `Eq` and `Hash` (floats hash by bit pattern; objects hash with keys sorted) and `Display` (compact JSON-like; strings and keys are written between quotes without escaping). `memory_size()` shall return a rough estimate (strings counted at 2 bytes per byte).
-Status: done as built; see Open Questions for `Eq` with NaN and `Display` escaping.
+`JsonData` `==` is not the protocol equality of [[082-protocol-core-formal-model/spec|FR-082-001]]: it treats `-0.0` and `0.0` as equal and a directly constructed `Float(NAN)` as unequal to itself.
+Status: done as built; see Open Questions for `Eq` with NaN, the `±0.0` hash and `Display` escaping.
 
 ### FR-042-011 `JsonPath`
 
@@ -120,7 +121,18 @@ Text grammar: `path = "$" *( "." plain / "[" index "]" / "[" quoted "]" )`.
 - `plain`: non-empty, none of `.`, `[`, `]`; written as `.plain` (bytes identical to the former form).
 - `index`: `0` or `[1-9][0-9]*` (ASCII digits only); the closing `]` is required; a value above the native index type is an error (`usize`: 2^64-1 native, 2^32-1 on wasm32; JS client: `Number.MAX_SAFE_INTEGER`), so `append_index` always round-trips; indices above a bound are undefined in the cross-implementation contract.
 - `quoted`: a JSON string literal in `serde_json` canonical escaping, used if and only if the key is not plain.
-`Display` writes `[` + `serde_json::to_string(key)` + `]` for a non-plain key. `FromStr` scans the literal to its unescaped closing quote, decodes it, rejects it when re-encoding differs from the slice (non-canonical escapes) or when the key is plain, then requires `]`. Every accepted string re-renders identically and `Display` then `FromStr` is the identity for every path (proptest over arbitrary keys and indices); serde uses the same string, which is the wire format.
+
+Canonical escaping of a `quoted` literal (normative; plain keys are written raw and are not escaped, even when they contain `"`, `\` or control characters):
+
+| Character | Written as |
+|---|---|
+| `"` | `\"` |
+| `\` | `\\` |
+| U+0008, U+0009, U+000A, U+000C, U+000D | `\b`, `\t`, `\n`, `\f`, `\r` |
+| any other character below U+0020 | `\u00xx` with lowercase hex digits |
+| every other character | itself, unescaped |
+
+`Display` writes `[` + `serde_json::to_string(key)` + `]` for a non-plain key. `FromStr` scans the literal to its unescaped closing quote, decodes it, rejects it when re-encoding differs from the slice (non-canonical escapes) or when the key is plain, then requires `]`. The round-trip laws are FR-042-014; serde uses the same string, which is the wire format.
 Queries: `segments`, `depth`, `parent`, `last_segment`, `last_key` (skips trailing indices), `is_prefix_of` (strict prefix), `to_json_pointer()` (root is `""` per RFC 6901, `$[""]` is `"/"`; `~` is escaped as `~0` and `/` as `~1` in keys; `Key("0")` and `Index(0)` both render `/0`, as RFC 6901 has no key/index distinction).
 Status: done.
 
@@ -133,6 +145,20 @@ Status: done. No `DomainEvent` carries it since the never-emitted `BackpressureR
 
 `LargeUnsigned` shall be a newtype for integers in `i64::MAX + 1 ..= u64::MAX`: `TryFrom<u64>` succeeds only above `i64::MAX`, `get()` returns the `u64`.
 Status: done (#830).
+
+### FR-042-014 `JsonPath` round-trip laws
+
+Let `idxMax` be the largest native index (`2^64 - 1` on 64-bit targets, `2^32 - 1` on wasm32) and let a path be well-indexed when every `Index` segment is at most `idxMax`.
+
+- WHEN a well-indexed path is rendered and the text is parsed THE SYSTEM SHALL return the same path.
+- WHEN a text is accepted by the parser THE SYSTEM SHALL render the result byte-for-byte as that text, and the result SHALL be well-indexed.
+
+**Priority**: must
+**Formal**: algorithm
+**Formal target**: L1
+
+Planned level: L2 (first requirement to be proved). Model and statements: [[082-protocol-core-formal-model/spec|spec 082]].
+Status: done (behaviour; proptest in `tests/json_path_grammar_acceptance.rs`), formalization pending.
 
 ## Non-Functional Requirements
 
@@ -178,6 +204,7 @@ See FR text. Type inventory: `Priority`, `Id<T>`, `IdMarker`, `SessionMarker`, `
 
 - `Priority` scale: constants peak at 100 but the type allows up to 255, so values 101..=255 are "critical" by `is_critical()` and `to_percentage()` of `CRITICAL` is about 39.2. `from_percentage(100.0)` yields 255. The percent API therefore does not match the constants' scale.
 - `JsonData: Eq` is implemented manually while `PartialEq` is derived over `f64`; a directly constructed `Float(NAN)` is not equal to itself, breaking `Eq`. The public variant bypasses `float()`.
+- `Float(0.0) == Float(-0.0)` but their hashes differ (floats hash by bit pattern), which breaks the `Eq`/`Hash` contract.
 - `JsonData::Display` does not escape strings or keys, so its output is not valid JSON for values containing quotes, backslashes or control characters; `Frame::estimated_size` relies on its length only.
 - `From<serde_json::Value>` maps a number that is neither `i64` nor `f64` to `Float(0.0)` silently (reachable only with serde_json's `arbitrary_precision`).
 - `JsonData::set_path` uses `expect` on a key it just inserted (cannot fail, but is a panic site).
@@ -190,4 +217,5 @@ See FR text. Type inventory: `Priority`, `Id<T>`, `IdMarker`, `SessionMarker`, `
 - [[043-domain-schema-depth-guard-wire-encoding/spec|043 Schema, depth guard and wire encoding]]
 - [[044-domain-entities-events-priority-heuristic/spec|044 Entities, events, priority heuristic]]
 - [[019-jsondata-nan-handling/spec|019 NaN handling]]
+- [[082-protocol-core-formal-model/spec|082 Protocol core formal model]]
 - `docs/architecture/SPECIFICATION.md`, `docs/architecture/WASM_ROADMAP.md`

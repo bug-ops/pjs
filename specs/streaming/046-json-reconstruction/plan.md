@@ -23,11 +23,9 @@ flowchart LR
   Q --> PF[process_frame]
   PF -->|Skeleton| ST[current_state = data]
   PF -->|Patch| AP[apply_patch]
-  AP --> SET[set_at_path]
-  AP --> APP[append_at_path]
-  AP --> REM[remove_at_path]
-  SET --> GP[json_tree::resolve_mut]
-  APP --> GM[json_tree::resolve_mut]
+  AP -->|Set| SET[json_tree::set]
+  AP -->|Merge, Append, AppendStr| GM[json_tree::resolve_mut]
+  SET --> GM
   PF -->|Complete| DONE[is_complete = true]
 ```
 
@@ -42,8 +40,8 @@ Navigation walks `PathSegment::Key` through objects and `PathSegment::Index` thr
 | Function | Precondition | Postcondition | Notes |
 |---|---|---|---|
 | `process_all_frames` | none | queue empty on `Ok`; one result per frame | on `Err` earlier frames applied, failing frame consumed |
-| `set_at_path` (private) | parent exists | value stored or `Err` | root path replaces document |
-| `append_at_path` (private) | target is array | elements appended in order | |
+| `apply_patch` `Set` (crate-private) | parent exists | value stored or `Err` | root path replaces document |
+| `apply_patch` `Append` (crate-private) | target is array | elements appended in order | |
 | `progress` | none | in `[0.0, 1.0]`, `1.0` only when complete | estimate, not a measure of bytes |
 
 ## Testing strategy
