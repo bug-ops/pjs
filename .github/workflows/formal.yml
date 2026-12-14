@@ -1,77 +1,29 @@
+# Nightly differential run with more cases than on PRs; it also catches changes outside the
+# `formal` path filter of ci.yml, which holds the PR and push jobs.
 name: formal
 
 on:
-  pull_request:
-    # Keep in sync with the modules and sources listed in formal/trace.yaml.
-    paths: &paths
-      - "formal/**"
-      - ".github/workflows/formal.yml"
-      - "crates/pjs-domain/src/value_objects/json_data.rs"
-      - "crates/pjs-domain/src/value_objects/json_path.rs"
-      - "crates/pjs-domain/src/services/skeleton.rs"
-      - "crates/pjs-domain/src/services/patch_plan.rs"
-      - "crates/pjs-domain/src/entities/stream.rs"
-      - "crates/pjs-core/src/stream/patch.rs"
-      - "crates/pjs-core/src/stream/reconstruction.rs"
-      - "crates/pjs-core/src/json_tree.rs"
-      - "specs/domain/042-domain-crate-contract-and-value-objects/spec.md"
-      - "specs/domain/044-domain-entities-events-priority-heuristic/spec.md"
-      - "specs/streaming/046-json-reconstruction/spec.md"
-      - "specs/streaming/082-protocol-core-formal-model/spec.md"
-  push:
-    branches: [main]
-    paths: *paths
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
-env:
-  LEAN_VERSION: "4.36.0"
-  LEAN_SHA256: "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
 
 jobs:
-  formal-build:
-    name: formal-build
+  formal-diff:
+    name: formal-diff
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
-      # The release archive is checked by digest, so no elan installer script is run.
-      - name: Install Lean
-        run: |
-          test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$LEAN_VERSION"
-          cd "$RUNNER_TEMP"
-          curl --proto '=https' --tlsv1.2 -sSfL -o lean.tar.zst \
-            "https://github.com/leanprover/lean4/releases/download/v$LEAN_VERSION/lean-$LEAN_VERSION-linux.tar.zst"
-          echo "$LEAN_SHA256  lean.tar.zst" | sha256sum -c -
-          tar --zstd -xf lean.tar.zst
-          echo "$RUNNER_TEMP/lean-$LEAN_VERSION-linux/bin" >> "$GITHUB_PATH"
-
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - uses: ./.github/actions/formal-diff
         with:
-          python-version: "3.13"
-
-      - name: Install fast-yaml
-        run: |
-          echo "fastyaml-rs==0.8.0 --hash=sha256:63869ecc60e35d9ec0a8628ec987788668c255f60065a7c99851927702ba91d7" > "$RUNNER_TEMP/requirements.txt"
-          pip install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/requirements.txt"
-
-      # Capped at L0 until the L1 statements exist and are approved.
-      - name: Proof gate
-        run: bash formal/scripts/check-gate.sh --formal-dir formal --level L0 --emit-dir "$RUNNER_TEMP/formal-events"
-
-      - name: Upload gate event
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: formal-events
-          path: ${{ runner.temp }}/formal-events
-          if-no-files-found: ignore
+          cases: "20000"

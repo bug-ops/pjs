@@ -171,6 +171,7 @@ Approved by the user; the source is the plan "Lean verification in pjs" (Phase 0
 7. `PriorityStreamer::analyze` is excluded, although the plan puts `stream` priority in scope.
 8. Limits (plan candidate 5) cover depth only, not frame size.
 9. "The skeleton is always first" is checked at L0 only, not stated as a theorem.
+10. Approved on 2026-12-14: `formal-build` and `formal-diff` are jobs of `ci.yml` under a `formal` changes filter and part of `CI Success`, so both are required without a ruleset change; `formal.yml` holds only the nightly differential run ([[078-ci-pipeline/spec|078]] FR-019).
 
 ## Formalization Limit
 
@@ -202,6 +203,7 @@ Trace modules are whole files. From Phase 3 on, any change to `entities/stream.r
 
 ## See Also
 
+- [[082-protocol-core-formal-model/phase1-gate-report|Phase 1 gate report]]
 - [[042-domain-crate-contract-and-value-objects/spec|042 value objects and paths]]
 - [[044-domain-entities-events-priority-heuristic/spec|044 plan and framing]]
 - [[046-json-reconstruction/spec|046 reconstruction]]

@@ -161,6 +161,10 @@ Recorded during implementation; where they differ from sections 2, 5, 7 and 12, 
 |---|---|---|
 | Harness test location | conversion proptest in `src/lib.rs`, run by the normal `--lib` job (sections 2, 5, 7) | tests in `crates/pjs-formal-tests/tests/`, run by a dedicated `ci.yml` step `cargo test -p pjs-formal-tests`; `--lib --bins` runs do not include them |
 | Strict decode | `decode` returns `Ok` or a typed error (section 12) | `decode` also rejects non-canonical tagged input (number token or member order that would not re-encode identically) |
+| CI layout (approved by the user, 2026-12-14) | new workflow `formal.yml` holds `formal-build` and `formal-diff` (sections 2, 5) | both jobs are in `ci.yml` under a `formal` changes filter and in `CI Success`; `formal.yml` is the nightly run only |
+| `formal-diff` triggers | PRs and nightly (section 7) | `ci.yml`: pull requests and merge queue matching the filter, not push to `main`, 2048 cases; `formal.yml`: nightly, 20000 cases; `formal-build` also runs on push to `main`; both run on manual dispatch, neither on the weekly `ci.yml` schedule |
+| Filter paths | `formal/**` and traced modules (section 5) | also the harness crate, other sources the oracle comparison depends on, manifests, lock file, toolchain, `.cargo`, the workflows, the setup actions and the four traced specs |
+| Shared steps | not planned | composite actions `.github/actions/setup-lean` and `.github/actions/formal-diff` |
 
 ## Formal Requirements
 
