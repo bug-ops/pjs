@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Lean models of the `Set` patch, patch planner, ordering and reconstruction, with differential tests against the Rust code (#936)
 - CI jobs for the Lean proof gate and the differential tests against the Lean oracle, on pull requests and nightly (#937)
 - Lean theorem statements for path addressing, patch planning, patch order and reconstruction, approved and checked by the proof gate (not yet proved) (#940)
-- Lean proofs of those statements: path addressing, patch planning, patch order and reconstruction are now proved for the model
+- Lean proofs of those statements: path addressing, patch planning, patch order and reconstruction are now proved for the model (#944)
 
 ### Changed
 
