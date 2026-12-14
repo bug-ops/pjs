@@ -1,0 +1,20 @@
+name: Setup Lean
+description: Install the Lean release pinned in formal/lean-toolchain from its digest-checked archive (Linux x86_64 runners). Requires the repository to be checked out first.
+runs:
+  using: composite
+  steps:
+    # The release archive is checked by digest, so no elan installer script is run.
+    - name: Install Lean
+      shell: bash
+      env:
+        LEAN_VERSION: "4.36.0"
+        LEAN_SHA256: "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb"
+      # The added PATH entry is built from constants and RUNNER_TEMP only.
+      run: | # zizmor: ignore[github-env]
+        test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$LEAN_VERSION"
+        cd "$RUNNER_TEMP"
+        curl --proto '=https' --tlsv1.2 -sSfL -o lean.tar.zst \
+          "https://github.com/leanprover/lean4/releases/download/v$LEAN_VERSION/lean-$LEAN_VERSION-linux.tar.zst"
+        echo "$LEAN_SHA256  lean.tar.zst" | sha256sum -c -
+        tar --zstd -xf lean.tar.zst
+        echo "$RUNNER_TEMP/lean-$LEAN_VERSION-linux/bin" >> "$GITHUB_PATH"

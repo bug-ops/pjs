@@ -1,0 +1,38 @@
+name: Formal differential tests
+description: Build the Lean oracle and compare the Rust implementation with it. Requires the repository to be checked out first.
+inputs:
+  cases:
+    description: Proptest case count per property (PROPTEST_CASES)
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-lean
+
+    - name: Cache Lean build
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: formal/.lake
+        key: lake-${{ runner.os }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml', 'formal/lake-manifest.json', 'formal/*.lean', 'formal/Pjs/**/*.lean') }}
+        restore-keys: |
+          lake-${{ runner.os }}-
+
+    - name: Build the Lean oracle
+      shell: bash
+      working-directory: formal
+      run: lake build oracle
+
+    - uses: ./.github/actions/setup-rust
+
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        shared-key: "formal-diff"
+        cache-on-failure: true
+
+    - name: Differential tests
+      env:
+        RUSTFLAGS: "-D warnings"
+        FORMAL_ORACLE: ${{ github.workspace }}/formal/.lake/build/bin/oracle
+        PROPTEST_CASES: ${{ inputs.cases }}
+      shell: bash
+      run: cargo test --locked -p pjs-formal-tests --test oracle_diff -- --ignored

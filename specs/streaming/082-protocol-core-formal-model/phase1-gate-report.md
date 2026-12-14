@@ -1,0 +1,108 @@
+---
+aliases:
+  - Phase 1 Gate Report
+tags:
+  - sdd
+  - formal-verification
+  - lean
+  - report
+created: 2026-12-14
+status: draft
+related:
+  - "[[082-protocol-core-formal-model/spec]]"
+  - "[[082-protocol-core-formal-model/plan]]"
+  - "[[082-protocol-core-formal-model/tasks]]"
+---
+
+# Phase 1 Gate Report: Protocol Core Formal Model
+
+[[082-protocol-core-formal-model/spec|spec]] | [[082-protocol-core-formal-model/plan|plan]] | [[082-protocol-core-formal-model/tasks|tasks]]
+
+> [!info] Scope
+> Phase 1 is L0 only: an executable Lean model compared with the Rust code. No theorem is stated or proved, and no statement approval exists.
+
+## Gate Output
+
+`bash formal/scripts/check-gate.sh --level L0`, local run on branch `feat/issue-927/formal-ci`, exit 0:
+
+```
+proof_checked: 6 requirements, 0 checks, 0 proved, sorry_count 0
+```
+
+## Oracle Results
+
+| Run (local, 2026-12-14) | Result | Time |
+|---|---|---|
+| `PROPTEST_CASES=2048` | 12 passed, 0 divergences | 12.5 s; 10.4 s on rerun |
+| `PROPTEST_CASES=20000` (per op) | 12 passed, 0 divergences | 110 s; 103 s on rerun |
+
+No `oracle_divergence_found` event exists under `formal/events/`.
+
+## CI
+
+`formal-build` and `formal-diff` are jobs of `ci.yml` under the `formal` changes filter and part of `CI Success`, so both are required; `formal.yml` runs only the nightly differential (user decision, 2026-12-14).
+
+| Job | Observed |
+|---|---|
+| `formal-build`, earlier `formal.yml` layout | success in 30 s (PR #936), 28 s (PR #934), 27 s (push to `main`) |
+| `formal-build` in `ci.yml` | not yet run on GitHub |
+| `formal-diff` in `ci.yml` | not yet run on GitHub |
+| nightly `formal-diff` in `formal.yml` | not yet run; the schedule starts after merge |
+
+## Harness Defects Found by Review
+
+All fixed before this report.
+
+| Defect | Effect |
+|---|---|
+| Escape rows `\b` and `\f` were never generated | a model without them passed 20000 cases |
+| `decode` accepted non-canonical input | different tagged values decoded to the same value |
+| A dead oracle process panicked inside the property | reported as a Rust/model divergence with a wrong minimal input |
+| Coverage requirements depended on the random seed | a run at 64 or 128 cases could fail on an unreached branch; now met by fixed witnesses |
+
+## Repository Issues Filed During the Formal Work
+
+Found by the model work or by its reviews.
+
+| Issue | Subject | State on 2026-12-14 |
+|---|---|---|
+| #920 | equal-priority patches ordered by `HashMap` iteration | closed by #931 |
+| #921 | `JsonData` `Eq` and `Hash` disagree | open |
+| #922 | `JsonData` `Display` does not escape strings and keys | open |
+| #923 | `create_patch_frames` with `max_frames` 0 drops every patch | open |
+| #924 | `PriorityStreamer` keeps its own skeleton transform | open |
+| #925 | TypeScript `JsonReconstructor` differs from the Rust applier | open |
+| #928 | labeler and Dependabot auto-merge workflows fail at startup | open |
+| #930 | key sort cost on wide objects, introduced by the #920 fix | open |
+| #932 | post-quantum gap: `github.com` downloads use classical key exchange | open |
+| #933 | test and bench files suppress `expect_used`/`unwrap_used` file-wide | open |
+
+## Size and Cost
+
+| Item | Lines |
+|---|---|
+| Lean models (`formal/Pjs/Model/`) | 420 |
+| `formal/Oracle.lean` | 211 |
+| Harness (`crates/pjs-formal-tests`, Rust, tests included) | about 2100 |
+
+- `Path.lean` is 106 non-blank, non-comment lines against about 103 such lines of `Display`/`FromStr` in `json_path.rs`: the path model is not shorter.
+- Non-blank, non-comment lines, approximate: `Patch.lean` 43 against 44 in `json_tree.rs`; `Order.lean` and `Plan.lean` 102 against 152 in `skeleton.rs` and `patch_plan.rs`, plus the chunking and framing in `entities/stream.rs`.
+- Wall time for PRs (a) to (c): about 2 h on 2026-12-14, excluding Phase 0 and T001 (figure from the team lead).
+- Token cost: not measured.
+
+## Open Items for Phase 2
+
+- `Value` derives `BEq`, not `DecidableEq`; to be decided before statements about values (comment on #927).
+- `pathLt` and `Segment.lt` are unused at L0. The FR-044-027 order is asserted on Rust output by the harness (`check_patch_order_and_admission`), not through the model's definition.
+- `formal-diff` has no GitHub run yet, and neither job has run from the `ci.yml` layout (T010).
+
+## Assessment
+
+> [!note] Assessment, not a measured fact
+> Against the go/no-go criteria of [[082-protocol-core-formal-model/plan|plan]] section 9: "every divergence is resolved" holds (none found); "the model is clearly shorter than the Rust code" holds only in part (not for paths, about equal for `Set`); "the oracle is stable in CI" cannot be judged until `formal-diff` has run on GitHub.
+
+## See Also
+
+- [[082-protocol-core-formal-model/spec|spec]]
+- [[082-protocol-core-formal-model/tasks|tasks]]
+- [[MOC-specs]]

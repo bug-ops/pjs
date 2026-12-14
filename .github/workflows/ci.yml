@@ -44,8 +44,8 @@ concurrency:
 jobs:
   # ── Tier 0: path detection ────────────────────────────────────────────────
   # Detects which parts of the codebase changed so downstream jobs can be
-  # conditionally skipped.  On push/schedule/workflow_dispatch every filter
-  # evaluates to true so nothing is skipped.
+  # conditionally skipped.  Most jobs also run on push/schedule/workflow_dispatch
+  # whatever the filters say; see each job's `if`.
   changes:
     name: Detect changed paths
     runs-on: ubuntu-latest
@@ -57,6 +57,7 @@ jobs:
       wasm: ${{ steps.filter.outputs.wasm }}
       js:   ${{ steps.filter.outputs.js }}
       bench: ${{ steps.filter.outputs.bench }}
+      formal: ${{ steps.filter.outputs.formal }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
@@ -97,6 +98,40 @@ jobs:
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
               - '.github/workflows/ci.yml'
+            # Keep in sync with the modules and sources listed in formal/trace.yaml, and with
+            # every other file that changes what the oracle compares.
+            formal:
+              - 'formal/**'
+              - 'crates/pjs-formal-tests/**'
+              - '.github/workflows/ci.yml'
+              - '.github/workflows/formal.yml'
+              - '.github/actions/setup-lean/**'
+              - '.github/actions/setup-rust/**'
+              - '.github/actions/formal-diff/**'
+              - 'Cargo.toml'
+              - 'Cargo.lock'
+              - 'rust-toolchain.toml'
+              - '.cargo/**'
+              - 'crates/pjs-domain/Cargo.toml'
+              - 'crates/pjs-domain/src/clock.rs'
+              - 'crates/pjs-domain/src/entities/frame.rs'
+              - 'crates/pjs-domain/src/entities/stream.rs'
+              - 'crates/pjs-domain/src/services/patch_plan.rs'
+              - 'crates/pjs-domain/src/services/priority.rs'
+              - 'crates/pjs-domain/src/services/skeleton.rs'
+              - 'crates/pjs-domain/src/value_objects/json_data.rs'
+              - 'crates/pjs-domain/src/value_objects/json_path.rs'
+              - 'crates/pjs-domain/src/value_objects/priority.rs'
+              - 'crates/pjs-core/Cargo.toml'
+              - 'crates/pjs-core/src/error.rs'
+              - 'crates/pjs-core/src/json_tree.rs'
+              - 'crates/pjs-core/src/stream/patch.rs'
+              - 'crates/pjs-core/src/stream/priority.rs'
+              - 'crates/pjs-core/src/stream/reconstruction.rs'
+              - 'specs/domain/042-domain-crate-contract-and-value-objects/spec.md'
+              - 'specs/domain/044-domain-entities-events-priority-heuristic/spec.md'
+              - 'specs/streaming/046-json-reconstruction/spec.md'
+              - 'specs/streaming/082-protocol-core-formal-model/spec.md'
 
   # ── Tier 1: entry gate ───────────────────────────────────────────────────
   # fmt + clippy gate.  Skipped when only JS files changed.
@@ -1053,6 +1088,71 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+  # ── Formal model (spec 082) ──────────────────────────────────────────────
+  # The nightly differential run with more cases is in formal.yml.
+  formal-build:
+    name: formal-build
+    needs: [changes]
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (needs.changes.outputs.formal == 'true' && github.event_name != 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A module listed in the trace only would otherwise be compared by the nightly run only.
+      - name: Check that the formal path filter covers the trace
+        run: |
+          grep -oE '(crates|specs)/[^],[:space:]]+\.(rs|md)' formal/trace.yaml | sort -u | while read -r path; do
+            grep -qF -- "- '$path'" .github/workflows/ci.yml ||
+              { echo "::error::$path of formal/trace.yaml is not in the formal filter of ci.yml"; exit 1; }
+          done
+
+      - uses: ./.github/actions/setup-lean
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.13"
+
+      - name: Install fast-yaml
+        run: |
+          echo "fastyaml-rs==0.8.0 --hash=sha256:63869ecc60e35d9ec0a8628ec987788668c255f60065a7c99851927702ba91d7" > "$RUNNER_TEMP/requirements.txt"
+          pip install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/requirements.txt"
+
+      # Capped at L0 until the L1 statements exist and are approved.
+      - name: Proof gate
+        run: bash formal/scripts/check-gate.sh --formal-dir formal --level L0 --emit-dir "$RUNNER_TEMP/formal-events"
+
+      - name: Upload gate event
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: formal-events
+          path: ${{ runner.temp }}/formal-events
+          if-no-files-found: ignore
+
+  formal-diff:
+    name: formal-diff
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [changes]
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (needs.changes.outputs.formal == 'true' &&
+        (github.event_name == 'pull_request' || github.event_name == 'merge_group'))
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/formal-diff
+        with:
+          cases: "2048"
+
   # ── Security (independent, no Rust build required) ────────────────────────
   security-osv:
     name: OSV Security Scan
@@ -1177,6 +1277,8 @@ jobs:
       - security-osv
       - security-deny
       - js-client-test
+      - formal-build
+      - formal-diff
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -1189,6 +1291,7 @@ jobs:
               exit 1
             fi
           }
+          check changes                   "${{ needs.changes.result }}"
           check quality                   "${{ needs.quality.result }}"
           check fuzz                      "${{ needs.fuzz.result }}"
           check build                     "${{ needs.build.result }}"
@@ -1209,4 +1312,6 @@ jobs:
           check security-osv              "${{ needs.security-osv.result }}"
           check security-deny             "${{ needs.security-deny.result }}"
           check js-client-test            "${{ needs.js-client-test.result }}"
+          check formal-build              "${{ needs.formal-build.result }}"
+          check formal-diff               "${{ needs.formal-diff.result }}"
           echo "All required jobs passed or were skipped."

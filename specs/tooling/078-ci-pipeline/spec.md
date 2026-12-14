@@ -21,6 +21,7 @@ code:
   - .github/workflows/ci.yml
   - .github/workflows/dependabot-automerge.yml
   - .github/workflows/labeler.yml
+  - .github/workflows/formal.yml
   - .github/dependabot.yml
   - .github/codecov.yml
   - .github/labeler.yml
@@ -55,7 +56,7 @@ CI shall run on push and pull_request to `main`/`develop`, on `merge_group` for 
 Status: done.
 
 ### FR-002 Change detection
-Job `changes` (dorny/paths-filter) shall output `rust` (core, domain, wasm, demo, bench, fuzz, root Cargo files, toolchain, `.cargo`, the workflow), `wasm` (wasm, domain, core, root Cargo files, toolchain, workflow) and `js` (`crates/pjs-js-client/**`, workflow). Downstream jobs run when their output is true, or on push, schedule or manual dispatch.
+Job `changes` (dorny/paths-filter) shall output `rust` (core, domain, wasm, demo, bench, fuzz, root Cargo files, toolchain, `.cargo`, the workflow), `wasm` (wasm, domain, core, root Cargo files, toolchain, workflow), `js` (`crates/pjs-js-client/**`, workflow) and `formal` (`formal/**`, the harness crate, the sources and specs the oracle comparison depends on, manifests, toolchain, `.cargo`, the workflows and setup actions). Downstream jobs run when their output is true, or on push, schedule or manual dispatch; the formal jobs follow FR-019.
 Status: done.
 
 ### FR-003 Rust quality gate
@@ -99,7 +100,7 @@ Job `feature-matrix` (default stable toolchain, `cargo-hack`) shall run `cargo h
 Status: done.
 
 ### FR-011 Required-status aggregator
-Job `ci-success` (`if: always()`) shall fail when any of quality, feature-matrix, msrv, miri, fuzz, build, test, doctest, docs, wasm-native-tests, wasm-bindgen-tests, coverage, wasm-build, wasm-bundle-size, wasm-node-example, wasm-types-drift, wasm-package-validation, security-osv, security-deny, js-client-test finished `failure` or `cancelled`; skipped counts as pass. `fuzz-explore` is not part of it.
+Job `ci-success` (`if: always()`) shall fail when any of quality, feature-matrix, msrv, miri, fuzz, build, test, doctest, docs, wasm-native-tests, wasm-bindgen-tests, coverage, wasm-build, wasm-bundle-size, wasm-node-example, wasm-types-drift, wasm-package-validation, security-osv, security-deny, js-client-test, changes, formal-build, formal-diff finished `failure` or `cancelled`; skipped counts as pass. `fuzz-explore` is not part of it.
 Status: done.
 
 ### FR-012 Toolchain and compile flags
@@ -123,6 +124,10 @@ Status: done.
 `.gitignore` shall exclude `.env`, `.env.*` (with `!.env.example`), `*.pem`, `*.key`, `*.p12`, `*.pfx` and `secrets/`; `.gitleaks.toml` shall extend the default gitleaks rules and allowlist the RFC 6455 sample nonce `dGhlIHNhbXBsZSBub25jZQ==` used by the handshake tests (#697). No gitleaks CI job exists.
 Status: done.
 
+### FR-019 Formal model jobs
+Job `formal-build` shall run the Lean proof gate (`check-gate.sh --level L0`) when `formal` changed (pull_request, merge_group, push) and on manual dispatch. Job `formal-diff` shall run the differential tests of [[082-protocol-core-formal-model/spec|spec 082]] with 2048 cases when `formal` changed on pull_request or merge_group, and on manual dispatch. Neither runs on the weekly schedule. `formal.yml` shall run the differential tests nightly (`23 2 * * *`) with 20000 cases through the same composite action `.github/actions/formal-diff`; both install Lean through `.github/actions/setup-lean`.
+Status: implemented; not yet run on GitHub.
+
 ## Non-Functional Requirements
 
 - NFR-PERF-001: `quality` 20 min, `build` 45 min, `test` 30 min, `coverage` 30 min, `fuzz` 30 min timeouts.
@@ -132,7 +137,7 @@ Status: done.
 
 ## Data Model
 
-Job graph: `changes` -> {`quality`, `feature-matrix`, `fuzz`, `build`, `doctest`, `docs`, `wasm-native-tests`, `wasm-bindgen-tests`, `coverage`, `wasm-build`}; `build`+`quality` -> `test`; `wasm-build` -> {`wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation`, `js-client-test`}; `changes` -> `miri`; independent: `msrv`, `security-osv`, `security-deny`, `fuzz-explore`; all required -> `ci-success`.
+Job graph: `changes` -> {`quality`, `feature-matrix`, `fuzz`, `build`, `doctest`, `docs`, `wasm-native-tests`, `wasm-bindgen-tests`, `coverage`, `wasm-build`}; `build`+`quality` -> `test`; `wasm-build` -> {`wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation`, `js-client-test`}; `changes` -> {`miri`, `formal-build`, `formal-diff`}; independent: `msrv`, `security-osv`, `security-deny`, `fuzz-explore`; all required -> `ci-success`.
 
 ## Edge Cases and Errors
 
