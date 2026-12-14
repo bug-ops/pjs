@@ -20,7 +20,7 @@ related:
 
 ## Progress
 
-- [ ] T001: Deterministic patch order (separate PR)
+- [x] T001: Deterministic patch order (separate PR)
 - [ ] T002: `formal/` scaffold and trace
 - [ ] T003: Formalize FR-042-014, L0 model
 - [ ] T004: Harness crate and path differential tests
@@ -55,10 +55,10 @@ graph TD
 **Context**: `plan_patches` orders equal priorities by `HashMap` iteration. The oracle compares exact order, so this fix is a prerequisite and ships as its own PR closing #920.
 **Spec reference**: [[044-domain-entities-events-priority-heuristic/spec|FR-044-027]]
 **Acceptance criteria**:
-- [ ] Equal inputs give identical patch order; order is priority descending, then path ascending by UTF-8 key bytes
-- [ ] Test with several equal-priority members, including keys that differ only in case or contain `.`
-- [ ] `pjs-bench` shows no regression above 10%
-- [ ] CHANGELOG entry; FR-044-027 status and spec 044 status updated by the sdd agent
+- [x] Equal inputs give identical patch order; order is priority descending, then path ascending by UTF-8 key bytes
+- [x] Test with several equal-priority members, including keys that differ only in case or contain `.`
+- [x] `pjs-bench` shows no regression above 10%
+- [x] CHANGELOG entry; FR-044-027 status and spec 044 status updated by the sdd agent
 **Dependencies**: none
 **Files**: `crates/pjs-domain/src/services/patch_plan.rs`, `CHANGELOG.md`
 **Complexity**: low
