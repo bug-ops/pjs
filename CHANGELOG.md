@@ -12,7 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Lean 4 model of JSON values and paths with an oracle, and the `pjs-formal-tests` differential harness (#934)
-- Lean models of the `Set` patch, patch planner, ordering and reconstruction, with differential tests against the Rust code
+- Lean models of the `Set` patch, patch planner, ordering and reconstruction, with differential tests against the Rust code (#936)
 
 ### Changed
 
