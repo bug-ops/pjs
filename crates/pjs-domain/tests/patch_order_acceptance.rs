@@ -74,6 +74,31 @@ fn plan_patches_equal_priority_siblings_are_ordered_by_utf8_key_bytes() {
 }
 
 #[test]
+fn plan_patches_keys_sharing_a_16_byte_prefix_are_ordered_by_full_key() {
+    let keys = [
+        "",
+        "\0",
+        "a",
+        "a\0",
+        "a\0\0",
+        "customer_address",
+        "customer_address\0",
+        "customer_address_line1",
+        "customer_address_line10",
+        "customer_address_line2",
+        "customer_address_line3",
+        "\u{ffff}",
+        "\u{10000}",
+    ];
+
+    let patches = planned(&flat_object(&keys), &PriorityHeuristicConfig::default());
+
+    assert_single_priority(&patches);
+    let want: Vec<Vec<String>> = keys.iter().map(|k| vec![(*k).to_owned()]).collect();
+    assert_eq!(paths(&patches), want);
+}
+
+#[test]
 fn plan_patches_equal_inputs_give_identical_plans() {
     let data = flat_object(&SORTED_KEYS);
     let heuristic = PriorityHeuristicConfig::default();
