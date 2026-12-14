@@ -1,0 +1,21 @@
+name = "pjsExtracted"
+defaultTargets = ["PjsExtracted"]
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+# Mathlib arrives only through Aeneas, so it stays out of the formal/ package (formal-build).
+[[require]]
+name = "pjs"
+path = ".."
+
+# Unpacked from the release archive pinned in tools.toml by scripts/fetch-tools.sh.
+[[require]]
+name = "aeneas"
+path = ".lake/aeneas/backends/lean"
+
+[[lean_lib]]
+name = "PjsExtracted"
+roots = ["PjsExtracted", "Generated", "External", "Spec", "Proofs"]
+globs = ["PjsExtracted", "Generated.+", "External.+", "Spec.+", "Proofs.+"]

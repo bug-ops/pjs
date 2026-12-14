@@ -1,0 +1,9 @@
+event: l3_statements_approved
+id: evt-2026-12-14T23-00-49Z-l3_statements_approved
+created: "2026-12-14T23:00:49Z"
+approved_by: "Andrei G."
+method: ask-user-question
+previous_approval: null
+files: [External/FunsExternal.lean, External/TypesExternal.lean, Spec/SetRefines.lean, Spec/Witnesses.lean]
+l3_statements_sha256: "5c57e1703b4527175e2867dcfcab8c97eb4413da515cd3100073ee4e66d68c5f"
+l2_statements_sha256: "2f2b3c919afe7df49bd13730f07478578da50d2f8cdd642170af6b8962348cb3"

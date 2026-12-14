@@ -223,6 +223,64 @@ The user approved the 15 statements on 2026-12-14 (`formal/events/evt-2026-12-14
 
 **Decision: go**, by the user on 2026-12-14, who chose to run Phases 2, 3 and 4 (before the Phase 2 results) and then approved the statements. The user's statement review took about 6 minutes.
 
+## Phase 4a: L3 Extraction
+
+Delta: [[082-protocol-core-formal-model/changes/archive/2026-12-15-phase-4a-l3|Phase 4a delta]] (FR-082-004, trusted base, deviations 11 to 15). Issue #945.
+
+### Gate from Phase 3 to 4
+
+| Entry criterion (pilot plan) | Status when Phase 4 was started |
+|---|---|
+| A proof has survived a toolchain update | not met |
+| A trial extraction has been run | not met when #945 was filed; run afterwards, during Phase 4 design (builds after rewriting `?`/`ok_or` into `match`) |
+
+The entry criteria were not met and the user chose to proceed. The architect's last recommendation was **no-go** (stop after Phase 3 and record the trial extraction as the gate measurement), with the narrowed L3 as the fallback if L3 data was still wanted; the user took that fallback. The toolchain criterion is still not met.
+
+**4b** (the proof of `set_refines`, estimated at 400 to 800 lines) is not scheduled: the user decides after the benchmark gate (T026). Before 4b the `run_cmd` macro bypass of `check-axioms.sh` MUST be closed (same class as #942; see [[082-protocol-core-formal-model/spec#Known Risk|spec]]).
+
+### Architecture
+
+```mermaid
+flowchart LR
+  R[pjson_rs::json_tree::set] -->|Charon, Aeneas| G[Generated]
+  G --> S[Spec: setRefines]
+  E[External: trusted models] --> G
+  M[formal/Pjs/Model] --> S
+  S --> P[Proofs: stub]
+```
+
+`formal/Extracted/` is a separate Lake package that requires `formal/` by path and the Aeneas library from the pinned release archive. `tools.toml` is the only source of the Aeneas tag, archive digests and nightly Rust version. The only production change is the body of `resolve_mut` and `set`; signatures, errors and behaviour are unchanged.
+
+| Script | Role |
+|---|---|
+| `fetch-tools.sh` | download the pinned archive, verify SHA-256 before unpacking, fail if the asset is gone |
+| `extract.sh` | reject `preserve_order`, extract, normalize `Source:` lines, fail on drift |
+| `check-approval.sh` | L3 and L2 digests match the latest approval record; records are append-only; symlinks are rejected |
+| `check-axioms.sh` | every L3 declaration uses kernel axioms only; `set_refines` may also use `sorryAx` and its type must be `setRefines` |
+| `test-gates.sh` | negative tests: `approval` and `axioms` suites, each tampering rejected for its own reason |
+
+### CI
+
+- `formal-build` (`ci.yml`) also runs `check-approval.sh`, which needs full history and no Lean, then `test-gates.sh approval`; `formal-extract` runs `test-gates.sh axioms` after `check-axioms.sh`.
+- `formal-extract` is a new pull request job under its own path filter and a nightly job in `formal.yml`; actions pinned by SHA, Mathlib not stored in `actions/cache`.
+- The path filter covers sources only (user, 2026-12-14): `json_tree.rs`, `error.rs`, `json_path.rs`, `formal/Extracted/**`, `formal/Pjs/Model.lean`, `formal/Pjs/Model/**`, `formal/lean-toolchain` and the workflow and action files. `Cargo.lock` and manifests are left out; the nightly run covers dependency drift.
+
+### Benchmark gate
+
+`client_apply_patches` groups `set_keys`, `merge_entries`, `append_values`, `append_str_chunks`, `client_apply_frame`, baseline on `main` against the branch with `--cfg pjs_bench`. A deviation above 5% counts only if it repeats; above 10% on a repeat is a stop condition. `simple_throughput` is a control.
+
+**Result** (2026-12-14): passed. All 15 cases, 6 alternating rounds, minimum before and after within -2.3% to +1.6%; no repeated deviation above 5%, no stop condition. **4b** is still the user's decision.
+
+### Risks
+
+| Risk | Mitigation |
+|---|---|
+| Aeneas exists only as nightlies and its API moves | tag and digests pinned; missing asset fails loudly |
+| `Extracted` holds back a Lean bump | `formal/` leads, `Extracted` follows |
+| Mathlib cache `.olean` not re-verified | accepted, see the delta Known Risk |
+| Trusted models are wrong | human approval; small documented contracts, not the algorithm of the model |
+| Rewrite regresses client patch application | benchmark gate |
+
 ## See Also
 
 - [[082-protocol-core-formal-model/spec|spec]]
