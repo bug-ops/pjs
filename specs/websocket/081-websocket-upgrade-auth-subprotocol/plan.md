@@ -26,5 +26,5 @@ related:
 
 ## Deviations
 
-- Public error and handle types not named in the plan: `TicketIssueError`, `TicketTtlOutOfRange`, `QuotaExceedsCapacity`, `IssuedTicket`, `WsTicket`, `RejectAll`, `RejectService`, `WsTicketService`, `WsTicketStore::with_clock`, `SecretTokenError`, `ConnectError`, `TrustRootsError`.
+- Public error and handle types not named in the plan: `TicketIssueError`, `TicketTtlOutOfRange`, `QuotaExceedsCapacity`, `IssuedTicket`, `WsTicket`, `RejectAll`, `RejectService`, `WsTicketService`, `SecretTokenError`, `ConnectError`, `TrustRootsError`.
 - `Cache-Control: no-store` on the ticket response (architect approved).

@@ -33,7 +33,7 @@ fn value_shape_from_json_data_maps_strings_by_byte_length_and_containers_by_coun
         JsonData::Null,
         JsonData::Bool(true),
         JsonData::Integer(7),
-        JsonData::Float(1.5),
+        JsonData::float(1.5).unwrap(),
     ] {
         assert_eq!(ValueShape::from(&scalar), ValueShape::Scalar, "{scalar:?}");
     }

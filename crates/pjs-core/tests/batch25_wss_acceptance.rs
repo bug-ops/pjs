@@ -12,13 +12,16 @@ use std::{sync::Arc, time::Duration};
 
 use futures::StreamExt;
 use pjson_rs::infrastructure::{
-    ConnectTimeout, CustomRoots, PjsWebSocketClient, TrustRoots,
-    websocket::client::WebSocketClientConfig,
+    ConnectTimeout, CustomRoots, KeyExchange, PjsWebSocketClient, TrustRoots,
+    websocket::{ConnectError, client::WebSocketClientConfig},
 };
-use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+use rcgen::{
+    BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, PKCS_ECDSA_P256_SHA256,
+    PKCS_ML_DSA_44, PKCS_ML_DSA_65, PKCS_ML_DSA_87, SignatureAlgorithm,
+};
 use rustls::{
-    ServerConfig,
-    crypto::{CryptoProvider, aws_lc_rs},
+    AlertDescription, ServerConfig,
+    crypto::{CryptoProvider, SupportedKxGroup, aws_lc_rs},
     pki_types::PrivateKeyDer,
     version::TLS13,
 };
@@ -32,28 +35,40 @@ use tokio_tungstenite::tungstenite::{
 struct Ca {
     pem: String,
     issuer: Issuer<'static, KeyPair>,
+    algorithm: &'static SignatureAlgorithm,
 }
 
 fn ca() -> Ca {
-    let key = KeyPair::generate().expect("key");
+    ca_for(&PKCS_ECDSA_P256_SHA256)
+}
+
+fn ca_for(algorithm: &'static SignatureAlgorithm) -> Ca {
+    let key = KeyPair::generate_for(algorithm).expect("key");
     let mut params = CertificateParams::new(Vec::new()).expect("params");
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let pem = params.self_signed(&key).expect("ca").pem();
     Ca {
         pem,
         issuer: Issuer::new(params, key),
+        algorithm,
     }
 }
 
 /// A TLS server that only speaks TLS 1.3 with the hybrid group.
 async fn spawn_server(ca: &Ca) -> String {
-    let key = KeyPair::generate().expect("key");
+    spawn_server_with(ca, vec![aws_lc_rs::kx_group::X25519MLKEM768]).await
+}
+
+/// A TLS 1.3 server that offers exactly `kx_groups`; its leaf key uses the
+/// algorithm of `ca`.
+async fn spawn_server_with(ca: &Ca, kx_groups: Vec<&'static dyn SupportedKxGroup>) -> String {
+    let key = KeyPair::generate_for(ca.algorithm).expect("key");
     let cert = CertificateParams::new(vec!["localhost".to_owned()])
         .expect("params")
         .signed_by(&key, &ca.issuer)
         .expect("leaf");
     let provider = CryptoProvider {
-        kx_groups: vec![aws_lc_rs::kx_group::X25519MLKEM768],
+        kx_groups,
         ..aws_lc_rs::default_provider()
     };
     let config = ServerConfig::builder_with_provider(Arc::new(provider))
@@ -114,6 +129,73 @@ async fn test_wss_with_private_ca_connects_using_the_hybrid_group() {
         .await
         .expect("the server closes the connection")
         .expect("connects");
+}
+
+#[tokio::test]
+async fn test_ml_dsa_certificate_chains_connect_under_custom_roots() {
+    for algorithm in [&PKCS_ML_DSA_44, &PKCS_ML_DSA_65, &PKCS_ML_DSA_87] {
+        let ca = ca_for(algorithm);
+        let url = spawn_server(&ca).await;
+
+        let client = trusting(&url, &ca).with_key_exchange(KeyExchange::RequirePostQuantum);
+
+        timeout(Duration::from_secs(5), client.connect())
+            .await
+            .expect("the server closes the connection")
+            .expect("connects over an ML-DSA chain");
+    }
+}
+
+#[tokio::test]
+async fn test_prefer_mode_still_connects_to_a_classical_only_server() {
+    let ca = ca();
+    let url = spawn_server_with(&ca, vec![aws_lc_rs::kx_group::X25519]).await;
+
+    let client = trusting(&url, &ca);
+
+    timeout(Duration::from_secs(5), client.connect())
+        .await
+        .expect("the server closes the connection")
+        .expect("connects with a classical group");
+}
+
+#[tokio::test]
+async fn test_require_mode_refuses_a_classical_only_server() {
+    let ca = ca();
+    let url = spawn_server_with(&ca, vec![aws_lc_rs::kx_group::X25519]).await;
+
+    let client = trusting(&url, &ca).with_key_exchange(KeyExchange::RequirePostQuantum);
+
+    let error = timeout(Duration::from_secs(5), client.connect())
+        .await
+        .expect("the handshake ends")
+        .expect_err("a classical key exchange is refused");
+    let cause = std::error::Error::source(&error).and_then(|e| e.downcast_ref::<ConnectError>());
+    let Some(ConnectError::TlsHandshake(source)) = cause else {
+        panic!("expected a TLS handshake failure: {error:?}");
+    };
+    assert!(
+        matches!(
+            source.downcast_ref::<rustls::Error>(),
+            Some(rustls::Error::AlertReceived(
+                AlertDescription::HandshakeFailure
+            ))
+        ),
+        "{source:?}"
+    );
+}
+
+#[tokio::test]
+async fn test_require_mode_connects_to_a_hybrid_server() {
+    let ca = ca();
+    let url = spawn_server(&ca).await;
+
+    let client = trusting(&url, &ca).with_key_exchange(KeyExchange::RequirePostQuantum);
+
+    timeout(Duration::from_secs(5), client.connect())
+        .await
+        .expect("the server closes the connection")
+        .expect("connects with the hybrid group");
 }
 
 #[tokio::test]

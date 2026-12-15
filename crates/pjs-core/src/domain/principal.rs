@@ -17,14 +17,16 @@ pub enum InvalidPrincipalName {
     /// The name is longer than 256 bytes.
     #[error("principal name exceeds 256 bytes")]
     TooLong,
-    /// The name contains an ASCII control character.
+    /// The name contains a control character (Unicode Cc), a line or paragraph
+    /// separator, or a bidirectional formatting character.
     #[error("principal name must not contain control characters")]
     ControlCharacter,
 }
 
 /// Name of an authenticated caller: an API key owner or a token subject.
 ///
-/// 1 to 256 bytes without ASCII control characters, so it is safe to log.
+/// 1 to 256 bytes without control, line-separator or bidirectional formatting
+/// characters, so it is safe to log.
 ///
 /// # Examples
 ///
@@ -45,7 +47,7 @@ impl PrincipalName {
     /// # Errors
     ///
     /// [`InvalidPrincipalName`] when the name is empty, longer than 256 bytes or
-    /// contains an ASCII control character.
+    /// contains a control, line-separator or bidirectional formatting character.
     pub fn new(name: &str) -> Result<Self, InvalidPrincipalName> {
         Self::try_from(name.to_owned())
     }
@@ -56,6 +58,20 @@ impl PrincipalName {
     }
 }
 
+fn is_unsafe_for_logs(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
 impl TryFrom<String> for PrincipalName {
     type Error = InvalidPrincipalName;
 
@@ -64,7 +80,7 @@ impl TryFrom<String> for PrincipalName {
             Err(InvalidPrincipalName::Empty)
         } else if name.len() > MAX_PRINCIPAL_NAME_BYTES {
             Err(InvalidPrincipalName::TooLong)
-        } else if name.bytes().any(|byte| byte.is_ascii_control()) {
+        } else if name.chars().any(is_unsafe_for_logs) {
             Err(InvalidPrincipalName::ControlCharacter)
         } else {
             Ok(Self(name))
@@ -202,4 +218,38 @@ pub enum Principal {
     Anonymous,
     /// A caller whose credential was verified.
     Authenticated(AuthenticatedPrincipal),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_control_separator_and_bidi_characters() {
+        let rejected = [
+            '\u{0}', '\n', '\u{7F}', '\u{85}', '\u{9F}', '\u{2028}', '\u{2029}', '\u{61C}',
+            '\u{200E}', '\u{200F}', '\u{202A}', '\u{202B}', '\u{202C}', '\u{202D}', '\u{202E}',
+            '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
+        ];
+        for c in rejected {
+            assert_eq!(
+                PrincipalName::new(&format!("a{c}b")),
+                Err(InvalidPrincipalName::ControlCharacter),
+                "U+{:04X}",
+                u32::from(c)
+            );
+        }
+    }
+
+    #[test]
+    fn accepts_printable_unicode() {
+        for name in ["alice", "Алиса", "愛", "a b", "a\u{200D}b", "\u{2065}x"] {
+            assert!(PrincipalName::new(name).is_ok(), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn deserialization_rejects_bidi() {
+        assert!(serde_json::from_str::<PrincipalName>("\"a\\u202eb\"").is_err());
+    }
 }

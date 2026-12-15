@@ -17,7 +17,7 @@ code:
   - crates/pjs-core/src/infrastructure/websocket/tls.rs
   - crates/pjs-core/src/infrastructure/websocket/client.rs
   - crates/pjs-core/src/infrastructure/websocket/upgrade.rs
-verified: 2026-12-07
+verified: 2026-12-15
 ---
 
 # Spec 080: WebSocket `wss` client
@@ -26,7 +26,7 @@ verified: 2026-12-07
 
 **Problem.** The Rust client had no defined TLS behaviour and no post-quantum key exchange guarantee.
 
-**Goal.** `PjsWebSocketClient` connects to `wss` URLs over TLS 1.3, preferring `X25519MLKEM768`.
+**Goal.** `PjsWebSocketClient` connects to `wss` URLs over TLS 1.3, preferring `X25519MLKEM768`, with an opt-in strict mode that requires it.
 
 **Out of scope.** Server-side TLS, certificate pinning, an insecure-verifier option.
 
@@ -48,6 +48,14 @@ TLS is part of `websocket-client`. The client builds its own rustls `ClientConfi
 
 TLS failures surface as `ConnectionFailed` with a redacted URL and a typed source. There is no plaintext fallback and no redirect following. TCP, TLS and upgrade share `connect_timeout` (default 30 s).
 
+### FR-004 Key exchange mode
+
+`with_key_exchange(KeyExchange)` selects `PreferPostQuantum` (default; offers `X25519MLKEM768` first and still accepts classical groups, silently) or `RequirePostQuantum` (offers only `X25519MLKEM768`). `KeyExchange` is `#[non_exhaustive]`; the setter resets the cached TLS config. Under `RequirePostQuantum` a server without the hybrid group makes `connect` fail with `ConnectionFailed` and source `ConnectError::TlsHandshake` (rustls `AlertReceived(HandshakeFailure)`); the client cannot distinguish this cause from other handshake failures, so there is no dedicated variant (#904).
+
+### FR-005 Post-quantum certificate chains
+
+A private CA and leaf signed with ML-DSA-44, -65 or -87, supplied through `TrustRoots::Custom`, verify and connect (#904).
+
 ## Non-Functional Requirements
 
 ### NFR-SEC-001
@@ -56,7 +64,7 @@ No application byte is sent before a verified TLS 1.3 handshake. `ring` stays ou
 
 ### NFR-SEC-002
 
-Residual post-quantum risk: peers without ML-KEM get a classical key exchange, and web PKI certificate signatures are classical (#904).
+Residual post-quantum risk: under the default `PreferPostQuantum`, peers without ML-KEM get a classical key exchange without notice, and web PKI certificate signatures are classical because public CAs issue no ML-DSA certificates. `RequirePostQuantum` closes the key-exchange part only (#904; the remaining risk is tracked in a separate pqc issue).
 
 ## Edge Cases and Errors
 
@@ -69,7 +77,7 @@ Residual post-quantum risk: peers without ML-KEM get a classical key exchange, a
 
 ## Success Criteria
 
-- `tests/batch25_wss_acceptance.rs`: a server accepting only `X25519MLKEM768` completes the handshake.
+- `tests/batch25_wss_acceptance.rs`: a server accepting only `X25519MLKEM768` completes the handshake under Prefer; under `RequirePostQuantum` it is refused with `TlsHandshake`, a hybrid server connects, and an ML-DSA-44/65/87 chain under `TrustRoots::Custom` connects.
 
 ## Agent Boundaries
 
@@ -79,7 +87,7 @@ Residual post-quantum risk: peers without ML-KEM get a classical key exchange, a
 
 ## Open Questions
 
-- A strict hybrid-only mode (#904).
+- Strict mode is opt-in; making `RequirePostQuantum` the default and a warning log of the negotiated group in Prefer mode were deferred by user decision.
 
 ## See Also
 

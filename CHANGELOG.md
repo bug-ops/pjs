@@ -18,18 +18,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Lean proofs of those statements: path addressing, patch planning, patch order and reconstruction are now proved for the model (#944)
 - Aeneas extraction of `json_tree::set` into `formal/Extracted` with a stated (not yet proved) statement that it refines the Lean model (#951)
 - Lean proof that the extracted `json_tree::set` refines the model (#959)
+- `KeyExchange::RequirePostQuantum` and `PjsWebSocketClient::with_key_exchange` refuse a `wss://` server without `X25519MLKEM768`; ML-DSA certificate chains are tested with `TrustRoots::Custom` (#904) (#966)
+- `FiniteF64` and `NonFiniteFloat` in `pjson-rs-domain`, re-exported in `pjson-rs` (#960) (#966)
 
 ### Changed
 
 - **Breaking:** `Priority.High` in `pjs-js-client` is 80 instead of 75, matching Rust `Priority::HIGH` and WASM (#962)
 - **Breaking:** `Stream::create_patch_frames`, `commit_patch_frames` (also on `StreamMut`) and `chunk_patches_for_commit` take `NonZeroUsize`, so a zero frame limit cannot drop patches (#962)
 - **Breaking:** `JsonData` equality treats `0.0` and `-0.0` as equal and `NaN` as equal to itself, with a hash that agrees (#962)
+- **Breaking:** `AlgorithmPolicy`, `JsonWebTokenVerifier::new_with_policy` and `with_rotating_keys_and_policy` are removed; RS*, PS*, ES* and EdDSA tokens are always refused (#903) (#966)
+- **Breaking:** `WsTicketStore::with_clock` is removed; ticket expiry uses monotonic `Instant` deadlines (#909) (#966)
+- **Breaking:** `JsonData::Float` holds `FiniteF64`, so non-finite floats are unrepresentable; build floats with `JsonData::float` or `FiniteF64::try_from` and read them with `get()` (#960) (#966)
+- **Breaking:** `JiterConfig::allow_inf_nan` is removed; the partial parser never accepts `NaN`, `Infinity` or numbers beyond the `f64` range (#960) (#966)
+- `PrincipalName` rejects C1 controls, U+2028/U+2029 and bidirectional formatting characters, also when deserialized (#907) (#966)
+- CI: the feature matrix denies Cargo warnings and no longer passes `--no-dev-deps` (#906) (#966)
 - Specs: formal-verification requirements for JSON paths, patch planning, application and reconstruction (#926)
 - Lockfiles use `serde` 1.0.230; 1.0.229 was yanked (#926)
 
 ### Fixed
 
 - `JsonData` `Display` escapes strings and object keys, so its output is valid JSON (#962)
+- `JsonData` `Display` of floats equals the `Serialize` output, so it re-parses as a float (#961) (#966)
+- Ticket lifetime no longer follows wall-clock steps (#909) (#966)
+- The formal gate verifier no longer accepts an `allow-sorry` request key, and the L2 `sorry_count` counts only modules reachable from the package root (#958, #948) (#966)
+- CI: `actionlint` passes on the WASM jobs (#949) (#966)
 - `plan_patches` orders equal-priority patches by path, so equal inputs give identical plans (#931)
 - The Lean proof gate in CI no longer trusts code in proof modules: the proofs are exported by an untrusted job and replayed in the kernel by a separate one (#956)
 

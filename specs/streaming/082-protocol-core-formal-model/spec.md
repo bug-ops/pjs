@@ -27,7 +27,7 @@ related:
   - "[[044-domain-entities-events-priority-heuristic/spec]]"
   - "[[046-json-reconstruction/spec]]"
   - "[[019-jsondata-nan-handling/spec]]"
-verified: 2026-12-14
+verified: 2026-12-15
 ---
 
 # Spec 082: Protocol Core Formal Model
@@ -88,7 +88,7 @@ value = null | bool | number(token) | string | array [value] | object
 - An object is a list of members sorted by key with unique keys (`wf`), so equality of model values is structural equality.
 - A number is its token only: the `serde_json` rendering of the held `i64`, `u64` or `f64`. A token is a float iff it contains `.`, `e` or `E`. `1` differs from `1.0`, and `-0.0` differs from `0.0`.
 - Inputs come from parsing: numbers are finite ([[019-jsondata-nan-handling/spec|019]]) and duplicate keys are already resolved.
-- This is not `JsonData` `==` (FR-042-010), which treats `±0.0` as equal and `NaN` as unequal to itself.
+- This is not `JsonData` `==` (FR-042-010), which treats `±0.0` as equal (NaN is unrepresentable in `JsonData`, #960).
 
 **Priority**: must
 Status: done (`formal/Pjs/Model/Json.lean` defines the value and `wf`; the tagged codec is in `crates/pjs-formal-tests` and `formal/Oracle.lean`; values are compared by `crates/pjs-formal-tests/tests/oracle_diff.rs`).
@@ -170,7 +170,7 @@ The L3 statements (`Spec/`, `External/`) SHALL carry a human approval record und
 
 ### NFR-SEC-082-002
 
-`scripts/check-axioms.sh` SHALL check the traced theorems and everything they depend on strictly (kernel replay of the exported proofs, axiom walk): kernel axioms only; `sorryAx` is rejected everywhere, `set_refines` included, now that it is proved. It SHALL also fail unless the type of `set_refines` is the term `setRefines`. Declarations in `Proofs/` that no traced theorem uses are scanned best effort (text scan), because under a hostile build the export decides what is exported (user-approved narrowing, #942). `scripts/test-gates.sh` SHALL check on a throwaway copy that `check-approval.sh` and `check-axioms.sh` reject each tampering for its own reason: `test-gates.sh approval` runs in `formal-test`, `test-gates.sh axioms` in `formal-extract-test`.
+`scripts/check-axioms.sh` SHALL check the traced theorems and everything they depend on strictly (kernel replay of the exported proofs, axiom walk): kernel axioms only; `sorryAx` is rejected everywhere, `set_refines` included, now that it is proved; the verifier has no `allow-sorry` request line (removed in #958, a request containing one fails with `malformed request line`, checked by `scripts/test-gate.sh`). It SHALL also fail unless the type of `set_refines` is the term `setRefines`. Declarations in `Proofs/` that no traced theorem uses are scanned best effort (text scan), because under a hostile build the export decides what is exported (user-approved narrowing, #942). `scripts/test-gates.sh` SHALL check on a throwaway copy that `check-approval.sh` and `check-axioms.sh` reject each tampering for its own reason: `test-gates.sh approval` runs in `formal-test`, `test-gates.sh axioms` in `formal-extract-test`.
 
 ## Data Model
 
@@ -244,7 +244,7 @@ Limits of the L3 extraction:
 - `formal/Extracted/lean-toolchain` must equal `formal/lean-toolchain`, so L2 and L3 are tied to the Lean version of an Aeneas nightly. `formal/` leads and `Extracted` follows.
 - `json_tree::{resolve_mut, set}` use nested `match` instead of `?`/`ok_or` because Aeneas cannot model these on `Result<&mut T, E>` (#946).
 - Accepted risk: the prebuilt Mathlib `.olean` files are not re-verified. `lake exe cache get` does not check the downloaded bytes and the kernel does not recheck imported modules, so the L3 build and `#print axioms` trust `cache.mathlib.org`; their integrity rests on TLS with a classical certificate signature only (no post-quantum protection). The job holds no secrets, so the damage is limited to a falsely green L3 check. `lean4checker` or a source build of Mathlib would remove it (#947).
-- The `sorry_count` of the L2 gate event sums every `.lean` file under `formal/`, `Extracted/` included (`trace-check.py` has no skip for it). With `set_refines` proved the count is 0 and the symptom is gone, but the counting design issue stays open (#948).
+- The `sorry_count` of the L2 gate event counts only the files whose module is reachable from the package (`reachable_modules`), so a stray `sorry` under `Extracted/` is not counted (#948). `scripts/test-gate.sh` plants such a file and expects `sorry_count 0`.
 - The `run_cmd` bypass of `check-axioms.sh` (`set_refines : True` passing) is closed by the same isolation: `formal-extract` builds and exports, `formal-extract-verify` replays on a fresh runner. The remaining risks of the L2 list above apply to L3 too.
 
 ## Agent Boundaries

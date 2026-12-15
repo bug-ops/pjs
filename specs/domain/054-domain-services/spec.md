@@ -19,7 +19,7 @@ code:
   - crates/pjs-core/src/domain/services/validation_service.rs
   - crates/pjs-core/tests/schema_validation_integration.rs
   - crates/pjs-core/examples/schema_validation_demo.rs
-verified: 2026-12-07
+verified: 2026-12-15
 ---
 
 # Spec 054: Domain Services
@@ -51,7 +51,7 @@ Document `domain::services::ValidationService` as built, including bounds that p
 Code: `validation_service.rs` (`validate`, `validate_with_depth`).
 
 ### FR-002 Type and range rules
-- `Integer { minimum, maximum }` accepts `JsonData::Integer` and `LargeUnsigned` (range compared in `i128`); `Number` accepts `Float`, `Integer` or `LargeUnsigned` and rejects NaN/infinite with `TypeMismatch { expected: "finite number" }` (#830).
+- `Integer { minimum, maximum }` accepts `JsonData::Integer` and `LargeUnsigned` (range compared in `i128`); `Number` accepts `Float`, `Integer` or `LargeUnsigned` (non-finite floats are unrepresentable: `JsonData::Float` holds `FiniteF64`, so validation has no NaN/infinity branch; #830, #960).
 - Violations return `OutOfRange` (bounds rendered as strings, `∞`/`-∞` for missing).
 Code: `validate_integer`, `validate_number`.
 
@@ -90,7 +90,6 @@ Code: `DEFAULT_MAX_DEPTH`.
 | Case | Result |
 |---|---|
 | `Integer` schema given `Float(1.0)` | `TypeMismatch` |
-| `Number` schema given NaN/inf (direct `JsonData::Float`) | `TypeMismatch` |
 | pattern longer than limit | `PatternTooLong`, regex not compiled or cached |
 | `OneOf` with two matching branches | `NoMatchingOneOf` |
 

@@ -39,8 +39,8 @@ pub use websocket::{
 };
 #[cfg(feature = "websocket-client")]
 pub use websocket::{
-    ClosedSession, ConnectTimeout, CredentialTransport, CustomRoots, PjsWebSocketClient,
-    SecretToken, SessionIdleTtl, StreamStats, TrustRoots, UpgradeCredential,
+    ClosedSession, ConnectTimeout, CredentialTransport, CustomRoots, KeyExchange,
+    PjsWebSocketClient, SecretToken, SessionIdleTtl, StreamStats, TrustRoots, UpgradeCredential,
 };
 #[cfg(any(feature = "websocket-client", feature = "websocket-server"))]
 pub use websocket::{PJS_SUBPROTOCOL_V1, StreamOptions, WsMessage};

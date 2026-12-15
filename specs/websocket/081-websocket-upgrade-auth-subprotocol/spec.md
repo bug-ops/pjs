@@ -19,7 +19,7 @@ code:
   - crates/pjs-core/src/infrastructure/websocket/protocol.rs
   - crates/pjs-core/src/infrastructure/websocket/server.rs
   - crates/pjs-core/src/infrastructure/websocket/client.rs
-verified: 2026-12-07
+verified: 2026-12-15
 ---
 
 # Spec 081: WebSocket upgrade authentication and `pjs.v1`
@@ -89,7 +89,8 @@ Ticket memory is bounded by capacity. Behind a foreign auth layer all callers ar
 
 ## Open Questions
 
-- The ticket store is per process (#905) and expiry uses the wall clock (#909).
+- The ticket store is per process (#905).
+- Ticket expiry uses the monotonic `Instant`, so wall-clock steps do not change it; like the delivery lease, `Instant` may not advance while the system is suspended (#909).
 
 ## See Also
 

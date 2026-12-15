@@ -71,7 +71,7 @@ pub use ticket::{
     create_ws_ticket_router,
 };
 #[cfg(feature = "websocket-client")]
-pub use tls::{CustomRoots, TrustRoots, TrustRootsError};
+pub use tls::{CustomRoots, KeyExchange, TrustRoots, TrustRootsError};
 #[cfg(feature = "websocket-client")]
 pub use upgrade::{
     ConnectError, ConnectTimeout, CredentialTransport, SecretToken, SecretTokenError,

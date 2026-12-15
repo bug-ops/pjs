@@ -51,9 +51,9 @@ fn test_json_data_float_creation() {
     let positive = JsonData::float(3.5).unwrap();
     let negative = JsonData::float(-2.5).unwrap();
 
-    assert_eq!(zero, JsonData::Float(0.0));
-    assert_eq!(positive, JsonData::Float(3.5));
-    assert_eq!(negative, JsonData::Float(-2.5));
+    assert_eq!(zero, JsonData::float(0.0).unwrap());
+    assert_eq!(positive, JsonData::float(3.5).unwrap());
+    assert_eq!(negative, JsonData::float(-2.5).unwrap());
 
     assert!(JsonData::float(f64::INFINITY).is_err());
     assert!(JsonData::float(f64::NEG_INFINITY).is_err());
@@ -147,7 +147,7 @@ fn test_json_data_type_checks_integer() {
 
 #[test]
 fn test_json_data_type_checks_float() {
-    let float_val = JsonData::Float(3.5);
+    let float_val = JsonData::float(3.5).unwrap();
     assert!(float_val.is_float());
     assert!(float_val.is_number());
     assert!(!float_val.is_integer());
@@ -192,14 +192,14 @@ fn test_json_data_as_i64() {
     assert_eq!(JsonData::Integer(42).as_i64(), Some(42));
     assert_eq!(JsonData::Integer(0).as_i64(), Some(0));
     assert_eq!(JsonData::Integer(-100).as_i64(), Some(-100));
-    assert_eq!(JsonData::Float(3.5).as_i64(), None);
+    assert_eq!(JsonData::float(3.5).unwrap().as_i64(), None);
     assert_eq!(JsonData::Null.as_i64(), None);
 }
 
 #[test]
 fn test_json_data_as_f64() {
-    assert_eq!(JsonData::Float(3.5).as_f64(), Some(3.5));
-    assert_eq!(JsonData::Float(0.0).as_f64(), Some(0.0));
+    assert_eq!(JsonData::float(3.5).unwrap().as_f64(), Some(3.5));
+    assert_eq!(JsonData::float(0.0).unwrap().as_f64(), Some(0.0));
     assert_eq!(JsonData::Integer(42).as_f64(), Some(42.0));
     assert_eq!(JsonData::Integer(-10).as_f64(), Some(-10.0));
     assert_eq!(JsonData::String("test".to_string()).as_f64(), None);
@@ -394,7 +394,7 @@ fn test_json_data_memory_size_primitives() {
     assert_eq!(JsonData::Null.memory_size(), 1);
     assert_eq!(JsonData::Bool(true).memory_size(), 1);
     assert_eq!(JsonData::Integer(42).memory_size(), 8);
-    assert_eq!(JsonData::Float(3.5).memory_size(), 8);
+    assert_eq!(JsonData::float(3.5).unwrap().memory_size(), 8);
 }
 
 #[test]
@@ -464,8 +464,8 @@ fn test_json_data_display_integer() {
 
 #[test]
 fn test_json_data_display_float() {
-    assert_eq!(format!("{}", JsonData::Float(3.5)), "3.5");
-    assert_eq!(format!("{}", JsonData::Float(0.0)), "0");
+    assert_eq!(format!("{}", JsonData::float(3.5).unwrap()), "3.5");
+    assert_eq!(format!("{}", JsonData::float(0.0).unwrap()), "0.0");
 }
 
 #[test]
@@ -543,8 +543,8 @@ fn test_json_data_hash_float() {
     };
 
     assert_eq!(
-        hash_value(&JsonData::Float(3.5)),
-        hash_value(&JsonData::Float(3.5))
+        hash_value(&JsonData::float(3.5).unwrap()),
+        hash_value(&JsonData::float(3.5).unwrap())
     );
 }
 
@@ -619,7 +619,7 @@ fn test_json_data_from_serde_json_number() {
 
     let json = serde_json::json!(3.5);
     let data: JsonData = json.into();
-    assert_eq!(data, JsonData::Float(3.5));
+    assert_eq!(data, JsonData::float(3.5).unwrap());
 }
 
 #[test]

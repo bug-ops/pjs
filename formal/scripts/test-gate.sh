@@ -207,4 +207,19 @@ verify_args=()
   die "gate-file printed a request for a Spec file with a newline in its name"
 grep -qF "is not a module name" "$work/gate-file.log" || die "gate-file failed for another reason: $(cat "$work/gate-file.log")"
 
+# A request line outside the verifier's vocabulary, such as the removed allow-sorry key, is malformed.
+fresh
+cp "$work/honest.ndjson" "$export_file"
+sed 's/echo "export \$export_file"/&; echo "allow-sorry Pjs.Proofs"/' "$formal/scripts/check-gate.sh" >"$pr/scripts/check-gate.sh"
+rejects "malformed request line: allow-sorry"
+
+# A sorry outside the modules reachable from the package root is not counted in the event.
+fresh
+cp "$work/honest.ndjson" "$export_file"
+mkdir -p "$pr/Extracted"
+printf 'theorem planted : True := sorry\n' >"$pr/Extracted/Planted.lean"
+accepts "a sorry in a module outside the package"
+grep -q "sorry_count 0" "$work/out.log" || die "sorry_count counted an unreachable module: $(cat "$work/out.log")"
+rm -rf "$pr/Extracted"
+
 echo "test-gate: passed"

@@ -24,4 +24,5 @@ related:
 | Item | Preconditions | Postconditions | Undefined behaviour |
 |---|---|---|---|
 | `CustomRoots::from_der` / `from_pem` | certificate bytes | at least one anchor, else `TrustRootsError` | none |
+| `client_config(roots, KeyExchange)` | roots, mode | `RequirePostQuantum` restricts `kx_groups` to `X25519MLKEM768` | none |
 | `connect` (`wss`) | no active connection | verified TLS 1.3 before any application byte; timeout gives `ConnectionFailed`; queued messages kept on failure | none |

@@ -126,7 +126,7 @@ fn make_frames(n: usize) -> Vec<Frame> {
                 ("active".to_string(), JsonData::Bool(i % 2 == 0)),
                 (
                     "score".to_string(),
-                    JsonData::Float(i as f64 * 1.2345 + 0.6789),
+                    JsonData::float(i as f64 * 1.2345 + 0.6789).unwrap(),
                 ),
                 (
                     "tags".to_string(),

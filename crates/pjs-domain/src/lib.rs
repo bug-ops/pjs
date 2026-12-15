@@ -30,8 +30,8 @@ pub use entities::{Frame, Stream};
 pub use events::{DomainEvent, SessionState};
 pub use services::{PriorityHeuristicConfig, compute_priority};
 pub use value_objects::{
-    JsonData, JsonPath, LargeUnsigned, MAX_DESERIALIZE_DEPTH, PathSegment, Priority, Schema,
-    SessionId, StreamId,
+    FiniteF64, JsonData, JsonPath, LargeUnsigned, MAX_DESERIALIZE_DEPTH, NonFiniteFloat,
+    PathSegment, Priority, Schema, SessionId, StreamId,
 };
 
 /// Domain Result type

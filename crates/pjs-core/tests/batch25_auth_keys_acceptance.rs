@@ -10,8 +10,7 @@
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, encode};
 use pjson_rs::domain::principal::PrincipalName;
 use pjson_rs::infrastructure::http::auth::{
-    AlgorithmPolicy, JsonWebTokenVerifier, JsonWebTokenVerifierError, KeyId, KeyRotation, KeySet,
-    TokenVerifier,
+    JsonWebTokenVerifier, JsonWebTokenVerifierError, KeyId, KeyRotation, KeySet, TokenVerifier,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -49,7 +48,7 @@ fn set(ids: &[(&str, &[u8])]) -> KeySet<DecodingKey> {
 }
 
 #[test]
-fn test_new_refuses_classical_algorithms_unless_explicitly_allowed() {
+fn test_new_refuses_classical_algorithms() {
     for algorithm in [
         Algorithm::RS256,
         Algorithm::PS256,
@@ -66,12 +65,13 @@ fn test_new_refuses_classical_algorithms_unless_explicitly_allowed() {
         );
     }
     let rsa = DecodingKey::from_rsa_components("sXch", "AQAB").expect("components");
-    let allowed = JsonWebTokenVerifier::<Value>::new_with_policy(
-        rsa,
-        Validation::new(Algorithm::RS256),
-        AlgorithmPolicy::AllowClassical,
-    );
-    assert!(allowed.is_ok());
+    let refused = JsonWebTokenVerifier::<Value>::new(rsa, Validation::new(Algorithm::RS256));
+    assert!(matches!(
+        refused.err(),
+        Some(JsonWebTokenVerifierError::ClassicalAlgorithm(
+            Algorithm::RS256
+        ))
+    ));
 }
 
 #[test]

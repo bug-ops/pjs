@@ -337,7 +337,7 @@ impl ValidationService {
         maximum: Option<f64>,
     ) -> SchemaValidationResult<()> {
         let value = match data {
-            JsonData::Float(v) => *v,
+            JsonData::Float(v) => v.get(),
             JsonData::Integer(v) => *v as f64,
             JsonData::LargeUnsigned(v) => v.get() as f64,
             _ => {
@@ -348,15 +348,6 @@ impl ValidationService {
                 });
             }
         };
-
-        // Validate that the number is finite (not NaN or Infinity)
-        if value.is_nan() || value.is_infinite() {
-            return Err(SchemaValidationError::TypeMismatch {
-                path: path.to_string(),
-                expected: "finite number".to_string(),
-                actual: format!("{}", value),
-            });
-        }
 
         if let Some(min) = minimum
             && value < min
@@ -868,7 +859,7 @@ mod tests {
 
         assert!(
             validator
-                .validate(&JsonData::Float(50.0), &schema, "/value")
+                .validate(&JsonData::float(50.0).unwrap(), &schema, "/value")
                 .is_ok()
         );
         assert!(
@@ -878,44 +869,31 @@ mod tests {
         );
         assert!(
             validator
-                .validate(&JsonData::Float(0.0), &schema, "/value")
+                .validate(&JsonData::float(0.0).unwrap(), &schema, "/value")
                 .is_ok()
         );
         assert!(
             validator
-                .validate(&JsonData::Float(100.0), &schema, "/value")
+                .validate(&JsonData::float(100.0).unwrap(), &schema, "/value")
                 .is_ok()
         );
         assert!(
             validator
-                .validate(&JsonData::Float(-0.1), &schema, "/value")
+                .validate(&JsonData::float(-0.1).unwrap(), &schema, "/value")
                 .is_err()
         );
         assert!(
             validator
-                .validate(&JsonData::Float(100.1), &schema, "/value")
+                .validate(&JsonData::float(100.1).unwrap(), &schema, "/value")
                 .is_err()
         );
     }
 
     #[test]
-    fn test_validate_number_nan_infinity() {
-        let validator = ValidationService::new();
-        let schema = Schema::number(Some(0.0), Some(100.0));
-
-        // NaN should be rejected
-        let result = validator.validate(&JsonData::Float(f64::NAN), &schema, "/value");
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert_matches!(err, SchemaValidationError::TypeMismatch { .. });
-
-        // Infinity should be rejected
-        let result = validator.validate(&JsonData::Float(f64::INFINITY), &schema, "/value");
-        assert!(result.is_err());
-
-        // Negative infinity should be rejected
-        let result = validator.validate(&JsonData::Float(f64::NEG_INFINITY), &schema, "/value");
-        assert!(result.is_err());
+    fn test_non_finite_numbers_cannot_reach_validation() {
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(JsonData::float(value).is_err());
+        }
     }
 
     #[test]
@@ -1265,7 +1243,11 @@ mod tests {
         );
         assert!(
             validator
-                .validate(&JsonData::Float(std::f64::consts::PI), &schema, "/")
+                .validate(
+                    &JsonData::float(std::f64::consts::PI).unwrap(),
+                    &schema,
+                    "/"
+                )
                 .is_ok()
         );
         assert!(

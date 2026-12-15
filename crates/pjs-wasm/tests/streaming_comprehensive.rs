@@ -204,27 +204,27 @@ fn test_json_data_integer_zero() {
 
 #[test]
 fn test_json_data_float() {
-    let data = JsonData::Float(3.5);
+    let data = JsonData::float(3.5).unwrap();
     match data {
-        JsonData::Float(v) => assert!((v - 3.5).abs() < 0.001),
+        JsonData::Float(v) => assert!((v.get() - 3.5).abs() < 0.001),
         _ => panic!("Expected float"),
     }
 }
 
 #[test]
 fn test_json_data_float_negative() {
-    let data = JsonData::Float(-2.5);
+    let data = JsonData::float(-2.5).unwrap();
     match data {
-        JsonData::Float(v) => assert!((v + 2.5).abs() < 0.001),
+        JsonData::Float(v) => assert!((v.get() + 2.5).abs() < 0.001),
         _ => panic!("Expected float"),
     }
 }
 
 #[test]
 fn test_json_data_float_zero() {
-    let data = JsonData::Float(0.0);
+    let data = JsonData::float(0.0).unwrap();
     match data {
-        JsonData::Float(v) => assert_eq!(v, 0.0),
+        JsonData::Float(v) => assert_eq!(v.get(), 0.0),
         _ => panic!("Expected float"),
     }
 }

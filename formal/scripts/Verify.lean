@@ -17,7 +17,6 @@ Usage: lean --run Verify.lean REQUEST, with LEAN_PATH unset. REQUEST holds one `
   witness NAME
   scan ROOT      check the axioms of every declaration of the trusted modules under ROOT, and then
                  also of every constant of the export
-  allow-sorry NAME         a scanned declaration named NAME or NAME.* may use sorryAx
 Prints `{"name": …, "axioms": […]}` for each theorem and witness. Exit codes: 0 passed, 1 failed.
 -/
 import LeanExport.Parse
@@ -42,7 +41,6 @@ structure Request where
   statements : Array (Name × Name) := #[]
   witnesses : Array Name := #[]
   scan : Array Name := #[]
-  allowSorry : Array Name := #[]
 
 def Request.add (r : Request) (line : String) : IO Request := do
   let fields := line.splitOn " "
@@ -58,7 +56,6 @@ def Request.add (r : Request) (line : String) : IO Request := do
   | ["statement", p, t] => return { r with statements := r.statements.push (p.toName, t.toName) }
   | ["witness", w] => return { r with witnesses := r.witnesses.push w.toName }
   | ["scan", p] => return { r with scan := r.scan.push p.toName }
-  | ["allow-sorry", n] => return { r with allowSorry := r.allowSorry.push n.toName }
   | _ => throw <| .userError s!"malformed request line: {line}"
 
 def loadTrusted (r : Request) : IO Environment := do
@@ -131,15 +128,12 @@ def scan (base : Environment) (env : Kernel.Environment) (added : List Name) (r 
   let mut declarations := added.toArray.filter (env.find? · |>.isSome)
   for module in base.header.moduleNames, data in base.header.moduleData do
     if r.scan.contains module.getRoot then declarations := declarations ++ data.constNames
-  let (excused, strict) := declarations.partition fun decl =>
-    r.allowSorry.any (·.isPrefixOf (privateToUserName decl))
-  for (group, allowed) in [(strict, kernelAxioms), (excused, ``sorryAx :: kernelAxioms)] do
-    -- One shared walk visits each constant once; only a violation is traced to its declaration.
-    if (← axiomsOf env group).all allowed.contains then continue
-    for decl in group do
-      for ax in ← axiomsOf env #[decl] do
-        unless allowed.contains ax do
-          throw <| .userError s!"{privateToUserName decl} depends on {ax}"
+  -- One shared walk visits each constant once; only a violation is traced to its declaration.
+  if (← axiomsOf env declarations).all kernelAxioms.contains then return
+  for decl in declarations do
+    for ax in ← axiomsOf env #[decl] do
+      unless kernelAxioms.contains ax do
+        throw <| .userError s!"{privateToUserName decl} depends on {ax}"
 
 def main (args : List String) : IO Unit := do
   let [file] := args | throw <| .userError "usage: lean --run Verify.lean REQUEST"
