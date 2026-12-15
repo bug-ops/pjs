@@ -25,7 +25,7 @@ code:
   - crates/pjs-core/src/infrastructure/http/auth/ml_dsa/jose.rs
   - crates/pjs-core/tests/http_auth_ml_dsa_acceptance.rs
   - crates/pjs-core/tests/http_auth_ml_dsa_rfc_vector_acceptance.rs
-verified: 2026-12-07
+verified: 2026-12-15
 ---
 
 # Spec 007: HTTP Authentication Middleware for PJS Endpoints
@@ -57,12 +57,12 @@ Status: done. Tests in `auth.rs`: `valid_bearer_token_returns_200`, `valid_x_pjs
 
 ### FR-003: Pluggable bearer-token middleware (`JwtAuthLayer<V: TokenVerifier>`)
 `JwtAuthLayer<V: TokenVerifier>` (compiled with `http-server`) shall verify `Authorization: Bearer <token>` through the open `TokenVerifier` trait and reject with 401 and the generic body; `OPTIONS` bypasses it. On success it inserts the caller's `Principal` into the request extensions.
-The `jsonwebtoken` adapter `JsonWebTokenVerifier<C>` (feature `http-auth-jwt`, `aws_lc_rs` backend) requires a valid `sub` (read beside `C`, which stays enforced and may declare `sub` itself) and reads `iss`. `new(key, validation)` refuses RS, PS, ES and EdDSA (`ClassicalAlgorithm`); `new_with_policy(key, validation, AlgorithmPolicy::AllowClassical)` accepts them and logs a warning naming `MlDsaVerifier` (default `PostQuantumOnly`, #820). It still returns `NoCryptoProvider` and `HmacSecretTooShort` (HS256 32 bytes, HS384 48, HS512 64; #817), the latter also checked per selected key at verification.
+The `jsonwebtoken` adapter `JsonWebTokenVerifier<C>` (feature `http-auth-jwt`, `aws_lc_rs` backend) requires a valid `sub` (read beside `C`, which stays enforced and may declare `sub` itself) and reads `iss`. `new(key, validation)` and `with_rotating_keys` refuse every non-HMAC algorithm (RS, PS, ES, EdDSA), alone or mixed with HS entries, with `ClassicalAlgorithm(alg)`; the error text points to `MlDsaVerifier` or a custom `TokenVerifier`. There is no opt-in: `AlgorithmPolicy`, `new_with_policy` and `with_rotating_keys_and_policy` are removed (#903). It still returns `NoCryptoProvider` and `HmacSecretTooShort` (HS256 32 bytes, HS384 48, HS512 64; #817), the latter also checked per selected key at verification.
 Status: done.
 
 ### FR-007: `TokenVerifier` trait
 `TokenVerifier::verify(&self, token) -> Result<TokenSubject, TokenRejected>`; `Ok` only for an authentic, currently valid token with a valid subject, and it must not panic on any input (#824).
-Security note: HMAC algorithms with a long enough secret and `MlDsaVerifier` (FR-008) are post-quantum safe. Classical algorithms need the explicit `AllowClassical` opt-in; that residual risk is tracked by #903.
+Security note: HMAC algorithms with a long enough secret and `MlDsaVerifier` (FR-008) are post-quantum safe. Classical algorithms are always refused by `JsonWebTokenVerifier`; a deployment that needs one writes its own `TokenVerifier` (#903).
 Status: done.
 
 ### FR-008: ML-DSA token verifier and issuer (RFC 9964, feature `http-auth-ml-dsa`)
@@ -100,7 +100,7 @@ Every auth `401` shall carry `WWW-Authenticate: Bearer`; the body is unchanged (
 Both `*_with_auth` router constructors shall accept any layer meeting axum's `Router::layer` bounds, placed on protected routes only; health and metrics stay public (#870).
 
 > [!warning]
-> Classical JWT algorithms are refused unless the caller opts in with `AlgorithmPolicy::AllowClassical` (#903).
+> Classical JWT algorithms are always refused by `JsonWebTokenVerifier`; there is no opt-in (#903).
 
 ### FR-012: Principals and session ownership
 
@@ -122,7 +122,6 @@ Both `*_with_auth` router constructors shall accept any layer meeting axum's `Ro
 
 - No committed cross-implementation fixture (jose-signed token) for ML-DSA [NEEDS CLARIFICATION: add or accept the scratch probe].
 - `ApiKeyAuthService::Future` is a boxed `dyn Future` per request.
-- `PrincipalName` rejects only ASCII control characters, not C1 or bidi controls (#907).
 
 ## See Also
 

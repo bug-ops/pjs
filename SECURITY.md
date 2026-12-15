@@ -216,9 +216,9 @@ Two things stay global across owners:
 
 `JwtAuthLayer` accepts any `TokenVerifier`; the verifier returns a `TokenSubject` (an optional issuer and a subject), which owns the caller's sessions.
 
-- The bundled verifiers require a `sub` claim and read `iss` when the token has one. An `iss` that is present but not a valid principal name rejects the token.
+- The bundled verifiers require a `sub` claim and read `iss` when the token has one. An `iss` that is present but not a valid principal name rejects the token. A principal name must not contain control characters (C0 and C1), U+2028/U+2029 or bidirectional formatting characters, so it is safe to write to logs.
 - `MlDsaVerifier` (feature `http-auth-ml-dsa`) is the post-quantum choice for asymmetric keys.
-- `JsonWebTokenVerifier` (feature `http-auth-jwt`) accepts HS256/384/512. It refuses RS\*, PS\*, ES\* and EdDSA unless you construct it with `AlgorithmPolicy::AllowClassical`. A cryptographically relevant quantum computer can forge those signatures.
+- `JsonWebTokenVerifier` (feature `http-auth-jwt`) accepts HS256/384/512. It always refuses RS\*, PS\*, ES\* and EdDSA (`ClassicalAlgorithm`) and has no opt-in, because a cryptographically relevant quantum computer can forge those signatures. Use `MlDsaVerifier` for asymmetric keys.
 - Both verifiers can select a key by the token's `kid` from a `KeySet` (at most 32 keys, one algorithm family) and replace the set at runtime through `KeyRotation`.
 
 Residual risks when you accept tokens from more than one issuer:
@@ -274,13 +274,32 @@ Serve this router with `into_make_service_with_connect_info::<SocketAddr>()`.
 - **Always mount `create_ws_ticket_router` behind authentication and rate limiting.** Mounted bare, it gives a ticket to anyone. The router adds no CORS headers; add them if the page is on another origin.
 - A ticket works once and expires after at most 30 seconds. By default an authenticated owner holds at most 8 unredeemed tickets (429 above that) and the store at most 1024 (503). Anonymous issuance has no per-caller quota.
 - Tickets live in process memory. Several instances need sticky routing between the ticket request and the upgrade.
+- Ticket expiry uses a monotonic clock, so a wall-clock step does not shorten or extend a ticket's life. The clock may not advance while the system is suspended.
 - `WsTicketLayer::with_header_auth` serves browsers and native clients on one route; `WsTicketLayer::tickets_only` refuses native clients that send headers.
 
 ### WebSocket Client TLS
 
 `PjsWebSocketClient` requires TLS 1.3 and a verified certificate for `wss://` and offers the hybrid post-quantum key exchange `X25519MLKEM768`. It sends credentials in clear text only to loopback hosts, unless you set `CredentialTransport::AllowPlaintext`.
 
-Residual risk: a server without ML-KEM support negotiates a classical key exchange, so recorded traffic is exposed to a future quantum computer. Web PKI certificate signatures are also classical.
+The key exchange mode is set with `with_key_exchange`:
+
+- `KeyExchange::PreferPostQuantum` (default) offers `X25519MLKEM768` first and still accepts the provider's classical groups.
+- `KeyExchange::RequirePostQuantum` offers `X25519MLKEM768` only. A server that does not select it is refused.
+
+```rust
+use pjson_rs::infrastructure::websocket::{KeyExchange, PjsWebSocketClient};
+
+let client = PjsWebSocketClient::new("wss://internal.example/ws")?
+    .with_key_exchange(KeyExchange::RequirePostQuantum);
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+A refusal in strict mode is a failed connection whose source is `ConnectError::TlsHandshake`, wrapping an `AlertReceived(HandshakeFailure)` alert. The alert does not say that the key exchange was the cause.
+
+Accepted risks:
+
+- In the default `PreferPostQuantum` mode, a server without ML-KEM support negotiates a classical key exchange and nothing reports it, so recorded traffic is exposed to a future quantum computer. Use `RequirePostQuantum` for endpoints you control.
+- Certificate signatures on the public web PKI are classical. Server authentication under `TrustRoots::Platform` is therefore quantum-forgeable in both modes. A private CA with ML-DSA certificates works through `TrustRoots::Custom`. This is a known risk the client cannot remove.
 
 **WASM Security Limits:**
 

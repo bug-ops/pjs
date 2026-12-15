@@ -222,7 +222,7 @@ assert_eq!(verifier.verify(&token), Ok(PrincipalName::new("alice")?.into()));
 
 `verify` returns a `TokenSubject`: the required `sub` claim and the `iss` claim, if present. Together they own the caller's sessions, so require `iss` when you accept several issuers (see [Bearer Tokens](SECURITY.md#bearer-tokens)). The header `alg` must match the key exactly, `exp` is required, and tokens are capped at 16 KiB. Public keys can also be imported from raw bytes, SPKI DER, or an AKP JWK (`MlDsaPublicKey::new`, JWK import).
 
-With `http-auth-jwt`, `JsonWebTokenVerifier<C>` also requires `sub` and still rejects tokens that do not decode into your claims type `C`. It accepts HMAC algorithms; RS\*, PS\*, ES\* and EdDSA need an explicit `AlgorithmPolicy::AllowClassical`. It rejects HMAC secrets shorter than RFC 7518 requires: 32 bytes for HS256, 48 for HS384, 64 for HS512 (32 when no algorithm is listed). Both verifiers support key selection by `kid` and runtime rotation.
+With `http-auth-jwt`, `JsonWebTokenVerifier<C>` also requires `sub` and still rejects tokens that do not decode into your claims type `C`. It accepts HMAC algorithms only; RS\*, PS\*, ES\* and EdDSA are always refused because a quantum computer can forge them (use `MlDsaVerifier` for asymmetric keys). It rejects HMAC secrets shorter than RFC 7518 requires: 32 bytes for HS256, 48 for HS384, 64 for HS512 (32 when no algorithm is listed). Both verifiers support key selection by `kid` and runtime rotation.
 
 ### Sessions, statistics and frames
 
@@ -248,7 +248,9 @@ fn client(api_key: String) -> Result<PjsWebSocketClient, Box<dyn std::error::Err
 }
 ```
 
-`wss` verifies the server against the platform root store; pass `with_trust_roots(TrustRoots::Custom(..))` for a private certificate authority. Server-side setup is in [WebSocket Authentication](SECURITY.md#websocket-authentication).
+`wss` verifies the server against the platform root store; pass `with_trust_roots(TrustRoots::Custom(..))` for a private certificate authority.
+
+`wss` offers the hybrid post-quantum key exchange `X25519MLKEM768` but falls back to a classical one when the server lacks ML-KEM. To refuse such servers, call `with_key_exchange(KeyExchange::RequirePostQuantum)`; see [WebSocket Client TLS](SECURITY.md#websocket-client-tls). Server-side setup is in [WebSocket Authentication](SECURITY.md#websocket-authentication).
 
 ## Status
 

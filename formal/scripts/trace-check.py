@@ -698,7 +698,8 @@ def audit(p: Project, args: argparse.Namespace) -> int:
             theorems.append({"name": name, "requirement": req.id, "role": role, "level": level, "status": status})
 
     passed = not p.problems
-    sorry_count = sum(len(f.sorries) for f in p.files.values())
+    reachable = reachable_modules(p, p.package)
+    sorry_count = sum(len(f.sorries) for f in p.files.values() if f.module in reachable)
     levels = [effective(r, cap) for r in p.requirements]
     event = {
         "event": "proof_checked" if passed else "proof_failed",

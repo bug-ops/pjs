@@ -38,8 +38,8 @@
 //! - **HS256/HS384/HS512 with a secret of at least 256, 384 or 512 bits**: symmetric,
 //!   post-quantum safe. A shorter secret is refused at construction.
 //! - **RS\*, PS\*, ES\*, EdDSA**: classical-only, so a cryptographically relevant quantum
-//!   computer could recover the issuer key and forge tokens. Refused unless opted in
-//!   with `AlgorithmPolicy::AllowClassical`.
+//!   computer could recover the issuer key and forge tokens. Always refused at
+//!   construction; use `MlDsaVerifier` or a custom [`TokenVerifier`].
 //!
 //! With feature `http-auth-ml-dsa`, `MlDsaVerifier` verifies ML-DSA (FIPS 204, RFC 9964)
 //! tokens and `MlDsaSigningKey` issues them. This is the post-quantum choice when
@@ -541,9 +541,7 @@ mod inner {
     // ── jsonwebtoken adapter (feature-gated) ──────────────────────────────────────
 
     #[cfg(feature = "http-auth-jwt")]
-    pub use jsonwebtoken_adapter::{
-        AlgorithmPolicy, JsonWebTokenVerifier, JsonWebTokenVerifierError,
-    };
+    pub use jsonwebtoken_adapter::{JsonWebTokenVerifier, JsonWebTokenVerifierError};
 
     #[cfg(feature = "http-auth-jwt")]
     mod jsonwebtoken_adapter {
@@ -574,27 +572,12 @@ mod inner {
                 /// Length of the supplied secret.
                 actual_bytes: usize,
             },
-            /// `validation.algorithms` lists a quantum-vulnerable signature scheme and
-            /// the policy does not allow it.
-            #[error(
-                "{0:?} is a classical algorithm; use MlDsaVerifier or opt in with \
-                 AlgorithmPolicy::AllowClassical"
-            )]
+            /// `validation.algorithms` lists a quantum-vulnerable signature scheme.
+            #[error("{0:?} is a classical algorithm; use MlDsaVerifier or a custom TokenVerifier")]
             ClassicalAlgorithm(Algorithm),
             /// The key set serves another algorithm family than `validation.algorithms`.
             #[error("key set does not match the family of the allowed algorithms")]
             KeyFamilyMismatch,
-        }
-
-        /// Whether a [`JsonWebTokenVerifier`] may accept quantum-vulnerable signatures.
-        #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-        pub enum AlgorithmPolicy {
-            /// Only HMAC algorithms, which are post-quantum safe.
-            #[default]
-            PostQuantumOnly,
-            /// Also RS\*, PS\*, ES\* and EdDSA. A cryptographically relevant quantum
-            /// computer can forge such tokens.
-            AllowClassical,
         }
 
         /// The caller's `sub` decoded next to the caller-defined claims.
@@ -648,10 +631,9 @@ mod inner {
         ///   verify than RS256 — at 1 000 req/s or more RS256 saturates a CPU core.
         /// - `RS*`, `PS*`, `ES*` and `EdDSA` are classical-only: a cryptographically
         ///   relevant quantum computer can recover the issuer key from its public key
-        ///   and forge tokens. They are refused unless
-        ///   [`AlgorithmPolicy::AllowClassical`] is given. Use them only when asymmetric key distribution is a hard
-        ///   requirement, and prefer the post-quantum `MlDsaVerifier` (feature
-        ///   `http-auth-ml-dsa`, RFC 9964) when the issuer can sign with ML-DSA.
+        ///   and forge tokens. They are always refused at construction. When asymmetric
+        ///   key distribution is a hard requirement, use the post-quantum `MlDsaVerifier`
+        ///   (feature `http-auth-ml-dsa`, RFC 9964) or implement [`TokenVerifier`].
         ///
         /// An HMAC secret shorter than RFC 7518 section 3.2 requires (32, 48 or 64 bytes
         /// for HS256, HS384 or HS512) is refused at construction.
@@ -701,7 +683,7 @@ mod inner {
             /// an HMAC secret shorter than the floor of `validation.algorithms`. The
             /// floor is set by the strictest allowed HS algorithm (HS256 32 bytes, HS384
             /// 48, HS512 64), so `[HS256, HS512]` needs 64 bytes. A list without any HS
-            /// entry (empty, or only asymmetric algorithms) uses the HS256 floor of 32
+            /// entry (empty) uses the HS256 floor of 32
             /// bytes; `jsonwebtoken` itself does not reject that pairing at construction,
             /// it only fails every token at verification. The length is that of the
             /// decoded secret, so a key from `DecodingKey::from_base64_secret` is
@@ -710,22 +692,8 @@ mod inner {
                 decoding_key: DecodingKey,
                 validation: Validation,
             ) -> Result<Self, JsonWebTokenVerifierError> {
-                Self::new_with_policy(decoding_key, validation, AlgorithmPolicy::PostQuantumOnly)
-            }
-
-            /// Like [`new`](Self::new) with an explicit [`AlgorithmPolicy`].
-            ///
-            /// # Errors
-            ///
-            /// As [`new`](Self::new); classical algorithms are refused only under
-            /// [`AlgorithmPolicy::PostQuantumOnly`].
-            pub fn new_with_policy(
-                decoding_key: DecodingKey,
-                validation: Validation,
-                policy: AlgorithmPolicy,
-            ) -> Result<Self, JsonWebTokenVerifierError> {
                 let keys = KeyRotation::new(KeySet::single(decoding_key));
-                Self::checked(keys, validation, policy)
+                Self::checked(keys, validation)
             }
 
             /// Verify against a key set selected by the token header `kid` and
@@ -760,24 +728,6 @@ mod inner {
                 keys: KeyRotation<DecodingKey>,
                 validation: Validation,
             ) -> Result<Self, JsonWebTokenVerifierError> {
-                Self::with_rotating_keys_and_policy(
-                    keys,
-                    validation,
-                    AlgorithmPolicy::PostQuantumOnly,
-                )
-            }
-
-            /// Like [`with_rotating_keys`](Self::with_rotating_keys) with an explicit
-            /// [`AlgorithmPolicy`].
-            ///
-            /// # Errors
-            ///
-            /// As [`with_rotating_keys`](Self::with_rotating_keys).
-            pub fn with_rotating_keys_and_policy(
-                keys: KeyRotation<DecodingKey>,
-                validation: Validation,
-                policy: AlgorithmPolicy,
-            ) -> Result<Self, JsonWebTokenVerifierError> {
                 let family = keys.current().family();
                 if validation
                     .algorithms
@@ -786,13 +736,12 @@ mod inner {
                 {
                     return Err(JsonWebTokenVerifierError::KeyFamilyMismatch);
                 }
-                Self::checked(keys, validation, policy)
+                Self::checked(keys, validation)
             }
 
             fn checked(
                 keys: KeyRotation<DecodingKey>,
                 validation: Validation,
-                policy: AlgorithmPolicy,
             ) -> Result<Self, JsonWebTokenVerifierError> {
                 if CryptoProvider::try_get_default().is_none() {
                     return Err(JsonWebTokenVerifierError::NoCryptoProvider);
@@ -804,15 +753,7 @@ mod inner {
                     )
                 });
                 if let Some(algorithm) = classical {
-                    match policy {
-                        AlgorithmPolicy::PostQuantumOnly => {
-                            return Err(JsonWebTokenVerifierError::ClassicalAlgorithm(algorithm));
-                        }
-                        AlgorithmPolicy::AllowClassical => tracing::warn!(
-                            ?algorithm,
-                            "accepting quantum-vulnerable token signatures; prefer MlDsaVerifier"
-                        ),
-                    }
+                    return Err(JsonWebTokenVerifierError::ClassicalAlgorithm(algorithm));
                 }
                 for key in keys.current().keys() {
                     check_hmac_floor(key, &validation)?;
@@ -1063,11 +1004,25 @@ mod inner {
         #[cfg(feature = "http-auth-jwt")]
         mod hs256 {
             use super::*;
-            use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation};
+            use crate::infrastructure::http::auth::{KeyRotation, KeySet};
+            use jsonwebtoken::{
+                Algorithm, AlgorithmFamily, DecodingKey, EncodingKey, Header, Validation,
+            };
             use serde::{Deserialize, Serialize};
 
             const SECRET: &[u8] = b"test-secret-of-at-least-32-bytes";
             const FAR_FUTURE: u64 = 4_102_444_800;
+            const CLASSICAL: [Algorithm; 9] = [
+                Algorithm::RS256,
+                Algorithm::RS384,
+                Algorithm::RS512,
+                Algorithm::PS256,
+                Algorithm::PS384,
+                Algorithm::PS512,
+                Algorithm::ES256,
+                Algorithm::ES384,
+                Algorithm::EdDSA,
+            ];
 
             #[derive(Serialize, Deserialize)]
             struct Claims {
@@ -1118,17 +1073,58 @@ mod inner {
             }
 
             #[test]
-            fn hmac_key_with_only_asymmetric_algorithms_uses_the_32_byte_floor() {
+            fn hmac_key_with_no_algorithms_uses_the_32_byte_floor() {
                 let new = |len: usize| {
-                    JsonWebTokenVerifier::<Claims>::new_with_policy(
+                    let mut validation = Validation::new(Algorithm::HS256);
+                    validation.algorithms.clear();
+                    JsonWebTokenVerifier::<Claims>::new(
                         DecodingKey::from_secret(&vec![b'k'; len]).unwrap(),
-                        Validation::new(Algorithm::RS256),
-                        AlgorithmPolicy::AllowClassical,
+                        validation,
                     )
                 };
 
                 assert!(new(32).is_ok());
                 assert!(new(31).is_err());
+            }
+
+            #[test]
+            fn every_classical_algorithm_is_refused_by_new_alone_or_mixed() {
+                for algorithm in CLASSICAL {
+                    for algorithms in [vec![algorithm], vec![Algorithm::HS256, algorithm]] {
+                        let mut validation = Validation::new(Algorithm::HS256);
+                        validation.algorithms = algorithms;
+                        let result = JsonWebTokenVerifier::<Claims>::new(
+                            DecodingKey::from_secret(SECRET).unwrap(),
+                            validation,
+                        );
+                        assert_eq!(
+                            result.err(),
+                            Some(JsonWebTokenVerifierError::ClassicalAlgorithm(algorithm))
+                        );
+                    }
+                }
+            }
+
+            #[test]
+            fn every_classical_algorithm_is_refused_by_with_rotating_keys() {
+                for algorithm in CLASSICAL {
+                    let key = match algorithm.family() {
+                        AlgorithmFamily::Rsa => DecodingKey::from_rsa_raw_components(&[1], &[1]),
+                        AlgorithmFamily::Ec => DecodingKey::from_ec_der(&[1]),
+                        AlgorithmFamily::Ed => DecodingKey::from_ed_der(&[1]),
+                        AlgorithmFamily::Hmac => unreachable!("{algorithm:?} is classical"),
+                    };
+                    let mut validation = Validation::new(Algorithm::HS256);
+                    validation.algorithms = vec![algorithm];
+                    let result = JsonWebTokenVerifier::<Claims>::with_rotating_keys(
+                        KeyRotation::new(KeySet::single(key)),
+                        validation,
+                    );
+                    assert_eq!(
+                        result.err(),
+                        Some(JsonWebTokenVerifierError::ClassicalAlgorithm(algorithm))
+                    );
+                }
             }
 
             #[test]
@@ -1322,7 +1318,7 @@ pub use inner::{
 };
 
 #[cfg(all(feature = "http-server", feature = "http-auth-jwt"))]
-pub use inner::{AlgorithmPolicy, JsonWebTokenVerifier, JsonWebTokenVerifierError};
+pub use inner::{JsonWebTokenVerifier, JsonWebTokenVerifierError};
 
 #[cfg(feature = "http-server")]
 mod key_set;

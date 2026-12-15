@@ -31,7 +31,7 @@ flowchart TD
   G -->|yes| EB["Error::LimitExceeded(InputSize)"]
   G -->|no| W{"all whitespace?"}
   W -->|yes| E0["empty result, consumed 0"]
-  W -->|no| J["Jiter (+allow_inf_nan, +allow_partial_strings)"]
+  W -->|no| J["Jiter (+allow_partial_strings)"]
   J --> WK["walk(depth, path, config)"]
   WK -->|Complete| R1["trailing whitespace absorbed, is_complete if consumed == len"]
   WK -->|Truncated| R2["partial value, is_complete false"]

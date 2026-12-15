@@ -13,7 +13,7 @@ use std::fmt;
 
 /// Domain-specific representation of JSON-like data
 /// This replaces serde_json::Value to maintain Clean Architecture principles
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JsonData {
     #[default]
@@ -25,8 +25,8 @@ pub enum JsonData {
     Integer(i64),
     /// Integer above `i64::MAX`, kept exact (e.g. 64-bit ids and hashes)
     LargeUnsigned(LargeUnsigned),
-    /// Float value (stored as f64 for simplicity)
-    Float(f64),
+    /// Finite float value
+    Float(FiniteF64),
     /// String value
     String(String),
     /// Array of JsonData values
@@ -72,6 +72,98 @@ impl TryFrom<u64> for LargeUnsigned {
     }
 }
 
+/// Error returned when a NaN or infinite `f64` is offered as a JSON number.
+///
+/// JSON (RFC 8259 §6) has no representation for non-finite numbers.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs_domain::value_objects::{FiniteF64, NonFiniteFloat};
+///
+/// assert_eq!(FiniteF64::try_from(f64::NAN), Err(NonFiniteFloat));
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("JSON does not support NaN or infinite float values (RFC 8259 §6)")]
+pub struct NonFiniteFloat;
+
+impl From<NonFiniteFloat> for DomainError {
+    fn from(err: NonFiniteFloat) -> Self {
+        Self::InvalidInput(err.to_string())
+    }
+}
+
+/// An `f64` that is neither NaN nor infinite.
+///
+/// The finiteness invariant makes `Eq` and `Hash` sound: equality compares the
+/// bit patterns with `-0.0` folded into `0.0`, and equal values hash equally.
+/// [`Display`](fmt::Display) prints exactly what `serde_json` serializes for the
+/// value, so the text parses back as a float and not as an integer.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs_domain::value_objects::FiniteF64;
+///
+/// let one = FiniteF64::try_from(1.0).unwrap();
+/// assert_eq!(one.get(), 1.0);
+/// assert_eq!(one.to_string(), "1.0");
+/// assert_eq!(FiniteF64::try_from(0.0), FiniteF64::try_from(-0.0));
+/// assert!(FiniteF64::try_from(f64::INFINITY).is_err());
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct FiniteF64(f64);
+
+impl FiniteF64 {
+    /// Positive zero.
+    pub const ZERO: Self = Self(0.0);
+
+    /// The wrapped value, bit for bit as it was supplied.
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+
+    fn canonical_bits(self) -> u64 {
+        if self.0 == 0.0 {
+            0.0_f64.to_bits()
+        } else {
+            self.0.to_bits()
+        }
+    }
+}
+
+impl TryFrom<f64> for FiniteF64 {
+    type Error = NonFiniteFloat;
+
+    fn try_from(value: f64) -> Result<Self, NonFiniteFloat> {
+        if value.is_finite() {
+            Ok(Self(value))
+        } else {
+            Err(NonFiniteFloat)
+        }
+    }
+}
+
+impl PartialEq for FiniteF64 {
+    fn eq(&self, other: &Self) -> bool {
+        self.canonical_bits() == other.canonical_bits()
+    }
+}
+
+impl Eq for FiniteF64 {}
+
+impl std::hash::Hash for FiniteF64 {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.canonical_bits().hash(state);
+    }
+}
+
+impl fmt::Display for FiniteF64 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&serde_json::to_string(&self.0).map_err(|_| fmt::Error)?)
+    }
+}
+
 impl JsonData {
     /// Create a new null value
     pub fn null() -> Self {
@@ -104,12 +196,7 @@ impl JsonData {
     /// assert!(JsonData::float(f64::INFINITY).is_err());
     /// ```
     pub fn float(value: f64) -> DomainResult<Self> {
-        if value.is_nan() || value.is_infinite() {
-            return Err(DomainError::InvalidInput(
-                "JSON does not support NaN or infinite float values (RFC 8259 §6)".to_string(),
-            ));
-        }
-        Ok(Self::Float(value))
+        Ok(Self::Float(FiniteF64::try_from(value)?))
     }
 
     /// Create a new string value
@@ -198,7 +285,7 @@ impl JsonData {
     /// when the exact value matters.
     pub fn as_f64(&self) -> Option<f64> {
         match self {
-            Self::Float(f) => Some(*f),
+            Self::Float(f) => Some(f.get()),
             Self::Integer(i) => Some(*i as f64),
             Self::LargeUnsigned(u) => Some(u.get() as f64),
             _ => None,
@@ -338,8 +425,7 @@ impl fmt::Display for JsonData {
             Self::Bool(b) => write!(f, "{b}"),
             Self::Integer(i) => write!(f, "{i}"),
             Self::LargeUnsigned(u) => write!(f, "{}", u.get()),
-            Self::Float(float_val) if float_val.is_finite() => write!(f, "{float_val}"),
-            Self::Float(_) => write!(f, "null"),
+            Self::Float(float_val) => write!(f, "{float_val}"),
             Self::String(s) => write_json_str(f, s),
             Self::Array(arr) => {
                 write!(f, "[")?;
@@ -366,41 +452,6 @@ impl fmt::Display for JsonData {
     }
 }
 
-/// Canonical bit pattern of a float for equality and hashing: `-0.0` folds into
-/// `0.0` and every NaN into one value, so `==` is reflexive and agrees with `Hash`.
-fn canonical_float_bits(f: f64) -> u64 {
-    if f == 0.0 {
-        0.0_f64.to_bits()
-    } else if f.is_nan() {
-        f64::NAN.to_bits()
-    } else {
-        f.to_bits()
-    }
-}
-
-/// Structural equality in which floats compare by canonical bits: `0.0 == -0.0`
-/// and `NaN == NaN`, so the relation is a true equivalence and consistent with
-/// [`Hash`](std::hash::Hash).
-impl PartialEq for JsonData {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Null, Self::Null) => true,
-            (Self::Bool(a), Self::Bool(b)) => a == b,
-            (Self::Integer(a), Self::Integer(b)) => a == b,
-            (Self::LargeUnsigned(a), Self::LargeUnsigned(b)) => a == b,
-            (Self::Float(a), Self::Float(b)) => {
-                canonical_float_bits(*a) == canonical_float_bits(*b)
-            }
-            (Self::String(a), Self::String(b)) => a == b,
-            (Self::Array(a), Self::Array(b)) => a == b,
-            (Self::Object(a), Self::Object(b)) => a == b,
-            _ => false,
-        }
-    }
-}
-
-impl Eq for JsonData {}
-
 impl std::hash::Hash for JsonData {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         match self {
@@ -415,7 +466,7 @@ impl std::hash::Hash for JsonData {
             }
             Self::Float(f) => {
                 3u8.hash(state);
-                canonical_float_bits(*f).hash(state);
+                f.hash(state);
             }
             Self::String(s) => {
                 4u8.hash(state);
@@ -496,10 +547,10 @@ impl From<serde_json::Value> for JsonData {
                     Self::Integer(i)
                 } else if let Some(u) = n.as_u64() {
                     Self::from(u)
-                } else if let Some(f) = n.as_f64() {
-                    Self::Float(f)
                 } else {
-                    Self::Float(0.0) // fallback
+                    n.as_f64()
+                        .and_then(|f| FiniteF64::try_from(f).ok())
+                        .map_or(Self::Float(FiniteF64::ZERO), Self::Float)
                 }
             }
             serde_json::Value::String(s) => Self::String(s),
@@ -545,7 +596,7 @@ impl Serialize for JsonData {
             JsonData::Bool(b) => serializer.serialize_bool(*b),
             JsonData::Integer(i) => serializer.serialize_i64(*i),
             JsonData::LargeUnsigned(u) => serializer.serialize_u64(u.get()),
-            JsonData::Float(f) => serializer.serialize_f64(*f),
+            JsonData::Float(f) => serializer.serialize_f64(f.get()),
             JsonData::String(s) => serializer.serialize_str(s),
             JsonData::Array(arr) => {
                 let mut seq = serializer.serialize_seq(Some(arr.len()))?;
@@ -738,12 +789,9 @@ impl<'de> Visitor<'de> for JsonDataVisitor {
     where
         E: DeError,
     {
-        if v.is_nan() || v.is_infinite() {
-            return Err(E::custom(
-                "JSON does not support NaN or infinite float values (RFC 8259 §6)",
-            ));
-        }
-        Ok(JsonData::Float(v))
+        FiniteF64::try_from(v)
+            .map(JsonData::Float)
+            .map_err(E::custom)
     }
 
     fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
@@ -787,11 +835,15 @@ impl<'de> Visitor<'de> for JsonDataVisitor {
 mod tests {
     use super::*;
 
+    fn fin(value: f64) -> FiniteF64 {
+        FiniteF64::try_from(value).unwrap()
+    }
+
     #[test]
     fn test_json_data_creation() {
         assert_eq!(JsonData::null(), JsonData::Null);
         assert_eq!(JsonData::bool(true), JsonData::Bool(true));
-        assert_eq!(JsonData::float(42.0).unwrap(), JsonData::Float(42.0));
+        assert_eq!(JsonData::float(42.0).unwrap(), JsonData::Float(fin(42.0)));
         assert_eq!(
             JsonData::string("hello"),
             JsonData::String("hello".to_string())
@@ -871,7 +923,7 @@ mod tests {
 
     #[test]
     fn test_signed_zero_equal_and_hash_equal() {
-        let (pos, neg) = (JsonData::Float(0.0), JsonData::Float(-0.0));
+        let (pos, neg) = (JsonData::Float(fin(0.0)), JsonData::Float(fin(-0.0)));
         assert_eq!(pos, neg);
         assert_eq!(hash_of(&pos), hash_of(&neg));
         let set: std::collections::HashSet<JsonData> = [pos, neg].into_iter().collect();
@@ -879,19 +931,9 @@ mod tests {
     }
 
     #[test]
-    fn test_nan_is_reflexive_and_hash_consistent() {
-        let nan = JsonData::Float(f64::NAN);
-        let other_nan = JsonData::Float(-f64::NAN);
-        assert_eq!(nan, nan.clone());
-        assert_eq!(nan, other_nan);
-        assert_eq!(hash_of(&nan), hash_of(&other_nan));
-        assert_ne!(nan, JsonData::Float(f64::INFINITY));
-    }
-
-    #[test]
     fn test_nested_float_equality_consistent_with_hash() {
-        let a = JsonData::array(vec![JsonData::Float(0.0), JsonData::Float(f64::NAN)]);
-        let b = JsonData::array(vec![JsonData::Float(-0.0), JsonData::Float(f64::NAN)]);
+        let a = JsonData::array(vec![JsonData::Float(fin(0.0)), JsonData::Float(fin(1.5))]);
+        let b = JsonData::array(vec![JsonData::Float(fin(-0.0)), JsonData::Float(fin(1.5))]);
         assert_eq!(a, b);
         assert_eq!(hash_of(&a), hash_of(&b));
 
@@ -900,8 +942,8 @@ mod tests {
                 order
                     .iter()
                     .map(|k| {
-                        let v = if *k == "z" { zero } else { f64::NAN };
-                        (k.to_string(), JsonData::Float(v))
+                        let v = if *k == "z" { zero } else { 2.5 };
+                        (k.to_string(), JsonData::Float(fin(v)))
                     })
                     .collect(),
             )
@@ -911,6 +953,67 @@ mod tests {
         assert_eq!(hash_of(&x), hash_of(&y));
         let nested = |o: JsonData| JsonData::object(HashMap::from([("o".to_string(), o)]));
         assert_eq!(hash_of(&nested(x)), hash_of(&nested(y)));
+    }
+
+    #[test]
+    fn test_finite_f64_rejects_non_finite() {
+        for value in [f64::NAN, -f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(FiniteF64::try_from(value), Err(NonFiniteFloat));
+            assert!(matches!(
+                JsonData::float(value),
+                Err(DomainError::InvalidInput(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn test_finite_f64_keeps_bits_and_folds_signed_zero() {
+        let negative_zero = fin(-0.0);
+        assert_eq!(negative_zero.get().to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(negative_zero, FiniteF64::ZERO);
+        assert_eq!(
+            hash_of(&JsonData::Float(negative_zero)),
+            hash_of(&JsonData::Float(FiniteF64::ZERO))
+        );
+        assert_ne!(fin(1.0), fin(-1.0));
+    }
+
+    const DISPLAY_SAMPLES: [f64; 10] = [
+        0.0,
+        -0.0,
+        1.0,
+        0.1,
+        1e300,
+        1e-7,
+        f64::MAX,
+        f64::MIN_POSITIVE,
+        5e-324,
+        985.690_694_632_869_5,
+    ];
+
+    fn assert_display_contract(value: f64) {
+        let text = fin(value).to_string();
+        assert_eq!(text, serde_json::to_string(&value).unwrap());
+        assert_eq!(text.parse::<f64>().unwrap().to_bits(), value.to_bits());
+        let reparsed: JsonData = serde_json::from_str(&text).unwrap();
+        assert!(reparsed.is_float(), "{text} reparsed as {reparsed:?}");
+        assert_eq!(JsonData::Float(fin(value)).to_string(), text);
+    }
+
+    #[test]
+    fn test_finite_f64_display_matches_serialize_and_round_trips_kind() {
+        for value in DISPLAY_SAMPLES {
+            assert_display_contract(value);
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn prop_finite_f64_display_contract(bits in proptest::num::u64::ANY) {
+            let value = f64::from_bits(bits);
+            proptest::prop_assume!(value.is_finite());
+            assert_display_contract(value);
+        }
     }
 
     #[test]
@@ -937,20 +1040,6 @@ mod tests {
         ]));
         let parsed: serde_json::Value = serde_json::from_str(&nested.to_string()).unwrap();
         assert_eq!(parsed, serde_json::to_value(&nested).unwrap());
-    }
-
-    #[test]
-    fn test_display_non_finite_floats_match_serialize() {
-        let values = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
-        let array = JsonData::array(values.iter().map(|v| JsonData::Float(*v)).collect());
-        let object = JsonData::object(HashMap::from([
-            ("nan".to_string(), JsonData::Float(f64::NAN)),
-            ("inf".to_string(), JsonData::Float(f64::INFINITY)),
-        ]));
-        for data in [array, object] {
-            let parsed: serde_json::Value = serde_json::from_str(&data.to_string()).unwrap();
-            assert_eq!(parsed, serde_json::to_value(&data).unwrap());
-        }
     }
 
     #[test]
@@ -1178,20 +1267,6 @@ mod tests {
         let value = serde_json::to_value(&data).unwrap();
         let back = JsonData::from(value);
         assert_eq!(data, back);
-    }
-
-    #[test]
-    fn test_non_finite_float_serializes_as_json_null() {
-        // JsonData::float() rejects NaN/infinite values, so this bypasses
-        // the validating constructor directly (only possible inside this
-        // crate) to exercise the Serialize impl's non-finite branch, which
-        // is the single canonical conversion path now that the divergent
-        // JsonAdapter::to_serde_value (NaN/Infinity -> 0) is removed.
-        for non_finite in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let data = JsonData::Float(non_finite);
-            let value = serde_json::to_value(&data).unwrap();
-            assert_eq!(value, serde_json::Value::Null);
-        }
     }
 
     /// `levels` nested MessagePack fixarray-of-1 headers wrapping a nil.

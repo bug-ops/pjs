@@ -38,8 +38,8 @@
 
 use std::collections::HashMap;
 
-use jiter::{Jiter, JiterErrorType, JsonErrorType, NumberAny, NumberInt, Peek};
-use pjson_rs_domain::value_objects::{JsonData, JsonPath};
+use jiter::{Jiter, JiterError, JiterErrorType, JsonErrorType, NumberAny, NumberInt, Peek};
+use pjson_rs_domain::value_objects::{FiniteF64, JsonData, JsonPath};
 
 use crate::Result;
 use crate::config::{ValidatedSecurityConfig, security::MaxDepth};
@@ -207,9 +207,9 @@ pub enum ParseDiagnostic {
     /// to [`JsonData::Float`] via `f64` parsing of the decimal string.
     ///
     /// `original` is the lossless decimal string from jiter; `converted` is
-    /// the `f64` that landed in `JsonData`. When `converted.is_infinite()`,
-    /// the value overflows `f64::MAX`. A strict consumer can compare the two
-    /// and reject the frame.
+    /// the finite `f64` that landed in `JsonData`. A strict consumer can
+    /// compare the two and reject the frame. A value beyond `f64::MAX` has no
+    /// finite conversion and is a parse error instead.
     BigIntLossyConversion {
         /// Path to the affected number in the document.
         path: JsonPath,
@@ -263,11 +263,6 @@ pub struct JiterConfig {
     ///
     /// Default: `true`.
     pub allow_trailing_strings: bool,
-
-    /// Whether `NaN`/`Infinity`/`-Infinity` in input are accepted as numbers.
-    ///
-    /// Default: `false`.
-    pub allow_inf_nan: bool,
 }
 
 impl Default for JiterConfig {
@@ -295,7 +290,6 @@ impl From<&ValidatedSecurityConfig> for JiterConfig {
             max_depth: MaxDepth::from(security),
             emit_streaming_hint: true,
             allow_trailing_strings: true,
-            allow_inf_nan: false,
         }
     }
 }
@@ -361,9 +355,6 @@ impl PartialJsonParser for JiterPartialParser {
         }
 
         let mut jiter = Jiter::new(input);
-        if self.config.allow_inf_nan {
-            jiter = jiter.with_allow_inf_nan();
-        }
         if self.config.allow_trailing_strings {
             jiter = jiter.with_allow_partial_strings();
         }
@@ -508,6 +499,10 @@ impl<'a> Tokens<'a> {
     fn index(&self) -> usize {
         self.jiter.current_index().min(self.len)
     }
+
+    fn at_end(&self) -> bool {
+        self.index() == self.len
+    }
 }
 
 impl<'a> std::ops::Deref for Tokens<'a> {
@@ -599,6 +594,24 @@ fn walk_string(jiter: &mut Tokens<'_>, pre_open: usize, _config: &JiterConfig) -
     }
 }
 
+/// A number beyond `f64` range has no `JsonData` representation. At the input
+/// end it may still be a prefix of a valid stream, so it is truncated like a
+/// bare `-`; once a byte follows, the number is complete and out of range.
+fn non_finite_number(jiter: &Tokens<'_>, pre: usize) -> WalkOutcome {
+    if jiter.at_end() {
+        WalkOutcome::Truncated {
+            partial: JsonData::Null,
+            cursor: pre,
+            diagnostics: vec![],
+        }
+    } else {
+        WalkOutcome::Hard(JiterError {
+            error_type: JiterErrorType::JsonError(JsonErrorType::NumberOutOfRange),
+            index: pre,
+        })
+    }
+}
+
 fn walk_number(jiter: &mut Tokens<'_>, peek: Peek, pre: usize, path: &JsonPath) -> WalkOutcome {
     match jiter.known_number(peek) {
         Ok(NumberAny::Int(NumberInt::Int(i))) => WalkOutcome::Complete {
@@ -615,9 +628,6 @@ fn walk_number(jiter: &mut Tokens<'_>, peek: Peek, pre: usize, path: &JsonPath) 
                     diagnostics: vec![],
                 };
             }
-            // M4 fix: use expect() (BigInt::to_string() always produces a valid
-            // decimal that f64::from_str can attempt); detect overflow via
-            // is_infinite() and emit a rich diagnostic.
             #[expect(
                 clippy::expect_used,
                 reason = "a BigInt's decimal rendering always parses as f64"
@@ -625,8 +635,11 @@ fn walk_number(jiter: &mut Tokens<'_>, peek: Peek, pre: usize, path: &JsonPath) 
             let converted: f64 = original
                 .parse()
                 .expect("BigInt produces parseable decimal for f64::from_str");
+            let Ok(finite) = FiniteF64::try_from(converted) else {
+                return non_finite_number(jiter, pre);
+            };
             WalkOutcome::Complete {
-                value: JsonData::Float(converted),
+                value: JsonData::Float(finite),
                 cursor: jiter.index(),
                 diagnostics: vec![ParseDiagnostic::BigIntLossyConversion {
                     path: path.clone(),
@@ -635,10 +648,13 @@ fn walk_number(jiter: &mut Tokens<'_>, peek: Peek, pre: usize, path: &JsonPath) 
                 }],
             }
         }
-        Ok(NumberAny::Float(f)) => WalkOutcome::Complete {
-            value: JsonData::Float(f),
-            cursor: jiter.index(),
-            diagnostics: vec![],
+        Ok(NumberAny::Float(f)) => match FiniteF64::try_from(f) {
+            Ok(finite) => WalkOutcome::Complete {
+                value: JsonData::Float(finite),
+                cursor: jiter.index(),
+                diagnostics: vec![],
+            },
+            Err(_) => non_finite_number(jiter, pre),
         },
         Err(e)
             if matches!(
@@ -1159,6 +1175,41 @@ mod tests {
             lossy.diagnostics[..],
             [ParseDiagnostic::BigIntLossyConversion { .. }]
         );
+    }
+
+    fn digits_400() -> String {
+        "9".repeat(400)
+    }
+
+    #[test]
+    fn test_out_of_range_numbers_are_errors_once_terminated() {
+        let huge = digits_400();
+        for input in [
+            "1e999 ".to_string(),
+            "[1e999]".to_string(),
+            "-1e999,".to_string(),
+            format!("[{huge}]"),
+            format!("{huge} "),
+        ] {
+            assert!(parser().parse_partial(input.as_bytes()).is_err(), "{input}");
+        }
+    }
+
+    #[test]
+    fn test_out_of_range_number_at_input_end_is_truncated() {
+        let huge = digits_400();
+        for (input, consumed) in [
+            ("[1e999".to_string(), 1),
+            (format!("[{huge}"), 1),
+            ("[1,1e999".to_string(), 3),
+        ] {
+            let r = parser().parse_partial(input.as_bytes()).unwrap();
+            assert!(!r.is_complete, "{input}");
+            assert_eq!(r.consumed, consumed, "{input}");
+        }
+        let top = parser().parse_partial(b"1e999").unwrap();
+        assert!(!top.is_complete);
+        assert_eq!(top.consumed, 0);
     }
 
     #[test]

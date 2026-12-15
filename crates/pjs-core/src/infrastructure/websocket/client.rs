@@ -3,7 +3,7 @@
 #[cfg(feature = "websocket-client")]
 use super::{Framing, PJS_SUBPROTOCOL_V1, StreamOptions, WriteFailure, WsMessage};
 use super::{
-    tls::{self, TrustRoots},
+    tls::{self, KeyExchange, TrustRoots},
     upgrade::{ConnectError, ConnectTimeout, CredentialTransport, UpgradeCredential},
 };
 use crate::{
@@ -203,6 +203,7 @@ pub struct PjsWebSocketClient {
     credential: Option<UpgradeCredential>,
     credential_transport: CredentialTransport,
     trust_roots: TrustRoots,
+    key_exchange: KeyExchange,
     /// Built on the first `wss` connection and reused afterwards.
     tls: OnceCell<Arc<rustls::ClientConfig>>,
 }
@@ -684,6 +685,7 @@ impl PjsWebSocketClient {
             credential: None,
             credential_transport: CredentialTransport::default(),
             trust_roots: TrustRoots::default(),
+            key_exchange: KeyExchange::default(),
             tls: OnceCell::new(),
         })
     }
@@ -783,6 +785,15 @@ impl PjsWebSocketClient {
         self
     }
 
+    /// Chooses which key exchange groups `wss://` connections accept; the
+    /// default is [`KeyExchange::PreferPostQuantum`].
+    #[must_use]
+    pub fn with_key_exchange(mut self, key_exchange: KeyExchange) -> Self {
+        self.key_exchange = key_exchange;
+        self.tls = OnceCell::new();
+        self
+    }
+
     /// The TLS connector for `wss`; `None` for `ws`.
     async fn connector(&self) -> Result<Option<Connector>, BoxError> {
         if self.url.scheme() != "wss" {
@@ -792,7 +803,8 @@ impl PjsWebSocketClient {
             .tls
             .get_or_try_init(|| async {
                 let roots = self.trust_roots.clone();
-                tokio::task::spawn_blocking(move || tls::client_config(&roots))
+                let key_exchange = self.key_exchange;
+                tokio::task::spawn_blocking(move || tls::client_config(&roots, key_exchange))
                     .await?
                     .map_err(|e| BoxError::from(ConnectError::TlsSetup(e)))
             })

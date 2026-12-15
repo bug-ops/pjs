@@ -26,7 +26,7 @@ fn arb_scalar() -> impl Strategy<Value = JsonData> {
         prop::sample::select(&[i64::MAX as u64, i64::MAX as u64 + 1, u64::MAX][..])
             .prop_map(JsonData::from),
         any::<u64>().prop_map(JsonData::from),
-        arb_finite_f64().prop_map(JsonData::Float),
+        arb_finite_f64().prop_filter_map("finite float", |f| JsonData::float(f).ok()),
         arb_key().prop_map(JsonData::from),
     ]
 }
@@ -43,7 +43,7 @@ fn arb_json_data() -> impl Strategy<Value = JsonData> {
 /// Protocol equality: `PartialEq` on `JsonData` treats `-0.0` and `0.0` as equal.
 fn same(a: &JsonData, b: &JsonData) -> bool {
     match (a, b) {
-        (JsonData::Float(x), JsonData::Float(y)) => x.to_bits() == y.to_bits(),
+        (JsonData::Float(x), JsonData::Float(y)) => x.get().to_bits() == y.get().to_bits(),
         (JsonData::Array(x), JsonData::Array(y)) => {
             x.len() == y.len() && x.iter().zip(y).all(|(a, b)| same(a, b))
         }
@@ -110,9 +110,9 @@ proptest! {
 #[test]
 fn test_decode_round_trip_keeps_number_kind_and_sign() {
     for data in [
-        JsonData::Float(-0.0),
-        JsonData::Float(0.0),
-        JsonData::Float(1.0),
+        JsonData::float(-0.0).unwrap(),
+        JsonData::float(0.0).unwrap(),
+        JsonData::float(1.0).unwrap(),
         JsonData::Integer(1),
         JsonData::from(i64::MIN),
         JsonData::from(i64::MAX),

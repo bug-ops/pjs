@@ -23,7 +23,7 @@ code:
   - crates/pjs-core/tests/stream_session_comprehensive.rs
   - crates/pjs-domain/src/events/mod.rs
   - crates/pjs-domain/src/entities/stream.rs
-verified: 2026-12-07
+verified: 2026-12-15
 ---
 
 # Spec 053: StreamSession Aggregate
@@ -125,7 +125,7 @@ WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the se
 
 ### FR-013 Session owner
 
-`StreamSession` shall hold an immutable `owner: Principal` (`StreamSession::new` gives `Principal::Anonymous`). `Principal` is `Anonymous` or `Authenticated(AuthenticatedPrincipal)`; equality includes the authentication scheme and, for bearer tokens, the (issuer, subject) pair, so an API-key name and a token subject with the same text are different owners. `PrincipalName` is 1..=256 bytes without ASCII control characters (#824).
+`StreamSession` shall hold an immutable `owner: Principal` (`StreamSession::new` gives `Principal::Anonymous`). `Principal` is `Anonymous` or `Authenticated(AuthenticatedPrincipal)`; equality includes the authentication scheme and, for bearer tokens, the (issuer, subject) pair, so an API-key name and a token subject with the same text are different owners. `PrincipalName` is 1..=256 bytes without control characters (Unicode Cc, including C0, DEL and C1), the line and paragraph separators U+2028 and U+2029, or the bidirectional formatting characters (U+061C, U+200E, U+200F, U+202A-U+202E, U+2066-U+2069); every such character gives `InvalidPrincipalName::ControlCharacter`, also on deserialization (#824, #907).
 
 ## 4. Non-Functional Requirements
 - NFR-PERF-001: `DeliveryClaim::prepare` traverses the source document and must run outside the repository lock.

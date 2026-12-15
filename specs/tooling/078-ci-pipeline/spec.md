@@ -35,7 +35,7 @@ code:
   - fuzz/osv-scanner.toml
   - rust-toolchain.toml
   - .cargo/config.toml
-verified: 2026-12-07
+verified: 2026-12-15
 ---
 
 # Spec 078: CI pipeline and supply-chain gates
@@ -100,7 +100,7 @@ Job `security-osv` (pull_request, merge_group, schedule) shall run `google/osv-s
 Status: done.
 
 ### FR-015 Feature matrix and MSRV
-Job `feature-matrix` (default stable toolchain, `cargo-hack`) shall run `cargo hack check -p pjson-rs -p pjson-rs-domain --each-feature --no-dev-deps --keep-going`, so every feature compiles on its own and one run reports every broken combination (#615). Its `Check each feature` step sets `CARGO_BUILD_WARNINGS=warn` (`--no-dev-deps` makes cargo warn about unused dev dependencies; rustc lints stay denied through the global `RUSTFLAGS`), then `Check test targets per feature` runs `cargo hack check -p pjson-rs --tests --each-feature --include-features websocket-server,websocket-client,compression,http-server --keep-going` (#662) and `Check pjs_bench bench` compiles `client_apply_patches` with `--cfg pjs_bench`. Job `msrv` ("MSRV (1.89)") shall run `cargo +1.89 check -p pjson-rs-domain -p pjs-wasm --locked` and `cargo +1.89 check -p pjs-wasm --target wasm32-unknown-unknown --locked`; `rust-version` is 1.89 on `pjson-rs-domain` and `pjs-wasm` and 1.100 on `pjson-rs` (#806). The `pjson-rs` MSRV 1.100 equals the default toolchain in `rust-toolchain.toml`, so the ordinary jobs (`build`, `test`, `quality`) cover it and the job has no 1.100 step (#813).
+Job `feature-matrix` (default stable toolchain, `cargo-hack`) shall run `cargo hack check -p pjson-rs -p pjson-rs-domain --each-feature --keep-going`, so every feature compiles on its own and one run reports every broken combination (#615). Its `Check each feature` step sets no `CARGO_BUILD_WARNINGS` override and omits `--no-dev-deps`: cargo warnings are denied through `.cargo/config.toml`, so an unused dependency in a feature subset fails the step (#906). Then `Check test targets per feature` runs `cargo hack check -p pjson-rs --tests --each-feature --include-features websocket-server,websocket-client,compression,http-server --keep-going` (#662) and `Check pjs_bench bench` compiles `client_apply_patches` with `--cfg pjs_bench`. Job `msrv` ("MSRV (1.89)") shall run `cargo +1.89 check -p pjson-rs-domain -p pjs-wasm --locked` and `cargo +1.89 check -p pjs-wasm --target wasm32-unknown-unknown --locked`; `rust-version` is 1.89 on `pjson-rs-domain` and `pjs-wasm` and 1.100 on `pjson-rs` (#806). The `pjson-rs` MSRV 1.100 equals the default toolchain in `rust-toolchain.toml`, so the ordinary jobs (`build`, `test`, `quality`) cover it and the job has no 1.100 step (#813).
 Status: done.
 
 ### FR-011 Required-status aggregator
@@ -179,7 +179,7 @@ Job graph: `changes` -> {`quality`, `feature-matrix`, `fuzz`, `build`, `doctest`
 - Root `CLAUDE.md` says "Coverage threshold is enforced in CI"; `codecov.yml` is informational and uploads never fail.
 - No benchmark job (see [[075-bench-suite/spec]]); the quiet-machine A/B procedure is documented in `crates/pjs-bench/README.md` (#619); `CLAUDE.md` and `.claude/rules` mention a `jemalloc` feature, but no `Cargo.toml` defines it (the matrix covers `system` and `mimalloc`).
 - Demo integration tests are not exercised in PR CI ([[077-demo-servers/spec]]); the comment near `coverage` ("zero tests") is stale.
-- Integration tests under `crates/*/tests` run only in the Ubuntu `coverage` job (#908). `feature-matrix` still sets `CARGO_BUILD_WARNINGS=warn` (#906).
+- Integration tests under `crates/*/tests` run only in the Ubuntu `coverage` job (#908).
 - CI tool pins (`CARGO_FUZZ_VERSION`, `CARGO_HACK_VERSION`, `CARGO_LLVM_COV_VERSION`, `CARGO_NEXTEST_VERSION`, `SCCACHE_VERSION`, `WASM_PACK_VERSION`) live in the workflow `env:` block; Dependabot cannot track them, so refresh them with the Actions bump (#744). Node inputs are not tracked by Dependabot either: review the Node matrix each April and October (#743; Node 26 once `actions/setup-node` supports it).
 - `ci.yml` mentions `main, develop`; there is no `develop` branch convention elsewhere in the repo docs. [NEEDS CLARIFICATION]
 

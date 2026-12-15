@@ -22,7 +22,7 @@ related:
   - "[[038-zero-copy-lazy-json-parser/spec]]"
   - "[[041-simd-features-and-global-allocator/spec]]"
   - "[[046-json-reconstruction/spec]]"
-verified: 2026-12-07
+verified: 2026-12-15
 ---
 
 # Spec 039: Partial JSON Parser (`partial-parse` feature)
@@ -82,7 +82,7 @@ Status: done. Note: depth overflow returns `Error::InvalidJson` (see Open Questi
 
 ### FR-039-006 Number handling
 
-Integers in `i64` range shall become `JsonData::Integer`, integers in `i64::MAX+1 ..= u64::MAX` exact `LargeUnsigned` (#830), floats `JsonData::Float`. An integer outside both ranges becomes `Float` via `f64` parsing and emits `ParseDiagnostic::BigIntLossyConversion { path, original, converted }`. `NaN`/`Infinity` are accepted only when `allow_inf_nan` is true (default false).
+Integers in `i64` range shall become `JsonData::Integer`, integers in `i64::MAX+1 ..= u64::MAX` exact `LargeUnsigned` (#830), floats `JsonData::Float`. An integer outside both ranges becomes `Float` via `f64` parsing and emits `ParseDiagnostic::BigIntLossyConversion { path, original, converted }`. `NaN`/`Infinity` are never accepted (`JiterConfig::allow_inf_nan` is removed, #960): `JsonData::Float` holds a `FiniteF64`, so a number beyond `f64` range (`1e999`, an integer above `f64::MAX`) has no representation. At the end of the input it is treated as truncated (`Truncated` with a `Null` partial, cursor before the number), like a bare `-`, because the stream may still continue; once a byte follows it is a hard error `JsonError(NumberOutOfRange)` at the number's start. `BigIntLossyConversion.converted` is therefore always finite.
 Status: done.
 
 ### FR-039-007 Duplicate keys
@@ -117,7 +117,7 @@ Status: done.
 |---|---|
 | `PartialJsonParser` (sealed trait) | `parse_partial` |
 | `JiterPartialParser { config: JiterConfig }` | `new(config)`, `Default` |
-| `JiterConfig` | `max_input_size: usize` (100 MiB), `max_depth: MaxDepth` (64), `emit_streaming_hint: bool` (true), `allow_trailing_strings: bool` (true), `allow_inf_nan: bool` (false) |
+| `JiterConfig` | `max_input_size: usize` (100 MiB), `max_depth: MaxDepth` (64), `emit_streaming_hint: bool` (true), `allow_trailing_strings: bool` (true) |
 | `PartialParseResult` | see FR-039-003 |
 | `StreamingHint` | `stable_paths: Vec<JsonPath>`, `tentative_paths: Vec<JsonPath>` |
 | `ParseDiagnostic` | `DuplicateKey { path, key }`, `BigIntLossyConversion { path, original, converted }` |

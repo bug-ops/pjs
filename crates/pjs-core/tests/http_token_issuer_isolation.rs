@@ -19,8 +19,7 @@ use pjson_rs::infrastructure::{
     adapters::{GatInMemoryStreamRepository, InMemoryEventPublisher},
     http::{
         auth::{
-            AlgorithmPolicy, JsonWebTokenVerifier, JwtAuthLayer, MlDsaAlgorithm, MlDsaSigningKey,
-            MlDsaVerifier,
+            JsonWebTokenVerifier, JwtAuthLayer, MlDsaAlgorithm, MlDsaSigningKey, MlDsaVerifier,
         },
         axum_adapter::{HttpServerConfig, PjsAppState, create_pjs_router_with_auth},
     },
@@ -82,10 +81,9 @@ async fn assert_isolated(app: Router, sign: impl Fn(Value) -> String) {
 
 #[tokio::test]
 async fn test_jwt_sessions_are_isolated_per_issuer() {
-    let verifier = JsonWebTokenVerifier::<Value>::new_with_policy(
+    let verifier = JsonWebTokenVerifier::<Value>::new(
         DecodingKey::from_secret(SECRET).expect("secret"),
         Validation::new(Algorithm::HS256),
-        AlgorithmPolicy::AllowClassical,
     )
     .expect("verifier");
 

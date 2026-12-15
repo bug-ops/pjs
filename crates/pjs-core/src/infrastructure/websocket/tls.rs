@@ -27,6 +27,40 @@ pub enum TrustRoots {
     Custom(CustomRoots),
 }
 
+/// Which key exchange groups the client accepts for `wss://` connections.
+///
+/// Ignored for `ws://` URLs.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs::infrastructure::websocket::{KeyExchange, PjsWebSocketClient};
+///
+/// let client = PjsWebSocketClient::new("wss://internal.example/ws")?
+///     .with_key_exchange(KeyExchange::RequirePostQuantum);
+/// # let _ = client;
+/// # Ok::<(), Box<dyn std::error::Error>>(())
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum KeyExchange {
+    /// Offers `X25519MLKEM768` first and still accepts the classical groups of
+    /// the provider, so a server without ML-KEM support is connected to with a
+    /// classical key exchange and nothing reports it.
+    #[default]
+    PreferPostQuantum,
+    /// Offers `X25519MLKEM768` only: a server that does not select it is
+    /// refused, so recorded traffic is never protected by a classical key
+    /// exchange alone.
+    ///
+    /// A refusal surfaces as a failed connection whose source is
+    /// [`ConnectError::TlsHandshake`](super::ConnectError::TlsHandshake),
+    /// wrapping a `handshake_failure` alert. The alert does not say why the
+    /// server refused, so the client cannot tell a missing ML-KEM group from
+    /// another handshake failure.
+    RequirePostQuantum,
+}
+
 /// A non-empty, parsed set of trust anchors, e.g. a private certificate
 /// authority.
 ///
@@ -101,14 +135,24 @@ pub enum TrustRootsError {
     Configuration(#[source] BoxError),
 }
 
-/// Builds the rustls configuration for `roots`. Blocking: loading the platform
-/// store reads files or calls into the operating system.
-pub(super) fn client_config(roots: &TrustRoots) -> Result<Arc<ClientConfig>, TrustRootsError> {
+/// Builds the rustls configuration for `roots` and `key_exchange`. Blocking:
+/// loading the platform store reads files or calls into the operating system.
+pub(super) fn client_config(
+    roots: &TrustRoots,
+    key_exchange: KeyExchange,
+) -> Result<Arc<ClientConfig>, TrustRootsError> {
     let store = match roots {
         TrustRoots::Platform => platform_roots()?,
         TrustRoots::Custom(custom) => Arc::clone(&custom.0),
     };
-    let config = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+    let mut provider = aws_lc_rs::default_provider();
+    match key_exchange {
+        KeyExchange::PreferPostQuantum => {}
+        KeyExchange::RequirePostQuantum => {
+            provider.kx_groups = vec![aws_lc_rs::kx_group::X25519MLKEM768];
+        }
+    }
+    let config = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&TLS13])
         .map_err(|e| TrustRootsError::Configuration(Box::new(e)))?
         .with_root_certificates(store)

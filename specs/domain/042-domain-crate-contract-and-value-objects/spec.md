@@ -29,7 +29,7 @@ related:
   - "[[043-domain-schema-depth-guard-wire-encoding/spec]]"
   - "[[044-domain-entities-events-priority-heuristic/spec]]"
   - "[[070-wasm-bindings-api/spec]]"
-verified: 2026-12-07
+verified: 2026-12-15
 ---
 
 # Spec 042: Domain Crate Contract and Core Value Objects
@@ -89,8 +89,8 @@ Status: done. Tests: `tests/id_zero_cost_test.rs`, `tests/property_tests.rs`.
 
 ### FR-042-007 `JsonData`
 
-`JsonData` shall be a `#[non_exhaustive]` enum: `Null` (default), `Bool(bool)`, `Integer(i64)`, `LargeUnsigned(LargeUnsigned)`, `Float(f64)`, `String(String)`, `Array(Vec<JsonData>)`, `Object(HashMap<String, JsonData>)`.
-Constructors: `null`, `bool`, `integer`, `string`, `array`, `object`, and `float(f64) -> DomainResult<Self>` which shall return `InvalidInput` for NaN and infinities. Predicates `is_*` (`is_integer` and `is_number` include `LargeUnsigned`), accessors `as_bool`, `as_i64` (`None` for `LargeUnsigned`), `as_u64`, `as_f64` (integers widen, lossy for large values), `as_str`, `as_array[_mut]`, `as_object[_mut]`, `get(key)`. `From` impls: `bool`, `i64`, `u64` (`Integer` up to `i64::MAX`, else `LargeUnsigned`), `String`, `&str`, `Vec<JsonData>`, `HashMap<String, JsonData>`, `serde_json::Value` (`as_u64` is tried before the float branch).
+`JsonData` shall be a `#[non_exhaustive]` enum: `Null` (default), `Bool(bool)`, `Integer(i64)`, `LargeUnsigned(LargeUnsigned)`, `Float(FiniteF64)`, `String(String)`, `Array(Vec<JsonData>)`, `Object(HashMap<String, JsonData>)`.
+Constructors: `null`, `bool`, `integer`, `string`, `array`, `object`, and `float(f64) -> DomainResult<Self>` which shall return `InvalidInput` for NaN and infinities. `FiniteF64` (re-exported with `NonFiniteFloat`) is a validated newtype: `TryFrom<f64, Error = NonFiniteFloat>`, `const fn get(self) -> f64` (original bits kept), `const ZERO`, no `From` into `f64`; `NonFiniteFloat` converts into `DomainError::InvalidInput` (#960). Predicates `is_*` (`is_integer` and `is_number` include `LargeUnsigned`), accessors `as_bool`, `as_i64` (`None` for `LargeUnsigned`), `as_u64`, `as_f64` (integers widen, lossy for large values), `as_str`, `as_array[_mut]`, `as_object[_mut]`, `get(key)`. `From` impls: `bool`, `i64`, `u64` (`Integer` up to `i64::MAX`, else `LargeUnsigned`), `String`, `&str`, `Vec<JsonData>`, `HashMap<String, JsonData>`, `serde_json::Value` (`as_u64` is tried before the float branch).
 Status: done.
 
 ### FR-042-008 `JsonData` dot-path helpers
@@ -100,18 +100,18 @@ Status: done.
 
 ### FR-042-009 `JsonData` serde
 
-`Serialize` shall emit the natural JSON shape (`Null` as unit/null, `Integer` as i64, `LargeUnsigned` via `serialize_u64`, `Float` via `serialize_f64`). `Deserialize` shall use a hand-written visitor that:
+`Serialize` shall emit the natural JSON shape (`Null` as unit/null, `Integer` as i64, `LargeUnsigned` via `serialize_u64`, `Float` via `serialize_f64` of its finite value). `Deserialize` shall use a hand-written visitor that:
 - rejects NaN/infinite floats (`visit_f64`);
 - maps `u64` above `i64::MAX` to `LargeUnsigned`, so `u64::MAX` round-trips exactly (#830);
 - limits nesting to `MAX_DESERIALIZE_DEPTH` = 64 (error `"JSON nesting depth exceeds maximum of 64"`);
 - caps pre-allocation from `size_hint` at 1 MiB worth of elements (`cautious_capacity`).
-Status: done. Note the construction paths are asymmetric: the variant `JsonData::Float(f64::NAN)` can be built directly (variant is public).
+Status: done. A non-finite `Float` cannot be built by any path (#960).
 
 ### FR-042-010 `JsonData` Eq/Hash/Display/size
 
-`JsonData` shall implement `Eq` and `Hash` through a manual `PartialEq` and `Hash` that treat floats by one canonical bit pattern (`-0.0` equals `0.0`, every NaN equals every NaN; objects hash with keys sorted), so `Eq` is reflexive and `a == b` implies equal hashes (#921). `Display` is compact JSON: strings and object keys are escaped through `serde_json` (same as `Serialize`), and a non-finite `Float` prints `null` (#922). `memory_size()` shall return a rough estimate (strings counted at 2 bytes per byte).
-`JsonData` `==` is not the protocol equality of [[082-protocol-core-formal-model/spec|FR-082-001]]: it treats `-0.0` and `0.0` as equal and `Float(NAN)` as equal to itself.
-Status: done as built; see Open Questions for `Display` of finite floats (#961) and the finite-float newtype (#960).
+`JsonData` shall implement `Eq` and `Hash` through a derived `PartialEq`/`Eq` and a manual `Hash` (objects hash with keys sorted); `FiniteF64` equality and hash treat `-0.0` as equal to `0.0`, so `Eq` is reflexive and `a == b` implies equal hashes (#921, #960). `Display` is compact JSON equal to `Serialize`: strings and object keys are escaped through `serde_json`, and a float prints as `serde_json` does (`1.0`, not `1`), so it reparses as `Float` (#922, #961). `memory_size()` shall return a rough estimate (strings counted at 2 bytes per byte).
+`JsonData` `==` is not the protocol equality of [[082-protocol-core-formal-model/spec|FR-082-001]]: it treats `-0.0` and `0.0` as equal (NaN is unrepresentable).
+Status: done.
 
 ### FR-042-011 `JsonPath`
 
@@ -203,9 +203,7 @@ See FR text. Type inventory: `Priority`, `Id<T>`, `IdMarker`, `SessionMarker`, `
 ## Open Questions
 
 - `Priority` scale: constants peak at 100 but the type allows up to 255, so values 101..=255 are "critical" by `is_critical()` and `to_percentage()` of `CRITICAL` is about 39.2. `from_percentage(100.0)` yields 255. The percent API therefore does not match the constants' scale.
-- `JsonData::Display` prints a finite `Float(1.0)` as `1`, so the output reparses as `Integer(1)` while `Serialize` prints `1.0` (#961).
-- The public `JsonData::Float(f64)` variant can still hold NaN or infinity; a finite-float newtype with a fallible constructor would make it unrepresentable (#960).
-- `From<serde_json::Value>` maps a number that is neither `i64` nor `f64` to `Float(0.0)` silently (reachable only with serde_json's `arbitrary_precision`).
+- `From<serde_json::Value>` maps a number that is neither `i64` nor `f64` to `Float(FiniteF64::ZERO)` silently (reachable only with serde_json's `arbitrary_precision`).
 - `JsonData::set_path` uses `expect` on a key it just inserted (cannot fail, but is a panic site).
 - `Id::as_str()` returns an owned `String` (name suggests a borrow).
 - `JsonData::Object` is a `HashMap`, so iteration and serialisation order of keys is unspecified; byte-stable encodings of multi-key objects are not guaranteed.

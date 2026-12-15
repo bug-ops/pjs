@@ -3,7 +3,7 @@
 //! A skeleton keeps the object shape of a document and replaces every leaf with
 //! a placeholder, so a client can lay out the result before the values arrive.
 
-use crate::value_objects::JsonData;
+use crate::value_objects::{FiniteF64, JsonData};
 use std::collections::HashMap;
 
 /// Build the skeleton of `data`, descending at most `max_depth` object levels.
@@ -48,7 +48,7 @@ fn member_placeholder(value: &JsonData, depth: usize, max_depth: usize) -> JsonD
         JsonData::Object(_) => skeleton_at(value, depth + 1, max_depth),
         JsonData::Array(_) => JsonData::Array(Vec::new()),
         JsonData::Integer(_) | JsonData::LargeUnsigned(_) => JsonData::Integer(0),
-        JsonData::Float(_) => JsonData::Float(0.0),
+        JsonData::Float(_) => JsonData::Float(FiniteF64::ZERO),
         JsonData::Bool(_) => JsonData::Bool(false),
         JsonData::String(_) | JsonData::Null => JsonData::Null,
     }

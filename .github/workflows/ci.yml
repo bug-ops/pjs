@@ -762,10 +762,12 @@ jobs:
       - name: Analyze bundle sizes
         id: bundle-size
         run: |
-          echo "## WASM Bundle Size Report" > bundle-report.md
-          echo "" >> bundle-report.md
-          echo "| Target | Raw (KB) | Gzipped (KB) | Status |" >> bundle-report.md
-          echo "|--------|----------|-------------|--------|" >> bundle-report.md
+          {
+            echo "## WASM Bundle Size Report"
+            echo ""
+            echo "| Target | Raw (KB) | Gzipped (KB) | Status |"
+            echo "|--------|----------|-------------|--------|"
+          } > bundle-report.md
 
           for target in web nodejs bundler; do
             if [ -f "artifacts/wasm-build-$target/pjs_wasm_bg.wasm" ]; then
@@ -830,8 +832,9 @@ jobs:
       - name: Run and verify Node.js example
         working-directory: crates/pjs-js-client/examples/browser-wasm
         run: |
-          node example.js | grep -q "Example 1: Basic Usage" || (echo "Example failed" && exit 1)
-          node example.js | grep -q "Generated" || (echo "No frame generation detected" && exit 1)
+          out=$(node example.js)
+          grep -q "Example 1: Basic Usage" <<<"$out" || (echo "Example failed" && exit 1)
+          grep -q "Generated" <<<"$out" || (echo "No frame generation detected" && exit 1)
 
   # pjs-js-client ships a fallback ambient `declare module 'pjs-wasm'` (see
   # src/types/pjs-wasm.d.ts) so `js-client-test`'s typecheck stays green when
@@ -949,14 +952,12 @@ jobs:
           shared-key: "feature-matrix"
           cache-on-failure: true
 
-      # --no-dev-deps makes cargo warn about unused workspace/dev dependencies;
-      # rustc lints stay denied through the global RUSTFLAGS.
+      # Cargo warnings are denied via .cargo/config.toml, so a new unused
+      # dependency in a feature subset fails this step.
       - name: Check each feature
-        env:
-          CARGO_BUILD_WARNINGS: warn
-        run: cargo hack check -p pjson-rs -p pjson-rs-domain --each-feature --no-dev-deps --keep-going
+        run: cargo hack check -p pjson-rs -p pjson-rs-domain --each-feature --keep-going
 
-      # --no-dev-deps skips test targets, so a test that does not compile under
+      # The plain check skips test targets, so a test that does not compile under
       # a feature subset (#662) goes unnoticed; check them for the gated features.
       - name: Check test targets per feature
         run: >-

@@ -47,7 +47,7 @@ fn test_end_to_end_schema_validation() {
         "name".to_string(),
         JsonData::String("Test Product".to_string()),
     );
-    valid_product.insert("price".to_string(), JsonData::Float(99.99));
+    valid_product.insert("price".to_string(), JsonData::float(99.99).unwrap());
     valid_product.insert("quantity".to_string(), JsonData::Integer(100));
     valid_product.insert("available".to_string(), JsonData::Bool(true));
 

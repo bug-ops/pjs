@@ -33,7 +33,8 @@ fn arb_scalar() -> impl Strategy<Value = JsonData> {
         any::<bool>().prop_map(JsonData::from),
         prop::sample::select(&[0_i64, 1, -7, i64::MIN, i64::MAX][..]).prop_map(JsonData::from),
         Just(JsonData::from(u64::MAX)),
-        prop::sample::select(&[0.0_f64, -0.0, 1.5, 1e300][..]).prop_map(JsonData::Float),
+        prop::sample::select(&[0.0_f64, -0.0, 1.5, 1e300][..])
+            .prop_filter_map("finite float", |f| JsonData::float(f).ok()),
         arb_doc_key().prop_map(JsonData::from),
     ]
 }

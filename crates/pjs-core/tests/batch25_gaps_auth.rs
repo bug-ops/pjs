@@ -10,8 +10,8 @@
 use jsonwebtoken::{Algorithm, DecodingKey, EncodingKey, Header, Validation, encode};
 use pjson_rs::domain::principal::PrincipalName;
 use pjson_rs::infrastructure::http::auth::{
-    AlgorithmPolicy, JsonWebTokenVerifier, JsonWebTokenVerifierError, KeyId, KeyRotation, KeySet,
-    KeySetError, TokenVerifier,
+    JsonWebTokenVerifier, JsonWebTokenVerifierError, KeyId, KeyRotation, KeySet, KeySetError,
+    TokenVerifier,
 };
 use serde_json::{Value, json};
 
@@ -49,10 +49,9 @@ fn test_key_families_never_mix() {
     let mixed = KeySet::with_ids([(kid("a"), hmac(&LONG)), (kid("b"), rsa())]);
     assert_eq!(mixed.err(), Some(KeySetError::MixedFamilies));
 
-    let foreign = JsonWebTokenVerifier::<Value>::with_rotating_keys_and_policy(
+    let foreign = JsonWebTokenVerifier::<Value>::with_rotating_keys(
         KeyRotation::new(KeySet::single(rsa())),
         Validation::new(Algorithm::HS256),
-        AlgorithmPolicy::AllowClassical,
     );
     assert!(matches!(
         foreign.err(),

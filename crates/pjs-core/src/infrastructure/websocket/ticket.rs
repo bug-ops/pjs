@@ -15,7 +15,7 @@ use std::{
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -33,10 +33,7 @@ use tower::{Layer, Service, ServiceExt};
 use zeroize::Zeroizing;
 
 use crate::{
-    domain::{
-        ports::{SystemTimeProvider, TimeProvider},
-        principal::{AuthenticatedPrincipal, Principal},
-    },
+    domain::principal::{AuthenticatedPrincipal, Principal},
     infrastructure::http::auth::unauthorized_response,
 };
 
@@ -172,7 +169,7 @@ pub enum TicketIssueError {
 type TicketDigest = [u8; 32];
 
 struct Entry {
-    deadline_millis: u64,
+    deadline: Instant,
     owner: Principal,
 }
 
@@ -196,10 +193,10 @@ impl Outstanding {
         }
     }
 
-    fn purge_expired(&mut self, now: u64) {
+    fn purge_expired(&mut self, now: Instant) {
         let expired: Vec<_> = self
             .tickets
-            .extract_if(|_, entry| entry.deadline_millis <= now)
+            .extract_if(|_, entry| entry.deadline <= now)
             .collect();
         for (_, entry) in expired {
             self.release(&entry.owner);
@@ -207,15 +204,15 @@ impl Outstanding {
     }
 
     /// Time until the first ticket accepted by `of` expires.
-    fn next_expiry(&self, now: u64, of: impl Fn(&Entry) -> bool) -> Duration {
+    fn next_expiry(&self, now: Instant, of: impl Fn(&Entry) -> bool) -> Duration {
         let deadline = self
             .tickets
             .values()
             .filter(|entry| of(entry))
-            .map(|entry| entry.deadline_millis)
+            .map(|entry| entry.deadline)
             .min()
             .unwrap_or(now);
-        Duration::from_millis(deadline.saturating_sub(now))
+        deadline.saturating_duration_since(now)
     }
 }
 
@@ -224,6 +221,10 @@ impl Outstanding {
 /// Share one store (in an [`Arc`]) between [`create_ws_ticket_router`] and
 /// [`WsTicketLayer`]. Tickets do not survive a restart and are not shared
 /// between processes: several instances need sticky routing.
+///
+/// Expiry is measured on the monotonic clock, so wall-clock steps have no
+/// effect. Like any [`Instant`], it may not advance while the system is
+/// suspended.
 ///
 /// # Examples
 ///
@@ -241,7 +242,6 @@ pub struct WsTicketStore {
     capacity: NonZeroUsize,
     ttl: TicketTtl,
     quota: TicketQuota,
-    clock: Arc<dyn TimeProvider>,
 }
 
 impl Default for WsTicketStore {
@@ -288,15 +288,7 @@ impl WsTicketStore {
             capacity,
             ttl,
             quota,
-            clock: Arc::new(SystemTimeProvider),
         }
-    }
-
-    /// Replaces the clock that expiry is measured against.
-    #[must_use]
-    pub fn with_clock(mut self, clock: Arc<dyn TimeProvider>) -> Self {
-        self.clock = clock;
-        self
     }
 
     /// Issues a ticket that [`WsTicketLayer`] turns back into `owner`.
@@ -306,13 +298,15 @@ impl WsTicketStore {
     /// [`TicketIssueError`] when the owner's quota or the store is exhausted,
     /// or no randomness is available.
     pub fn issue(&self, owner: &Principal) -> Result<IssuedTicket, TicketIssueError> {
+        self.issue_at(owner, Instant::now())
+    }
+
+    fn issue_at(&self, owner: &Principal, now: Instant) -> Result<IssuedTicket, TicketIssueError> {
         let mut random = Zeroizing::new([0u8; TICKET_BYTES]);
         getrandom::fill(random.as_mut()).map_err(TicketIssueError::Rng)?;
         let ticket = WsTicket(Zeroizing::new(URL_SAFE_NO_PAD.encode(random.as_ref())));
         let digest = digest(ticket.expose());
 
-        let now = self.clock.now_millis();
-        let ttl_millis = u64::try_from(self.ttl.0.as_millis()).unwrap_or(u64::MAX);
         let mut outstanding = self.outstanding.lock();
         outstanding.purge_expired(now);
         if let Principal::Authenticated(name) = owner
@@ -335,7 +329,7 @@ impl WsTicketStore {
         outstanding.tickets.insert(
             digest,
             Entry {
-                deadline_millis: now.saturating_add(ttl_millis),
+                deadline: now.checked_add(self.ttl.0).unwrap_or(now),
                 owner: owner.clone(),
             },
         );
@@ -347,12 +341,15 @@ impl WsTicketStore {
 
     /// Consumes `ticket`: the owner on the first redemption before expiry.
     fn redeem(&self, ticket: &str) -> Option<Principal> {
+        self.redeem_at(ticket, Instant::now())
+    }
+
+    fn redeem_at(&self, ticket: &str, now: Instant) -> Option<Principal> {
         let digest = digest(ticket);
-        let now = self.clock.now_millis();
         let mut outstanding = self.outstanding.lock();
         let entry = outstanding.tickets.remove(&digest)?;
         outstanding.release(&entry.owner);
-        (entry.deadline_millis > now).then_some(entry.owner)
+        (entry.deadline > now).then_some(entry.owner)
     }
 }
 
@@ -617,16 +614,9 @@ where
 mod tests {
     use super::*;
     use crate::domain::principal::PrincipalName;
-    use jiff::Timestamp;
-    use std::sync::atomic::{AtomicI64, Ordering};
 
-    #[derive(Default)]
-    struct ManualClock(AtomicI64);
-
-    impl TimeProvider for ManualClock {
-        fn now(&self) -> Timestamp {
-            Timestamp::from_millisecond(self.0.load(Ordering::Relaxed)).unwrap()
-        }
+    fn at(base: Instant, millis: u64) -> Instant {
+        base + Duration::from_millis(millis)
     }
 
     fn user(name: &str) -> Principal {
@@ -635,71 +625,81 @@ mod tests {
         ))
     }
 
-    fn store(capacity: usize, quota: u16) -> (WsTicketStore, Arc<ManualClock>) {
-        let clock = Arc::new(ManualClock::default());
+    fn store(capacity: usize, quota: u16) -> (WsTicketStore, Instant) {
         let store = WsTicketStore::new(
             NonZeroUsize::new(capacity).unwrap(),
             TicketTtl::new(Duration::from_secs(10)).unwrap(),
             TicketQuota::new(NonZeroU16::new(quota).unwrap()),
         )
-        .unwrap()
-        .with_clock(clock.clone());
-        (store, clock)
+        .unwrap();
+        (store, Instant::now())
     }
 
     #[test]
     fn test_ticket_is_single_use_and_returns_its_owner() {
-        let (store, _) = store(4, 2);
-        let issued = store.issue(&user("a")).unwrap();
-        assert_eq!(store.redeem(issued.ticket.expose()), Some(user("a")));
-        assert_eq!(store.redeem(issued.ticket.expose()), None);
+        let (store, t0) = store(4, 2);
+        let issued = store.issue_at(&user("a"), t0).unwrap();
+        assert_eq!(store.redeem_at(issued.ticket.expose(), t0), Some(user("a")));
+        assert_eq!(store.redeem_at(issued.ticket.expose(), t0), None);
     }
 
     #[test]
-    fn test_expired_ticket_is_rejected() {
-        let (store, clock) = store(4, 2);
-        let issued = store.issue(&Principal::Anonymous).unwrap();
-        clock.0.store(10_000, Ordering::Relaxed);
-        assert_eq!(store.redeem(issued.ticket.expose()), None);
+    fn test_expired_ticket_is_rejected_and_one_just_before_expiry_is_not() {
+        let (store, t0) = store(4, 2);
+        let early = store.issue_at(&Principal::Anonymous, t0).unwrap();
+        let late = store.issue_at(&Principal::Anonymous, t0).unwrap();
+        assert!(
+            store
+                .redeem_at(early.ticket.expose(), at(t0, 9_999))
+                .is_some()
+        );
+        assert_eq!(store.redeem_at(late.ticket.expose(), at(t0, 10_000)), None);
     }
 
     #[test]
     fn test_full_store_keeps_existing_tickets_and_recovers_after_expiry() {
-        let (store, clock) = store(1, 1);
-        let first = store.issue(&Principal::Anonymous).unwrap();
-        clock.0.store(4_000, Ordering::Relaxed);
+        let (store, t0) = store(1, 1);
+        let first = store.issue_at(&Principal::Anonymous, t0).unwrap();
         assert!(matches!(
-            store.issue(&Principal::Anonymous),
+            store.issue_at(&Principal::Anonymous, at(t0, 4_000)),
             Err(TicketIssueError::Full { retry_after }) if retry_after == Duration::from_secs(6)
         ));
-        assert!(store.redeem(first.ticket.expose()).is_some());
-        store.issue(&Principal::Anonymous).unwrap();
-        clock.0.store(20_000, Ordering::Relaxed);
-        store.issue(&Principal::Anonymous).unwrap();
+        assert!(
+            store
+                .redeem_at(first.ticket.expose(), at(t0, 4_000))
+                .is_some()
+        );
+        store
+            .issue_at(&Principal::Anonymous, at(t0, 4_000))
+            .unwrap();
+        store
+            .issue_at(&Principal::Anonymous, at(t0, 20_000))
+            .unwrap();
     }
 
     #[test]
     fn test_quota_applies_per_authenticated_owner() {
-        let (store, _) = store(8, 1);
-        store.issue(&user("a")).unwrap();
+        let (store, t0) = store(8, 1);
+        store.issue_at(&user("a"), t0).unwrap();
         assert!(matches!(
-            store.issue(&user("a")),
+            store.issue_at(&user("a"), t0),
             Err(TicketIssueError::QuotaExceeded { .. })
         ));
-        store.issue(&user("b")).unwrap();
+        store.issue_at(&user("b"), t0).unwrap();
         for _ in 0..3 {
-            store.issue(&Principal::Anonymous).unwrap();
+            store.issue_at(&Principal::Anonymous, t0).unwrap();
         }
     }
 
     #[test]
     fn test_owner_counts_are_removed_on_redemption_and_expiry() {
-        let (store, clock) = store(8, 2);
-        let redeemed = store.issue(&user("a")).unwrap();
-        store.issue(&user("b")).unwrap();
-        store.redeem(redeemed.ticket.expose()).unwrap();
-        clock.0.store(10_000, Ordering::Relaxed);
-        store.issue(&Principal::Anonymous).unwrap();
+        let (store, t0) = store(8, 2);
+        let redeemed = store.issue_at(&user("a"), t0).unwrap();
+        store.issue_at(&user("b"), t0).unwrap();
+        store.redeem_at(redeemed.ticket.expose(), t0).unwrap();
+        store
+            .issue_at(&Principal::Anonymous, at(t0, 10_000))
+            .unwrap();
         assert!(store.outstanding.lock().per_owner.is_empty());
     }
 
