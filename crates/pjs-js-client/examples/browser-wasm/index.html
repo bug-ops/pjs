@@ -484,7 +484,7 @@
 
         function getPriorityClass(priority) {
             if (priority >= 100) return 'priority-critical';
-            if (priority >= 75) return 'priority-high';
+            if (priority >= 80) return 'priority-high';
             if (priority >= 50) return 'priority-medium';
             if (priority >= 25) return 'priority-low';
             return 'priority-background';
@@ -492,7 +492,7 @@
 
         function getPriorityLabel(priority) {
             if (priority >= 100) return 'CRITICAL';
-            if (priority >= 75) return 'HIGH';
+            if (priority >= 80) return 'HIGH';
             if (priority >= 50) return 'MEDIUM';
             if (priority >= 25) return 'LOW';
             return 'BACKGROUND';

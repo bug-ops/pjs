@@ -54,7 +54,7 @@ describe('JsonReconstructor patch path depth', () => {
   function patchAt(depth: number): PatchFrame {
     return {
       frame_type: 'Patch',
-      priority: 75,
+      priority: 80,
       stream_id: 's',
       payload: { patches: [{ path: `$${'.a'.repeat(depth)}`, value: 1, operation: 'set' }] }
     } as unknown as PatchFrame;

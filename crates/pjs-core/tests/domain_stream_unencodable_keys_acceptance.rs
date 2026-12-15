@@ -8,6 +8,7 @@
 )]
 
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 
 use pjson_rs::domain::entities::frame::FrameType;
 use pjson_rs::domain::entities::stream::StreamConfig;
@@ -80,7 +81,10 @@ fn reconstruct(data: &Value, config: StreamConfig, max_frames: usize) -> Value {
     let mut stream = streaming(data, config);
     let skeleton = stream.create_skeleton_frame().expect("skeleton");
     let frames = stream
-        .create_patch_frames(Priority::BACKGROUND, max_frames)
+        .create_patch_frames(
+            Priority::BACKGROUND,
+            NonZeroUsize::new(max_frames).expect("max_frames is non-zero"),
+        )
         .expect("patch frames");
 
     let mut reconstructor = JsonReconstructor::new();

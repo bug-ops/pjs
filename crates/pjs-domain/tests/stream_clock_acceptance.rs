@@ -8,6 +8,7 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
+use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use jiff::{SignedDuration, Timestamp};
@@ -133,7 +134,7 @@ fn frames_built_by_the_stream_carry_the_clock_time() {
     let skeleton = stream.create_skeleton_frame().unwrap();
     let t_patch = clock.advance(seconds(1));
     let patches = stream
-        .create_patch_frames(Priority::BACKGROUND, 10)
+        .create_patch_frames(Priority::BACKGROUND, NonZeroUsize::new(10).unwrap())
         .unwrap();
     let t_complete = clock.advance(seconds(1));
     let complete = stream.create_completion_frame(None).unwrap();

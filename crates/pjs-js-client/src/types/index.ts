@@ -12,7 +12,7 @@
  */
 export enum Priority {
   Critical = 100,
-  High = 75,
+  High = 80,
   Medium = 50,
   Low = 25,
   Background = 10

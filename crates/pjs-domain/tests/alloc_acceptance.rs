@@ -10,6 +10,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::hint::black_box;
+use std::num::NonZeroUsize;
 
 use pjson_rs_domain::Stream;
 use pjson_rs_domain::entities::frame::FramePatch;
@@ -132,7 +133,9 @@ fn chunk_patches_for_commit_moves_patches_instead_of_cloning_them() {
         })
         .collect();
 
-    let (allocations, chunks) = count_allocations(|| Stream::chunk_patches_for_commit(patches, 10));
+    let (allocations, chunks) = count_allocations(|| {
+        Stream::chunk_patches_for_commit(patches, NonZeroUsize::new(10).unwrap())
+    });
 
     assert_eq!(chunks.iter().map(|(_, c)| c.len()).sum::<usize>(), PATCHES);
     assert!(

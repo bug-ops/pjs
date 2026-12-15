@@ -9,6 +9,7 @@
 )]
 
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 
 use pjson_rs_domain::Stream;
 use pjson_rs_domain::entities::frame::FrameBody;
@@ -130,7 +131,7 @@ fn stream_frames_of_a_document_deeper_than_the_limit_are_bounded_and_rebuild_it(
 
     let skeleton_frame = stream.create_skeleton_frame().unwrap();
     let patch_frames = stream
-        .create_patch_frames(Priority::BACKGROUND, 1_000)
+        .create_patch_frames(Priority::BACKGROUND, NonZeroUsize::new(1_000).unwrap())
         .unwrap();
 
     let FrameBody::Skeleton(skeleton_data) = skeleton_frame.body() else {

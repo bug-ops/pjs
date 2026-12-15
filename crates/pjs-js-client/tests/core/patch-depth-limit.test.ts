@@ -77,7 +77,7 @@ describe('JsonReconstructor', () => {
   function patchFrame(segments: number, value: unknown): PatchFrame {
     return {
       frame_type: 'Patch',
-      priority: 75,
+      priority: 80,
       stream_id: 's',
       payload: { patches: [{ path: pathAt(segments), value, operation: 'set' }] }
     } as unknown as PatchFrame;

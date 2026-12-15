@@ -109,9 +109,9 @@ Status: done. Note the construction paths are asymmetric: the variant `JsonData:
 
 ### FR-042-010 `JsonData` Eq/Hash/Display/size
 
-`JsonData` shall implement `Eq` and `Hash` (floats hash by bit pattern; objects hash with keys sorted) and `Display` (compact JSON-like; strings and keys are written between quotes without escaping). `memory_size()` shall return a rough estimate (strings counted at 2 bytes per byte).
-`JsonData` `==` is not the protocol equality of [[082-protocol-core-formal-model/spec|FR-082-001]]: it treats `-0.0` and `0.0` as equal and a directly constructed `Float(NAN)` as unequal to itself.
-Status: done as built; see Open Questions for `Eq` with NaN, the `±0.0` hash and `Display` escaping.
+`JsonData` shall implement `Eq` and `Hash` through a manual `PartialEq` and `Hash` that treat floats by one canonical bit pattern (`-0.0` equals `0.0`, every NaN equals every NaN; objects hash with keys sorted), so `Eq` is reflexive and `a == b` implies equal hashes (#921). `Display` is compact JSON: strings and object keys are escaped through `serde_json` (same as `Serialize`), and a non-finite `Float` prints `null` (#922). `memory_size()` shall return a rough estimate (strings counted at 2 bytes per byte).
+`JsonData` `==` is not the protocol equality of [[082-protocol-core-formal-model/spec|FR-082-001]]: it treats `-0.0` and `0.0` as equal and `Float(NAN)` as equal to itself.
+Status: done as built; see Open Questions for `Display` of finite floats (#961) and the finite-float newtype (#960).
 
 ### FR-042-011 `JsonPath`
 
@@ -203,9 +203,8 @@ See FR text. Type inventory: `Priority`, `Id<T>`, `IdMarker`, `SessionMarker`, `
 ## Open Questions
 
 - `Priority` scale: constants peak at 100 but the type allows up to 255, so values 101..=255 are "critical" by `is_critical()` and `to_percentage()` of `CRITICAL` is about 39.2. `from_percentage(100.0)` yields 255. The percent API therefore does not match the constants' scale.
-- `JsonData: Eq` is implemented manually while `PartialEq` is derived over `f64`; a directly constructed `Float(NAN)` is not equal to itself, breaking `Eq`. The public variant bypasses `float()`.
-- `Float(0.0) == Float(-0.0)` but their hashes differ (floats hash by bit pattern), which breaks the `Eq`/`Hash` contract.
-- `JsonData::Display` does not escape strings or keys, so its output is not valid JSON for values containing quotes, backslashes or control characters; `Frame::estimated_size` relies on its length only.
+- `JsonData::Display` prints a finite `Float(1.0)` as `1`, so the output reparses as `Integer(1)` while `Serialize` prints `1.0` (#961).
+- The public `JsonData::Float(f64)` variant can still hold NaN or infinity; a finite-float newtype with a fallible constructor would make it unrepresentable (#960).
 - `From<serde_json::Value>` maps a number that is neither `i64` nor `f64` to `Float(0.0)` silently (reachable only with serde_json's `arbitrary_precision`).
 - `JsonData::set_path` uses `expect` on a key it just inserted (cannot fail, but is a panic site).
 - `Id::as_str()` returns an owned `String` (name suggests a borrow).

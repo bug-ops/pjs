@@ -546,18 +546,21 @@ impl Stream {
         self.record_frame_created(&skeleton);
 
         let mut frames = vec![skeleton];
-        frames.extend(self.commit_patch_frames(plan.patches, max_patch_frames.get())?);
+        frames.extend(self.commit_patch_frames(plan.patches, max_patch_frames)?);
         frames.push(self.create_completion_frame(None)?);
         self.complete()?;
 
         Ok(frames)
     }
 
-    /// Create batch of patch frames based on priority
+    /// Create batch of patch frames based on priority.
+    ///
+    /// `max_frames` is the frame budget; it is non-zero so that no patch can
+    /// be silently dropped by an empty budget.
     pub fn create_patch_frames(
         &mut self,
         priority_threshold: Priority,
-        max_frames: usize,
+        max_frames: NonZeroUsize,
     ) -> DomainResult<Vec<Frame>> {
         let patches = self.extract_prioritized_patches(priority_threshold)?;
         self.commit_patch_frames(patches, max_frames)
@@ -600,7 +603,8 @@ impl Stream {
     /// bookkeeping (`next_sequence`, `stats`) — the other half of
     /// [`Self::create_patch_frames`].
     ///
-    /// `max_frames` only bounds the number of frames returned, not the work
+    /// `max_frames` is non-zero, so every patch lands in some frame. It only
+    /// bounds the number of frames returned, not the work
     /// done to produce them: every patch in `patches` is still moved into
     /// some frame, so this call's cost is `O(patches.len())`, proportional to
     /// the total number of patches extracted, not to `max_frames`.
@@ -619,7 +623,7 @@ impl Stream {
     pub fn commit_patch_frames(
         &mut self,
         patches: Vec<(FramePatch, Priority)>,
-        max_frames: usize,
+        max_frames: NonZeroUsize,
     ) -> DomainResult<Vec<Frame>> {
         self.ensure_streaming()?;
 
@@ -806,9 +810,13 @@ impl Stream {
     /// commit the survivors via [`Self::finalize_patch_frame`] — see that
     /// method's docs.
     ///
+    /// `max_frames` is non-zero: a zero budget would have dropped every patch.
+    ///
     /// # Examples
     ///
     /// ```
+    /// use std::num::NonZeroUsize;
+    ///
     /// use pjson_rs_domain::entities::Stream;
     /// use pjson_rs_domain::entities::frame::FramePatch;
     /// use pjson_rs_domain::value_objects::{JsonData, JsonPath, Priority, SessionId};
@@ -833,7 +841,7 @@ impl Stream {
     ///
     /// // Chunk without mutating the stream — a caller can inspect priorities
     /// // and pick survivors before any sequence number is spent.
-    /// let mut chunks = Stream::chunk_patches_for_commit(patches, 2);
+    /// let mut chunks = Stream::chunk_patches_for_commit(patches, NonZeroUsize::new(2).unwrap());
     /// assert_eq!(chunks.len(), 2);
     /// chunks.sort_by_key(|(priority, _)| std::cmp::Reverse(*priority));
     ///
@@ -847,13 +855,13 @@ impl Stream {
     /// ```
     pub fn chunk_patches_for_commit(
         patches: Vec<(FramePatch, Priority)>,
-        max_frames: usize,
+        max_frames: NonZeroUsize,
     ) -> Vec<(Priority, Vec<FramePatch>)> {
-        if patches.is_empty() || max_frames == 0 {
+        if patches.is_empty() {
             return Vec::new();
         }
 
-        let chunk_size = patches.len().div_ceil(max_frames).max(1);
+        let chunk_size = patches.len().div_ceil(max_frames.get());
         let mut chunks = Vec::with_capacity(patches.len().div_ceil(chunk_size));
         let mut remaining = patches.into_iter();
 
@@ -991,7 +999,7 @@ mod tests {
             .expect("stream must enter streaming state");
 
         let frames = stream
-            .create_patch_frames(Priority::BACKGROUND, 16)
+            .create_patch_frames(Priority::BACKGROUND, NonZeroUsize::new(16).unwrap())
             .expect("frame generation must succeed");
 
         assert!(
@@ -1022,7 +1030,7 @@ mod tests {
 
         stream.start_streaming().expect("stream starts");
         let frames = stream
-            .create_patch_frames(Priority::CRITICAL, 8)
+            .create_patch_frames(Priority::CRITICAL, NonZeroUsize::new(8).unwrap())
             .expect("frame generation must succeed");
 
         assert!(
@@ -1045,7 +1053,7 @@ mod tests {
         stream.start_streaming().expect("stream starts");
         // Force a single chunk so we can assert max-priority aggregation.
         let frames = stream
-            .create_patch_frames(Priority::BACKGROUND, 1)
+            .create_patch_frames(Priority::BACKGROUND, NonZeroUsize::MIN)
             .expect("frame generation must succeed");
 
         assert_eq!(frames.len(), 1, "max_frames=1 must yield a single frame");
@@ -1141,7 +1149,7 @@ mod tests {
             Priority::HIGH,
         )];
 
-        let chunks = Stream::chunk_patches_for_commit(patches, usize::MAX);
+        let chunks = Stream::chunk_patches_for_commit(patches, NonZeroUsize::MAX);
 
         assert_eq!(chunks.len(), 1);
     }

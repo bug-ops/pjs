@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::num::NonZeroUsize;
 
 use pjson_rs_domain::Frame;
 use pjson_rs_domain::Stream;
@@ -122,7 +123,7 @@ fn chunk_patches_for_commit_with_usize_max_frames_does_not_panic_and_chunks_by_c
         })
         .collect();
 
-    let chunks = Stream::chunk_patches_for_commit(patches, usize::MAX);
+    let chunks = Stream::chunk_patches_for_commit(patches, NonZeroUsize::MAX);
 
     assert_eq!(
         chunks.len(),

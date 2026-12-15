@@ -157,7 +157,7 @@ impl StreamMut<'_> {
     pub fn commit_patch_frames(
         &mut self,
         patches: Vec<(FramePatch, Priority)>,
-        max_frames: usize,
+        max_frames: NonZeroUsize,
     ) -> DomainResult<Vec<Frame>> {
         self.0.commit_patch_frames(patches, max_frames)
     }

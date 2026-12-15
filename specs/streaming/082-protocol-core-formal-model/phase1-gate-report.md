@@ -68,9 +68,9 @@ Found by the model work or by its reviews.
 | Issue | Subject | State on 2026-12-14 |
 |---|---|---|
 | #920 | equal-priority patches ordered by `HashMap` iteration | closed by #931 |
-| #921 | `JsonData` `Eq` and `Hash` disagree | open |
-| #922 | `JsonData` `Display` does not escape strings and keys | open |
-| #923 | `create_patch_frames` with `max_frames` 0 drops every patch | open |
+| #921 | `JsonData` `Eq` and `Hash` disagree | fixed in the working tree by canonical float bits for `Eq` and `Hash`; the Lean gate runs in CI |
+| #922 | `JsonData` `Display` does not escape strings and keys | fixed in the working tree by escaping through `serde_json`; the Lean gate runs in CI |
+| #923 | `create_patch_frames` with `max_frames` 0 drops every patch | fixed in the working tree by `NonZeroUsize` (`max_frames` zero is unrepresentable); the Lean gate runs in CI |
 | #924 | `PriorityStreamer` keeps its own skeleton transform | open |
 | #925 | TypeScript `JsonReconstructor` differs from the Rust applier | open |
 | #928 | labeler and Dependabot auto-merge workflows fail at startup | open |

@@ -33,7 +33,7 @@ export const SKELETON_FRAME = {
 export const PATCH_FRAME = {
   stream_id: STREAM_ID,
   frame_type: 'Patch',
-  priority: 75,
+  priority: 80,
   sequence: 1,
   payload: {
     patches: [
