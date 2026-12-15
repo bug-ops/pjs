@@ -1,0 +1,14 @@
+name: Setup fast-yaml
+description: Install Python and the hash-pinned fast-yaml parser that formal/scripts/trace-check.py needs. Requires the repository to be checked out first.
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: "3.13"
+
+    - name: Install fast-yaml
+      shell: bash
+      run: |
+        echo "fastyaml-rs==0.8.0 --hash=sha256:63869ecc60e35d9ec0a8628ec987788668c255f60065a7c99851927702ba91d7" > "$RUNNER_TEMP/requirements.txt"
+        pip install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/requirements.txt"

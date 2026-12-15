@@ -1,0 +1,25 @@
+name: Formal extraction tests
+description: Test that the L3 axiom check rejects cheating proofs (Linux x86_64 runners). A job of its own, so that a failing check does not keep the formal-extract-verify job from reporting. Requires the repository to be checked out first.
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-lean
+
+    - uses: ./.github/actions/setup-fast-yaml
+
+    # Downloads the digest-checked Aeneas release and the nightly its Charon needs.
+    - name: Fetch Charon and Aeneas
+      shell: bash
+      run: bash formal/Extracted/scripts/fetch-tools.sh
+
+    # Mathlib is downloaded on every run: at about 7 GB it must stay out of actions/cache.
+    - name: Build the L3 package
+      shell: bash
+      working-directory: formal/Extracted
+      run: |
+        lake exe cache get
+        lake build
+
+    - name: Test that the axiom check rejects cheating proofs
+      shell: bash
+      run: bash formal/Extracted/scripts/test-gates.sh axioms

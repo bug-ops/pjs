@@ -1,12 +1,22 @@
 #!/usr/bin/env bash
-# Checks after `lake build` that set_refines has the type setRefines, and the axioms of every L3
-# declaration, used by a theorem or not: only the kernel's own, and set_refines may additionally use
-# sorryAx while it is stated and not proved.
-# Exit codes: 0 passed, 1 failed.
+# Checks that set_refines has the type setRefines, and the axioms of every L3 declaration, used by a
+# theorem or not: only the kernel's own, and set_refines may additionally use sorryAx while it is
+# stated and not proved. `build` runs lake build, which runs project code, and exports the proofs;
+# nothing it produces is trusted. `verify` builds Spec, Generated and External from a tree without
+# proofs, and formal/scripts/Verify.lean checks the export against them in the kernel. Its verdict
+# counts only in a job that never ran `build`; without a subcommand both run here, which checks
+# honest proofs but contains nothing. For declarations of Proofs that no traced theorem uses the
+# check is best effort, because the build job chose what to export.
+# Before anything is sealed, `verify` checks the approval of the L2 and L3 statements itself, so its
+# verdict does not rest on another job; --base is the ref check-approval.sh compares with.
+# Usage: check-axioms.sh [build --export-out FILE | verify --export FILE [--base REF]]
+# Exit codes: 0 passed, 1 failed, 2 usage.
 set -euo pipefail
 
-pkg=$(cd "$(dirname "$0")/.." && pwd)
-kernel="propext Classical.choice Quot.sound"
+pkg=$(cd "$(dirname "$0")/.." && pwd -P)
+formal=$(dirname "$pkg")
+# shellcheck source=../../scripts/seal.sh
+source "$formal/scripts/seal.sh"
 stated=(set_refines)
 proved=(premises_witness model_ok_witness model_err_witness code_ok_witness code_err_witness)
 
@@ -15,44 +25,89 @@ die() {
   exit 1
 }
 
+mode=all
+export_file=
+base=origin/main
+case ${1:-}:${2:-}:$# in
+  ::0) ;;
+  build:--export-out:3 | verify:--export:3)
+    mode=$1
+    export_file=$3
+    [[ $export_file == /* ]] || export_file=$PWD/$export_file
+    ;;
+  verify:--export:5)
+    [[ $4 == --base ]] || { echo "usage: check-axioms.sh verify --export FILE [--base REF]" >&2; exit 2; }
+    mode=$1
+    export_file=$3
+    base=$5
+    [[ $export_file == /* ]] || export_file=$PWD/$export_file
+    ;;
+  *)
+    echo "usage: check-axioms.sh [build --export-out FILE | verify --export FILE [--base REF]]" >&2
+    exit 2
+    ;;
+esac
+
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
+work=$(cd "$work" && pwd -P)
 
-{
-  (cd "$pkg" && find Generated External Spec Proofs -name '*.lean' | LC_ALL=C sort) |
-    sed -e 's/\.lean$//' -e 's#/#.#g' -e 's/^/import /'
-  printf '#print axioms Pjs.Extracted.%s\n' "${stated[@]}" "${proved[@]}"
-  cat <<'LEAN'
-open Lean in
-run_cmd do
-  let env ← getEnv
-  -- Compared as terms: an elaborated ascription would let a coercion stand in for the statement.
-  unless (← getConstInfo ``Pjs.Extracted.set_refines).type == .const ``Pjs.Extracted.setRefines [] do
-    throwError "the type of set_refines is not setRefines"
-  for module in env.header.moduleNames, data in env.header.moduleData do
-    unless [`Generated, `External, `Spec, `Proofs].contains module.getRoot do continue
-    for decl in data.constNames do
-      for ax in ← collectAxioms decl do
-        IO.println s!"uses {privateToUserName decl} {ax}"
-LEAN
-} >"$work/Axioms.lean"
-(cd "$pkg" && lake env lean "$work/Axioms.lean") >"$work/axioms.log" || die "$(cat "$work/axioms.log")"
-
-allowed() {
-  local theorem
-  [[ " $kernel " == *" $2 "* ]] && return
-  [[ $2 == sorryAx ]] || return 1
-  for theorem in "${stated[@]}"; do
-    [[ $1 == "Pjs.Extracted.$theorem" || $1 == "Pjs.Extracted.$theorem".* ]] && return
-  done
-  return 1
+build_export() {
+  local modules
+  (cd "$pkg" && lake build) || return 1
+  modules=$(cd "$pkg" && find Generated External Spec Proofs -name '*.lean' | LC_ALL=C sort |
+    sed -e 's/\.lean$//' -e 's#/#.#g')
+  # shellcheck disable=SC2046,SC2086
+  (cd "$pkg" && lake env lean --run "$formal/scripts/Export.lean" Proofs $modules -- \
+    $(printf 'Pjs.Extracted.%s ' "${stated[@]}")) >"$1"
 }
 
-while read -r tag name axiom; do
-  [[ $tag == uses ]] || continue
-  allowed "$name" "$axiom" || die "$name depends on $axiom"
-done <"$work/axioms.log"
-for theorem in "${stated[@]}" "${proved[@]}"; do
-  grep -qF "'Pjs.Extracted.$theorem' " "$work/axioms.log" || die "no axiom report for $theorem"
-done
+if [[ $mode == build ]]; then
+  build_export "$export_file" || die "the build or the export failed"
+  exit 0
+fi
+if [[ $mode == all ]]; then
+  export_file=$work/proofs.ndjson
+  build_export "$export_file" >"$work/build.log" 2>&1 || die "$(cat "$work/build.log")"
+fi
+
+if [[ $mode == verify ]]; then
+  python3 "$formal/scripts/trace-check.py" --formal-dir "$formal" check --require-approval >"$work/check.log" 2>&1 ||
+    die "the L2 trace or its approval: $(cat "$work/check.log")"
+  bash "$pkg/scripts/check-approval.sh" --base "$base" >"$work/approval.log" 2>&1 ||
+    die "the L3 approval: $(cat "$work/approval.log")"
+fi
+
+sealed=$work/sealed/formal
+# Only the approved statements, and Generated, which they import, are copied and built.
+parent_modules=$(python3 "$formal/scripts/trace-check.py" --formal-dir "$formal" gate-file |
+  awk '$1 == "import" { print $2 }')
+parent_files=()
+for module in $parent_modules; do parent_files+=("$(module_file "$module")"); done
+seal "$formal" "$sealed" "${parent_files[@]}"
+modules=$(modules_in "$pkg" External Spec)
+seal "$pkg" "$sealed/Extracted" Generated External Spec
+mkdir "$sealed/Extracted/.lake"
+ln -s "$pkg/.lake/aeneas" "$pkg/.lake/packages" "$sealed/Extracted/.lake/"
+# shellcheck disable=SC2046,SC2086
+(cd "$sealed/Extracted" && lake build $(printf '+%s ' $parent_modules $modules)) >"$work/sealed.log" 2>&1 ||
+  die "$(cat "$work/sealed.log")
+$(sealed_hint)"
+lean_bin=$(cd "$sealed/Extracted" && lean --print-prefix)/bin/lean
+
+{
+  echo 'specs Spec'
+  echo 'statement Pjs.Extracted.setRefines Pjs.Extracted.set_refines'
+  printf 'witness Pjs.Extracted.%s\n' "${proved[@]}"
+  printf 'allow-sorry Pjs.Extracted.%s\n' "${stated[@]}"
+  printf 'scan %s\n' Generated External Spec
+  # shellcheck disable=SC2086
+  printf 'import %s\n' $parent_modules $modules
+  echo "own $sealed/Extracted/.lake/build/lib/lean"
+  echo "own $sealed/.lake/build/lib/lean"
+  echo "path $(cd "$sealed/Extracted" && lake env printenv LEAN_PATH)"
+  echo "export $export_file"
+} >"$work/request"
+env -u LEAN_PATH "$lean_bin" --run "$formal/scripts/Verify.lean" "$work/request" >"$work/verify.log" 2>&1 ||
+  die "$(cat "$work/verify.log")"
 echo "check-axioms: passed"

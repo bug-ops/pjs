@@ -109,6 +109,10 @@ jobs:
               - '.github/actions/setup-lean/**'
               - '.github/actions/setup-rust/**'
               - '.github/actions/formal-diff/**'
+              - '.github/actions/formal-extract/**'
+              - '.github/actions/formal-extract-verify/**'
+              - '.github/actions/formal-extract-test/**'
+              - '.github/actions/setup-fast-yaml/**'
               - 'Cargo.toml'
               - 'Cargo.lock'
               - 'rust-toolchain.toml'
@@ -139,12 +143,16 @@ jobs:
               - 'crates/pjs-core/src/error.rs'
               - 'crates/pjs-domain/src/value_objects/json_path.rs'
               - 'formal/Extracted/**'
+              - 'formal/scripts/**'
               - 'formal/Pjs/Model.lean'
               - 'formal/Pjs/Model/**'
               - 'formal/lean-toolchain'
               - '.github/workflows/ci.yml'
               - '.github/workflows/formal.yml'
               - '.github/actions/formal-extract/**'
+              - '.github/actions/formal-extract-verify/**'
+              - '.github/actions/formal-extract-test/**'
+              - '.github/actions/setup-fast-yaml/**'
               - '.github/actions/setup-lean/**'
               - '.github/actions/setup-rust/**'
 
@@ -1105,12 +1113,75 @@ jobs:
 
   # ── Formal model (spec 082) ──────────────────────────────────────────────
   # The nightly differential run with more cases is in formal.yml.
+  # Runs project proof code, so nothing it reports is a verdict: the verdict is ci-success, which
+  # needs formal-verify to succeed whenever this job did.
   formal-build:
     name: formal-build
     needs: [changes]
     if: |
       github.event_name == 'workflow_dispatch' ||
       (needs.changes.outputs.formal == 'true' && github.event_name != 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-lean
+
+      - uses: ./.github/actions/setup-fast-yaml
+
+      - name: Build and export the proofs
+        run: bash formal/scripts/check-gate.sh build --formal-dir formal --export-out "$RUNNER_TEMP/proofs.ndjson"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: formal-proofs
+          path: ${{ runner.temp }}/proofs.ndjson
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  # The test suites need the untouched sources to pass, so a failing gate fails them: they are a job
+  # of their own, and formal-verify reports the gate either way.
+  formal-test:
+    name: formal-test
+    needs: [changes]
+    if: |
+      github.event_name == 'workflow_dispatch' ||
+      (needs.changes.outputs.formal == 'true' && github.event_name != 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-lean
+
+      - uses: ./.github/actions/setup-fast-yaml
+
+      - name: Build the formal package
+        run: lake build
+        working-directory: formal
+
+      - name: Test that the proof gate rejects cheating proof modules
+        run: bash formal/scripts/test-gate.sh
+
+      - name: Test that the approval check rejects tampering
+        run: bash formal/Extracted/scripts/test-gates.sh approval
+
+  # Checks the proofs of formal-build on a fresh runner that never builds or elaborates a proof
+  # module. The verdict of the whole gate is ci-success, which also needs the other formal jobs.
+  formal-verify:
+    name: formal-verify
+    needs: [changes, formal-build]
+    # Also after a failed build: the missing export then ends in a proof_failed event.
+    if: |
+      !cancelled() && needs.changes.result == 'success' &&
+      (github.event_name == 'workflow_dispatch' ||
+      (needs.changes.outputs.formal == 'true' && github.event_name != 'schedule'))
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -1129,17 +1200,19 @@ jobs:
 
       - uses: ./.github/actions/setup-lean
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.13"
+      - uses: ./.github/actions/setup-fast-yaml
 
-      - name: Install fast-yaml
-        run: |
-          echo "fastyaml-rs==0.8.0 --hash=sha256:63869ecc60e35d9ec0a8628ec987788668c255f60065a7c99851927702ba91d7" > "$RUNNER_TEMP/requirements.txt"
-          pip install --require-hashes --only-binary=:all: -r "$RUNNER_TEMP/requirements.txt"
+      - name: Check that the verify jobs are isolated from the build jobs
+        run: python3 formal/scripts/check-isolation.py
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: formal-proofs
+          path: ${{ runner.temp }}/formal-proofs
 
       - name: Proof gate
-        run: bash formal/scripts/check-gate.sh --formal-dir formal --emit-dir "$RUNNER_TEMP/formal-events"
+        run: bash formal/scripts/check-gate.sh verify --formal-dir formal --export "$RUNNER_TEMP/formal-proofs/proofs.ndjson" --emit-dir "$RUNNER_TEMP/formal-events"
 
       - name: Upload gate event
         if: always()
@@ -1151,12 +1224,10 @@ jobs:
 
       # Needs no Mathlib: compares digests with the records in formal/Extracted/approvals.
       - name: Check the L3 approval
+        if: ${{ !cancelled() }}
         env:
           BASE: ${{ github.event.merge_group.base_sha || format('origin/{0}', github.base_ref || (github.event_name == 'push' && github.ref_name) || 'main') }}
         run: bash formal/Extracted/scripts/check-approval.sh --base "$BASE"
-
-      - name: Test that the approval check rejects tampering
-        run: bash formal/Extracted/scripts/test-gates.sh approval
 
   formal-diff:
     name: formal-diff
@@ -1176,7 +1247,8 @@ jobs:
         with:
           cases: "2048"
 
-  # The only job that downloads Mathlib; formal.yml runs it nightly.
+  # With formal-extract-test and formal-extract-verify the jobs that download Mathlib; formal.yml
+  # runs them nightly.
   formal-extract:
     name: formal-extract
     runs-on: ubuntu-latest
@@ -1189,6 +1261,37 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/formal-extract
+
+  formal-extract-test:
+    name: formal-extract-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.formal_extract == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/formal-extract-test
+
+  formal-extract-verify:
+    name: formal-extract-verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: [changes, formal-extract]
+    if: |
+      !cancelled() && needs.changes.result == 'success' &&
+      github.event_name == 'pull_request' && needs.changes.outputs.formal_extract == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/formal-extract-verify
+        with:
+          base: origin/${{ github.base_ref }}
 
   # ── Security (independent, no Rust build required) ────────────────────────
   security-osv:
@@ -1315,8 +1418,12 @@ jobs:
       - security-deny
       - js-client-test
       - formal-build
+      - formal-test
+      - formal-verify
       - formal-diff
       - formal-extract
+      - formal-extract-test
+      - formal-extract-verify
     runs-on: ubuntu-latest
     if: always()
     steps:
@@ -1351,6 +1458,16 @@ jobs:
           check security-deny             "${{ needs.security-deny.result }}"
           check js-client-test            "${{ needs.js-client-test.result }}"
           check formal-build              "${{ needs.formal-build.result }}"
+          check formal-test               "${{ needs.formal-test.result }}"
+          check formal-verify             "${{ needs.formal-verify.result }}"
           check formal-diff               "${{ needs.formal-diff.result }}"
           check formal-extract            "${{ needs.formal-extract.result }}"
+          check formal-extract-test       "${{ needs.formal-extract-test.result }}"
+          check formal-extract-verify     "${{ needs.formal-extract-verify.result }}"
+          # A cancelled run skips the verify job, which `check` accepts: a built proof needs a verdict.
+          if [[ "${{ needs.formal-build.result }}" == success && "${{ needs.formal-verify.result }}" != success ]] ||
+             [[ "${{ needs.formal-extract.result }}" == success && "${{ needs.formal-extract-verify.result }}" != success ]]; then
+            echo "A formal build job passed but its verify job did not"
+            exit 1
+          fi
           echo "All required jobs passed or were skipped."

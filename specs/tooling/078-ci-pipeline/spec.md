@@ -23,6 +23,9 @@ code:
   - .github/workflows/labeler.yml
   - .github/workflows/formal.yml
   - .github/actions/formal-extract/action.yml
+  - .github/actions/formal-extract-test/action.yml
+  - .github/actions/formal-extract-verify/action.yml
+  - .github/actions/setup-fast-yaml/action.yml
   - .github/dependabot.yml
   - .github/codecov.yml
   - .github/labeler.yml
@@ -101,7 +104,7 @@ Job `feature-matrix` (default stable toolchain, `cargo-hack`) shall run `cargo h
 Status: done.
 
 ### FR-011 Required-status aggregator
-Job `ci-success` (`if: always()`) shall fail when any of quality, feature-matrix, msrv, miri, fuzz, build, test, doctest, docs, wasm-native-tests, wasm-bindgen-tests, coverage, wasm-build, wasm-bundle-size, wasm-node-example, wasm-types-drift, wasm-package-validation, security-osv, security-deny, js-client-test, changes, formal-build, formal-diff, formal-extract finished `failure` or `cancelled`; skipped counts as pass. `fuzz-explore` is not part of it.
+Job `ci-success` (`if: always()`) shall fail when any of quality, feature-matrix, msrv, miri, fuzz, build, test, doctest, docs, wasm-native-tests, wasm-bindgen-tests, coverage, wasm-build, wasm-bundle-size, wasm-node-example, wasm-types-drift, wasm-package-validation, security-osv, security-deny, js-client-test, changes, formal-build, formal-test, formal-verify, formal-diff, formal-extract, formal-extract-test, formal-extract-verify finished `failure` or `cancelled`; skipped counts as pass. It also fails when `formal-build` succeeded and `formal-verify` did not, or `formal-extract` succeeded and `formal-extract-verify` did not. The verdict of the formal gate is `ci-success`. `fuzz-explore` is not part of it.
 Status: done.
 
 ### FR-012 Toolchain and compile flags
@@ -126,20 +129,28 @@ Status: done.
 Status: done.
 
 ### FR-019 Formal model jobs
-Job `formal-build` shall fail when a `crates/` or `specs/` path listed in `formal/trace.yaml` is missing from the `formal` filter, and shall run the Lean proof gate (`check-gate.sh`, each requirement at its target level, statement approval required) when `formal` changed (pull_request, merge_group, push) and on manual dispatch; after the gate it shall run `formal/Extracted/scripts/check-approval.sh` against the base of the event (merge group base, pull request base branch, pushed branch, else `main`), which needs full history and no Mathlib, and then `formal/Extracted/scripts/test-gates.sh approval`. Job `formal-diff` shall run the differential tests of [[082-protocol-core-formal-model/spec|spec 082]] with 2048 cases when `formal` changed on pull_request or merge_group, and on manual dispatch. Neither runs on the weekly schedule. `formal.yml` shall run the differential tests nightly (`23 2 * * *`) and on manual dispatch (`workflow_dispatch`) with 20000 cases through the same composite action `.github/actions/formal-diff`; all install Lean through `.github/actions/setup-lean`.
-Job `formal-extract` (60 min) shall run on pull_request when `formal_extract` changed, and nightly and on manual dispatch from `formal.yml`, through the composite action `.github/actions/formal-extract`: fetch the SHA-256-pinned Aeneas release, re-extract and fail on drift from `Generated/`, fetch the Mathlib cache without `actions/cache`, `lake build`, and check that `set_refines` has the type `setRefines` and the axioms of every L3 declaration, then run `formal/Extracted/scripts/test-gates.sh axioms` ([[082-protocol-core-formal-model/changes/archive/2026-12-15-phase-4a-l3|FR-082-004]]). It is the only job that downloads Mathlib.
-Status: implemented. `formal-build` with the approval check and its tamper tests, `formal-diff` and `formal-extract` passed on Linux on a pull request (run 49418296601, #951: `formal-build` 32 s, `formal-diff` 2 min 36 s, `formal-extract` 6 min 48 s, its first run). The nightly `formal-extract` in `formal.yml` has not run yet. Earlier, `formal-build` and `formal-diff` passed in run 49360953482; `formal.yml` passed once, dispatched by hand on `main` (run 49373888814, 20000 cases, 6 min 21 s; #938).
+The Lean proof gate is split by trust, so project proof code never runs in a job that decides the verdict (when `formal` changed on pull_request, merge_group or push, and on manual dispatch; not on the weekly schedule). Job `formal-diff` shall run the differential tests of [[082-protocol-core-formal-model/spec|spec 082]] with 2048 cases when `formal` changed on pull_request or merge_group, and on manual dispatch.
+
+- `formal-build` (untrusted: it elaborates project proof code, so nothing it reports is a verdict): `check-gate.sh build` runs `lake build` and `formal/scripts/Export.lean`, which writes the proofs as one `leanexport` NDJSON file (artifact `formal-proofs`, 1 day).
+- `formal-test`: `lake build`, `formal/scripts/test-gate.sh` (the gate rejects cheating proof modules) and `test-gates.sh approval`.
+- `formal-verify` (verdict job, fresh runner, no cache, `needs: formal-build`, also runs after a failed build, where the missing export ends in a `proof_failed` event): checks that the path filter covers the trace, runs `formal/scripts/check-isolation.py` (the verify jobs run on `ubuntu-*`, use no `actions/cache` and no output of a build job), then `check-gate.sh verify` on the downloaded export, then `check-approval.sh` against the base of the event.
+- `formal-extract` (untrusted): as before, up to `lake build` of L3, then exports the L3 proofs.
+- `formal-extract-test`: the L3 regression tests (`test-gates.sh axioms`). It repeats the L3 setup, including the Mathlib download (about 7 GB, no `actions/cache`).
+- `formal-extract-verify` (verdict job, fresh runner, no cache, `needs: formal-extract`, `fetch-depth: 0`, `base` input): `check-axioms.sh verify` on the export plus the approval check of both levels.
+
+The verify jobs build only the statement modules from a sealed copy (`seal.sh`; no `Proofs/`), parse the export with the Lean `leanexport` parser and replay only the constants absent from their own environment with the kernel; the type, axiom and scan rules run on that result. `formal.yml` runs `formal-diff`, `formal-extract`, `formal-extract-test` and `formal-extract-verify` nightly and on manual dispatch.
+Status: implemented locally (`test-gate.sh` 17 cases, `test-gates.sh axioms` and `approval`, `check-isolation.py`). The Linux run of the new job graph is pending; a throwaway pull request whose `formal-verify` must fail is still to be run once.
 
 ## Non-Functional Requirements
 
-- NFR-PERF-001: `quality` 20 min, `build` 45 min, `test` 30 min, `coverage` 30 min, `fuzz` 30 min, `formal-build` 30 min, `formal-extract` 60 min timeouts.
+- NFR-PERF-001: `quality` 20 min, `build` 45 min, `test` 30 min, `coverage` 30 min, `fuzz` 30 min, `formal-build`, `formal-test`, `formal-verify` 30 min, `formal-extract`, `formal-extract-test`, `formal-extract-verify` 60 min timeouts.
 - NFR-SEC-001: untrusted-PR safety: `pull_request_target` workflows do not check out PR code (`dependabot-automerge`, `labeler`); `fuzz` jobs use `persist-credentials: false`.
 - NFR-SEC-002: workflow-level `permissions` are `contents: read`; each job that needs more (`pull-requests: write`, `security-events: write`, publish `id-token: write`, release `contents: write`) declares it itself (#588).
 - NFR-REL-001: a path-skipped job must not block merge (`ci-success` logic).
 
 ## Data Model
 
-Job graph: `changes` -> {`quality`, `feature-matrix`, `fuzz`, `build`, `doctest`, `docs`, `wasm-native-tests`, `wasm-bindgen-tests`, `coverage`, `wasm-build`}; `build`+`quality` -> `test`; `wasm-build` -> {`wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation`, `js-client-test`}; `changes` -> {`miri`, `formal-build`, `formal-diff`, `formal-extract`}; independent: `msrv`, `security-osv`, `security-deny`, `fuzz-explore`; all required -> `ci-success`.
+Job graph: `changes` -> {`quality`, `feature-matrix`, `fuzz`, `build`, `doctest`, `docs`, `wasm-native-tests`, `wasm-bindgen-tests`, `coverage`, `wasm-build`}; `build`+`quality` -> `test`; `wasm-build` -> {`wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation`, `js-client-test`}; `changes` -> {`miri`, `formal-build`, `formal-test`, `formal-diff`, `formal-extract`, `formal-extract-test`}; `formal-build` -> `formal-verify`; `formal-extract` -> `formal-extract-verify`; independent: `msrv`, `security-osv`, `security-deny`, `fuzz-explore`; all required -> `ci-success`.
 
 ## Edge Cases and Errors
 
