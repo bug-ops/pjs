@@ -21,15 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** `Priority.High` in `pjs-js-client` is 80 instead of 75, matching Rust `Priority::HIGH` and WASM (#913)
-- **Breaking:** `Stream::create_patch_frames`, `commit_patch_frames` (also on `StreamMut`) and `chunk_patches_for_commit` take `NonZeroUsize`, so a zero frame limit cannot drop patches (#923)
-- **Breaking:** `JsonData` equality treats `0.0` and `-0.0` as equal and `NaN` as equal to itself, with a hash that agrees (#921)
+- **Breaking:** `Priority.High` in `pjs-js-client` is 80 instead of 75, matching Rust `Priority::HIGH` and WASM (#962)
+- **Breaking:** `Stream::create_patch_frames`, `commit_patch_frames` (also on `StreamMut`) and `chunk_patches_for_commit` take `NonZeroUsize`, so a zero frame limit cannot drop patches (#962)
+- **Breaking:** `JsonData` equality treats `0.0` and `-0.0` as equal and `NaN` as equal to itself, with a hash that agrees (#962)
 - Specs: formal-verification requirements for JSON paths, patch planning, application and reconstruction (#926)
 - Lockfiles use `serde` 1.0.230; 1.0.229 was yanked (#926)
 
 ### Fixed
 
-- `JsonData` `Display` escapes strings and object keys, so its output is valid JSON (#922)
+- `JsonData` `Display` escapes strings and object keys, so its output is valid JSON (#962)
 - `plan_patches` orders equal-priority patches by path, so equal inputs give identical plans (#931)
 - The Lean proof gate in CI no longer trusts code in proof modules: the proofs are exported by an untrusted job and replayed in the kernel by a separate one (#956)
 
