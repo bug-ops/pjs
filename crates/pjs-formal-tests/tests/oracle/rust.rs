@@ -68,6 +68,15 @@ pub fn number(json: &Value) -> usize {
     usize::try_from(json.as_u64().expect("input is an unsigned integer")).expect("64-bit host")
 }
 
+/// Reads the non-zero `max_frames` field of an oracle input.
+#[expect(
+    clippy::expect_used,
+    reason = "test helpers fail the test by panicking"
+)]
+pub fn frame_budget(input: &Value) -> NonZeroUsize {
+    NonZeroUsize::new(number(&input["max_frames"])).expect("max_frames is at least 1")
+}
+
 /// Reads a JSON array.
 #[expect(
     clippy::expect_used,
@@ -214,7 +223,8 @@ fn chunk(input: &Value) -> Value {
             )
         })
         .collect();
-    Stream::chunk_patches_for_commit(patches, number(&input["max_frames"]))
+    let max_frames = frame_budget(input);
+    Stream::chunk_patches_for_commit(patches, max_frames)
         .into_iter()
         .map(|(rank, patches)| json!([rank.value(), patches.iter().map(pair).collect::<Vec<_>>()]))
         .collect()
@@ -246,8 +256,7 @@ fn frames(input: &Value) -> Value {
     let plan = stream
         .plan_frames(priority(&input["threshold"]))
         .expect("a streaming stream plans");
-    let max_frames =
-        NonZeroUsize::new(number(&input["max_frames"])).expect("max_frames is at least 1");
+    let max_frames = frame_budget(input);
     let frames = stream
         .commit_frame_plan(plan, max_frames)
         .expect("its own plan commits");

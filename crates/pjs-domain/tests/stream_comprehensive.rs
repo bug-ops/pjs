@@ -17,6 +17,7 @@ use pjson_rs_domain::{
     value_objects::{JsonData, Priority, SessionId},
 };
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 
 mod stream_lifecycle_tests {
     use super::*;
@@ -201,7 +202,7 @@ mod frame_creation_tests {
 
         assert!(stream.start_streaming().is_ok());
         let frames = stream
-            .create_patch_frames(Priority::MEDIUM, 5)
+            .create_patch_frames(Priority::MEDIUM, NonZeroUsize::new(5).unwrap())
             .expect("should create patches");
 
         assert_eq!(frames.len(), 1, "root-level primitive yields one patch");
@@ -213,7 +214,7 @@ mod frame_creation_tests {
         let source_data = JsonData::Null;
         let mut stream = Stream::new(session_id, source_data, StreamConfig::default());
 
-        let result = stream.create_patch_frames(Priority::HIGH, 10);
+        let result = stream.create_patch_frames(Priority::HIGH, NonZeroUsize::new(10).unwrap());
         assert!(result.is_err());
     }
 

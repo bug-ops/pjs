@@ -123,7 +123,6 @@ Status: done.
 - The CHANGELOG (#383) records a skipped test for `WasmParser.stream()` where `stream.free()` is called inside `onComplete` while `start()` is still on the WASM stack; `wasm-parser.ts` still does that. [NEEDS CLARIFICATION: current status of the skipped test and the hang]
 - `WasmParser.parser: any` and `Frame.payload: any` weaken typing.
 - Node loader evaluates the glue with `new Function`; it trusts the installed `pjs-wasm` package.
-- Priority numbers produced by WASM (`HIGH = 80`) differ from TS `Priority.High = 75`.
 
 ## See Also
 

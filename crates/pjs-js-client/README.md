@@ -134,7 +134,7 @@ interface StreamOptions {
 ```typescript
 enum Priority {
   Critical = 100,    // User identity, errors, status
-  High = 75,         // Names, titles, key information
+  High = 80,         // Names, titles, key information
   Medium = 50,       // Descriptions, content
   Low = 25,          // Metadata, timestamps
   Background = 10    // Analytics, large datasets

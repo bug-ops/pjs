@@ -85,7 +85,8 @@ While not `Streaming`, `create_skeleton_frame`, `create_patch_frames`, `extract_
 - array elements are never descended into: an array travels whole in one `Set`; patch frames assume that the skeleton (or a parent-creating client) provides the parent objects;
 - one `PriorityHeuristicConfig` is built per extraction and the path is walked as one mutable buffer; a leaf is priced on the borrowed buffer and its path and value are cloned only when its patch is emitted (#755, #756);
 - extracted patches are sorted by descending priority, then by path ascending (FR-044-027);
-- `chunk_patches_for_commit(patches, max_frames)` splits them into `ceil(n / max_frames)`-sized chunks (empty for no patches or `max_frames == 0`), each chunk's priority being its maximum; the patches are moved into the chunks, not cloned;
+- `create_patch_frames`, `commit_patch_frames` (`Stream` and `StreamMut`) and `chunk_patches_for_commit` take `max_frames: NonZeroUsize`, so a zero budget is unrepresentable and cannot silently drop every patch (#923);
+- `chunk_patches_for_commit(patches, max_frames)` splits them into `ceil(n / max_frames)`-sized chunks (empty for no patches), each chunk's priority being its maximum; the patches are moved into the chunks, not cloned;
 - each created frame takes `next_sequence`, then `next_sequence += 1`.
 Status: done.
 
@@ -205,7 +206,7 @@ Status: done (behaviour, #920). L0 model in `formal/Pjs/Model/Order.lean` and `P
 | `fail`/`cancel` after `Completed` | `InvalidStateTransition` |
 | frame creation while `Preparing` | `InvalidStreamState` |
 | skeleton or frame plan on a finished stream | `InvalidStreamState` (`source_data` is released on the terminal transition) |
-| `chunk_patches_for_commit(.., 0)` | empty vector |
+| `chunk_patches_for_commit(.., 0)` | not representable: `max_frames` is `NonZeroUsize` (#923) |
 | object key `"a.b"` | addressed by a quoted path segment and patched like any other key |
 | `max_depth = 0`, object root withheld by the threshold | plan skeleton is `null`, not `{}` |
 | unknown `event_type` on decode | serde error |

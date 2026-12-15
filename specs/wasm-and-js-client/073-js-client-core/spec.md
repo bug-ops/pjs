@@ -149,7 +149,7 @@ The CJS, ESM and UMD builds of the packed tarball shall load `WasmBackend` and `
 
 ## Data Model
 
-`Priority` enum (Critical 100, High 75, Medium 50, Low 25, Background 10); `FrameType` string enum; `Frame = SkeletonFrame | PatchFrame | CompleteFrame` (`frame_type`, `priority`, optional `stream_id`, `sequence`, `timestamp`, `metadata`); `PatchOperation { path: string; value: any; operation }`; `PJSClientConfig`; `PJSEvent` and `PJSEventData`; `StreamStats`, `ProgressInfo`, `PerformanceMetrics`; `PJSError(type, message, context?, originalError?)` with `PJSErrorType` (10 members, including `ServerShutdown`); `StreamOptions`.
+`Priority` enum (Critical 100, High 80, Medium 50, Low 25, Background 10); `FrameType` string enum; `Frame = SkeletonFrame | PatchFrame | CompleteFrame` (`frame_type`, `priority`, optional `stream_id`, `sequence`, `timestamp`, `metadata`); `PatchOperation { path: string; value: any; operation }`; `PJSClientConfig`; `PJSEvent` and `PJSEventData`; `StreamStats`, `ProgressInfo`, `PerformanceMetrics`; `PJSError(type, message, context?, originalError?)` with `PJSErrorType` (10 members, including `ServerShutdown`); `StreamOptions`.
 
 ## Edge Cases and Errors
 
@@ -178,7 +178,7 @@ The CJS, ESM and UMD builds of the packed tarball shall load `WasmBackend` and `
 
 ## Open Questions
 
-- Priority mismatch: TS `Priority.High = 75`; Rust `Priority::HIGH = 80`. FrameProcessor accepts 0..=100 while Rust priorities are 1..=255.
+- FrameProcessor accepts 0..=100 while Rust priorities are 1..=255.
 - `calculateHeuristicPriority` in `utils/index.ts` is a third, substring-based priority table that is exported but unused by the client and differs from `compute_priority` in the domain crate.
 - Two frame validators (`FrameProcessor.validateFrame` and `utils.validateFrame`) with different rules (priority range, error reporting).
 - Endpoint compatibility: the real routes are `POST /pjs/sessions`, `/pjs/sessions/{id}/streams/{stream_id}/frames/stream`, and WebSocket `/ws`; the WebSocket transport speaks the shipped protocol, and HTTP and SSE follow the shipped REST routes (FR-011).

@@ -12,9 +12,10 @@ use pjson_rs_domain::entities::stream::StreamConfig;
 use pjson_rs_domain::value_objects::{JsonData, Priority, SessionId};
 use serde_json::{Map, Value, json};
 use std::hint::black_box;
+use std::num::NonZeroUsize;
 
 const LEAVES: usize = 10_000;
-const MAX_FRAMES: usize = 100;
+const MAX_FRAMES: NonZeroUsize = NonZeroUsize::new(100).expect("non-zero");
 
 fn wide_stream() -> Stream {
     let source: Map<String, Value> = (0..LEAVES)

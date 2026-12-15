@@ -68,8 +68,8 @@ Split of work inside `Stream`: `create_patch_frames` = `extract_prioritized_patc
 | `Stream::new(session, data, cfg)` | none | state `Preparing`, `next_sequence == 1`, fresh id | `source_data = Some(data)` |
 | `Stream::start_streaming` | state `Preparing` | state `Streaming`, `updated_at` bumped | else `InvalidStateTransition`, state unchanged |
 | `Stream::create_skeleton_frame` | `Streaming`, `source_data` is `Some` | frame seq == previous `next_sequence`; stats updated | else `InvalidStreamState` |
-| `Stream::create_patch_frames(th, n)` | `Streaming` | at most `n` frames, descending priority order of content, sequences consecutive | `n == 0` yields no frames |
-| `Stream::chunk_patches_for_commit(p, n)` | none | `ceil(len/n)`-sized chunks; empty if `p` empty or `n == 0` | static function |
+| `Stream::create_patch_frames(th, n)` | `Streaming`; `n: NonZeroUsize` | at most `n` frames, descending priority order of content, sequences consecutive | zero budget unrepresentable (#923) |
+| `Stream::chunk_patches_for_commit(p, n)` | none | `ceil(len/n)`-sized chunks, `n: NonZeroUsize`; empty if `p` empty | static function |
 | `Stream::complete` | `Streaming` | `Completed`, `completed_at` set | |
 | `Stream::update_config` | active | config replaced | `InvalidStreamState` if finished |
 | `Frame::patch` | non-empty patches | `Patch` frame whose payload survives the validating decoder | |

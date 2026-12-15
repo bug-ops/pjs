@@ -13,7 +13,7 @@ use std::fmt;
 
 /// Domain-specific representation of JSON-like data
 /// This replaces serde_json::Value to maintain Clean Architecture principles
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, Default)]
 #[non_exhaustive]
 pub enum JsonData {
     #[default]
@@ -326,6 +326,11 @@ impl JsonData {
     }
 }
 
+/// Writes `s` as a quoted, escaped JSON string, matching the `Serialize` output.
+fn write_json_str(f: &mut fmt::Formatter<'_>, s: &str) -> fmt::Result {
+    f.write_str(&serde_json::to_string(s).map_err(|_| fmt::Error)?)
+}
+
 impl fmt::Display for JsonData {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -333,8 +338,9 @@ impl fmt::Display for JsonData {
             Self::Bool(b) => write!(f, "{b}"),
             Self::Integer(i) => write!(f, "{i}"),
             Self::LargeUnsigned(u) => write!(f, "{}", u.get()),
-            Self::Float(float_val) => write!(f, "{float_val}"),
-            Self::String(s) => write!(f, "\"{s}\""),
+            Self::Float(float_val) if float_val.is_finite() => write!(f, "{float_val}"),
+            Self::Float(_) => write!(f, "null"),
+            Self::String(s) => write_json_str(f, s),
             Self::Array(arr) => {
                 write!(f, "[")?;
                 for (i, item) in arr.iter().enumerate() {
@@ -351,10 +357,44 @@ impl fmt::Display for JsonData {
                     if i > 0 {
                         write!(f, ",")?;
                     }
-                    write!(f, "\"{key}\":{value}")?;
+                    write_json_str(f, key)?;
+                    write!(f, ":{value}")?;
                 }
                 write!(f, "}}")
             }
+        }
+    }
+}
+
+/// Canonical bit pattern of a float for equality and hashing: `-0.0` folds into
+/// `0.0` and every NaN into one value, so `==` is reflexive and agrees with `Hash`.
+fn canonical_float_bits(f: f64) -> u64 {
+    if f == 0.0 {
+        0.0_f64.to_bits()
+    } else if f.is_nan() {
+        f64::NAN.to_bits()
+    } else {
+        f.to_bits()
+    }
+}
+
+/// Structural equality in which floats compare by canonical bits: `0.0 == -0.0`
+/// and `NaN == NaN`, so the relation is a true equivalence and consistent with
+/// [`Hash`](std::hash::Hash).
+impl PartialEq for JsonData {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Null, Self::Null) => true,
+            (Self::Bool(a), Self::Bool(b)) => a == b,
+            (Self::Integer(a), Self::Integer(b)) => a == b,
+            (Self::LargeUnsigned(a), Self::LargeUnsigned(b)) => a == b,
+            (Self::Float(a), Self::Float(b)) => {
+                canonical_float_bits(*a) == canonical_float_bits(*b)
+            }
+            (Self::String(a), Self::String(b)) => a == b,
+            (Self::Array(a), Self::Array(b)) => a == b,
+            (Self::Object(a), Self::Object(b)) => a == b,
+            _ => false,
         }
     }
 }
@@ -375,8 +415,7 @@ impl std::hash::Hash for JsonData {
             }
             Self::Float(f) => {
                 3u8.hash(state);
-                // For floats, convert to bits for consistent hashing
-                f.to_bits().hash(state);
+                canonical_float_bits(*f).hash(state);
             }
             Self::String(s) => {
                 4u8.hash(state);
@@ -821,6 +860,97 @@ mod tests {
         let display = format!("{data}");
         assert!(display.contains("name"));
         assert!(display.contains("John"));
+    }
+
+    fn hash_of(value: &JsonData) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        value.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn test_signed_zero_equal_and_hash_equal() {
+        let (pos, neg) = (JsonData::Float(0.0), JsonData::Float(-0.0));
+        assert_eq!(pos, neg);
+        assert_eq!(hash_of(&pos), hash_of(&neg));
+        let set: std::collections::HashSet<JsonData> = [pos, neg].into_iter().collect();
+        assert_eq!(set.len(), 1);
+    }
+
+    #[test]
+    fn test_nan_is_reflexive_and_hash_consistent() {
+        let nan = JsonData::Float(f64::NAN);
+        let other_nan = JsonData::Float(-f64::NAN);
+        assert_eq!(nan, nan.clone());
+        assert_eq!(nan, other_nan);
+        assert_eq!(hash_of(&nan), hash_of(&other_nan));
+        assert_ne!(nan, JsonData::Float(f64::INFINITY));
+    }
+
+    #[test]
+    fn test_nested_float_equality_consistent_with_hash() {
+        let a = JsonData::array(vec![JsonData::Float(0.0), JsonData::Float(f64::NAN)]);
+        let b = JsonData::array(vec![JsonData::Float(-0.0), JsonData::Float(f64::NAN)]);
+        assert_eq!(a, b);
+        assert_eq!(hash_of(&a), hash_of(&b));
+
+        let entries = |zero: f64, order: [&str; 2]| {
+            JsonData::object(
+                order
+                    .iter()
+                    .map(|k| {
+                        let v = if *k == "z" { zero } else { f64::NAN };
+                        (k.to_string(), JsonData::Float(v))
+                    })
+                    .collect(),
+            )
+        };
+        let (x, y) = (entries(0.0, ["z", "n"]), entries(-0.0, ["n", "z"]));
+        assert_eq!(x, y);
+        assert_eq!(hash_of(&x), hash_of(&y));
+        let nested = |o: JsonData| JsonData::object(HashMap::from([("o".to_string(), o)]));
+        assert_eq!(hash_of(&nested(x)), hash_of(&nested(y)));
+    }
+
+    #[test]
+    fn test_display_is_valid_json_with_escapes() {
+        let tricky = "q\" b\\ nl\n tab\t ctl\u{1} \u{7f} é";
+        let data = JsonData::object(HashMap::from([
+            (tricky.to_string(), JsonData::string(tricky)),
+            (
+                "list".to_string(),
+                JsonData::array(vec![JsonData::string(tricky), JsonData::integer(1)]),
+            ),
+        ]));
+        let parsed: serde_json::Value = serde_json::from_str(&data.to_string()).unwrap();
+        assert_eq!(parsed, serde_json::to_value(&data).unwrap());
+        assert_eq!(
+            parsed[tricky],
+            serde_json::Value::String(tricky.to_string())
+        );
+
+        let inner = JsonData::object(HashMap::from([(tricky.to_string(), JsonData::integer(1))]));
+        let nested = JsonData::object(HashMap::from([
+            ("a\"b".to_string(), inner.clone()),
+            ("arr".to_string(), JsonData::array(vec![inner])),
+        ]));
+        let parsed: serde_json::Value = serde_json::from_str(&nested.to_string()).unwrap();
+        assert_eq!(parsed, serde_json::to_value(&nested).unwrap());
+    }
+
+    #[test]
+    fn test_display_non_finite_floats_match_serialize() {
+        let values = [f64::NAN, f64::INFINITY, f64::NEG_INFINITY];
+        let array = JsonData::array(values.iter().map(|v| JsonData::Float(*v)).collect());
+        let object = JsonData::object(HashMap::from([
+            ("nan".to_string(), JsonData::Float(f64::NAN)),
+            ("inf".to_string(), JsonData::Float(f64::INFINITY)),
+        ]));
+        for data in [array, object] {
+            let parsed: serde_json::Value = serde_json::from_str(&data.to_string()).unwrap();
+            assert_eq!(parsed, serde_json::to_value(&data).unwrap());
+        }
     }
 
     #[test]
