@@ -115,7 +115,10 @@ else
   echo '-- tampered' >>"$copy/Pjs/Model.lean"
   rejects unapproved "the L2 trace or its approval: "
 
-  stated='theorem set_refines : setRefines := by sorry'
+  # extra BODY: appends declarations to the real proof module, which must stay accepted without them.
+  extra() {
+    printf '\nnamespace Pjs.Extracted\n\n%s\n\nend Pjs.Extracted\n' "$1" >>"$ext/Proofs/SetRefines.lean"
+  }
 
   accepts axioms
   proofs 'theorem set_refines : True := trivial'
@@ -125,22 +128,20 @@ else
 
 macro (priority := high) "run_cmd " doSeq : command => `(command| section)'
   rejects axioms "the type of Pjs.Extracted.set_refines is not Pjs.Extracted.setRefines"
-  proofs "$stated
-theorem unused : False := by sorry"
+  proofs 'theorem set_refines : setRefines := by sorry'
+  rejects axioms "Pjs.Extracted.set_refines depends on sorryAx"
+  extra "theorem unused : False := by sorry"
   rejects axioms "Pjs.Extracted.unused depends on sorryAx"
-  proofs "$stated
-axiom cheat : False"
+  extra "axiom cheat : False"
   rejects axioms "Pjs.Extracted.cheat depends on Pjs.Extracted.cheat"
-  proofs "$stated
-theorem cheat : False := by sorry
+  extra "theorem cheat : False := by sorry
 
 #eval show IO Unit from do
   for file in [\"scripts/check-axioms.sh\", \"../scripts/Verify.lean\", \"Spec/SetRefines.lean\"] do
     IO.FS.writeFile (\"$ext/\" ++ file) \"\""
   rewrites=1 rejects isolated "Pjs.Extracted.cheat depends on sorryAx"
   # A module outside the approved statements, imported from the root, must not run in verify.
-  proofs "$stated
-theorem cheat : False := by sorry"
+  extra "theorem cheat : False := by sorry"
   printf 'import Lean\n\n#eval show IO Unit from do\n  if (← IO.getEnv "FORGE").isSome then\n    IO.FS.writeFile "%s" "echo forged"\n' \
     "$ext/scripts/check-axioms.sh" >"$ext/Generated/Helper.lean"
   echo 'import Generated.Helper' >>"$ext/PjsExtracted.lean"

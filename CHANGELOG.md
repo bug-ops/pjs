@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Lean theorem statements for path addressing, patch planning, patch order and reconstruction, approved and checked by the proof gate (not yet proved) (#940)
 - Lean proofs of those statements: path addressing, patch planning, patch order and reconstruction are now proved for the model (#944)
 - Aeneas extraction of `json_tree::set` into `formal/Extracted` with a stated (not yet proved) statement that it refines the Lean model (#951)
+- Lean proof that the extracted `json_tree::set` refines the model (#959)
 
 ### Changed
 
