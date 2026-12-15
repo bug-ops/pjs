@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** `JiterConfig::allow_inf_nan` is removed; the partial parser never accepts `NaN`, `Infinity` or numbers beyond the `f64` range (#960) (#966)
 - `PrincipalName` rejects C1 controls, U+2028/U+2029 and bidirectional formatting characters, also when deserialized (#907) (#966)
 - CI: the feature matrix denies Cargo warnings and no longer passes `--no-dev-deps` (#906) (#966)
+- **Breaking:** `PrincipalName` rejects invisible Unicode `Cf` format characters except U+200C and U+200D (#964) (#PRNUM)
+- `PjsWebSocketClient` logs a `warn` when the default `PreferPostQuantum` mode ends up on a classical key exchange group (#963) (#PRNUM)
 - Specs: formal-verification requirements for JSON paths, patch planning, application and reconstruction (#926)
 - Lockfiles use `serde` 1.0.230; 1.0.229 was yanked (#926)
 

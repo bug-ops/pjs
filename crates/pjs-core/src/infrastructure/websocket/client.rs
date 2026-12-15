@@ -838,7 +838,11 @@ impl PjsWebSocketClient {
             connector,
         );
         match tokio::time::timeout(deadline, handshake).await {
-            Ok(result) => result.map(|(stream, _)| stream).map_err(connect_cause),
+            Ok(result) => {
+                let stream = result.map(|(stream, _)| stream).map_err(connect_cause)?;
+                tls::warn_on_classical_fallback(stream.get_ref(), self.key_exchange);
+                Ok(stream)
+            }
             Err(_) => Err(ConnectError::TimedOut(deadline).into()),
         }
     }
