@@ -170,7 +170,7 @@ The L3 statements (`Spec/`, `External/`) SHALL carry a human approval record und
 
 ### NFR-SEC-082-002
 
-`scripts/check-axioms.sh` SHALL check the axioms of every declaration of `Generated/`, `External/`, `Spec/` and `Proofs/`, used by a theorem or not: kernel axioms only, plus `sorryAx` for `set_refines` and its auxiliaries while it is not proved. It SHALL also fail unless the type of `set_refines` is the term `setRefines`. `scripts/test-gates.sh` SHALL check on a throwaway copy that `check-approval.sh` and `check-axioms.sh` reject each tampering for its own reason: `test-gates.sh approval` runs in `formal-build`, `test-gates.sh axioms` in `formal-extract`.
+`scripts/check-axioms.sh` SHALL check the traced theorems and everything they depend on strictly (kernel replay of the exported proofs, axiom walk): kernel axioms only, plus `sorryAx` for `set_refines` and its auxiliaries while it is not proved. It SHALL also fail unless the type of `set_refines` is the term `setRefines`. Declarations in `Proofs/` that no traced theorem uses are scanned best effort (text scan), because under a hostile build the export decides what is exported (user-approved narrowing, #942). `scripts/test-gates.sh` SHALL check on a throwaway copy that `check-approval.sh` and `check-axioms.sh` reject each tampering for its own reason: `test-gates.sh approval` runs in `formal-test`, `test-gates.sh axioms` in `formal-extract-test`.
 
 ## Data Model
 
@@ -230,7 +230,13 @@ Trace modules are whole files. From Phase 3 on, any change to `entities/stream.r
 
 Known limits of the formal gate:
 
-- A proof module that extends Lean syntax can make the gate report an unproved theorem as proved (#942). The current proofs define no syntax extension; until the fix, a change under `formal/Pjs/Proofs/` needs review for one.
+- Build-time code in proof modules (syntax extensions, `run_cmd`, `#eval`; #942) no longer decides a verdict: proof modules are built only in the untrusted `formal-build` / `formal-extract` jobs and the verify jobs replay their export with the kernel ([[078-ci-pipeline/changes/archive/2026-12-15-formal-gate-isolation|delta]]). What remains, stated plainly:
+  - A pull request can change `ci.yml` and the gate scripts themselves; requiring the gate workflow from `main` through a ruleset is tracked in #953.
+  - The vendored scripts in `formal/scripts/` diverge from the `lean-verify` plugin and a refresh would revert fixes (#954).
+  - `implemented_by` and `extern` attributes are found only by a source text scan (#955).
+  - The runners are assumed to be GitHub-hosted and ephemeral; a reused self-hosted runner removes the boundary between build and verify.
+  - A local run gives no protection: `check-gate.sh` without a subcommand builds and verifies on one machine.
+  - `exceptions.native_decide` is not supported (the verify job never runs proof code).
 - A hashed reconstruction witness unfolds a Lean core internal, so a toolchain bump may force a new approval although no statement changes (#943).
 
 Limits of the L3 extraction:
@@ -239,7 +245,7 @@ Limits of the L3 extraction:
 - `json_tree::{resolve_mut, set}` use nested `match` instead of `?`/`ok_or` because Aeneas cannot model these on `Result<&mut T, E>` (#946).
 - Accepted risk: the prebuilt Mathlib `.olean` files are not re-verified. `lake exe cache get` does not check the downloaded bytes and the kernel does not recheck imported modules, so the L3 build and `#print axioms` trust `cache.mathlib.org`; their integrity rests on TLS with a classical certificate signature only (no post-quantum protection). The job holds no secrets, so the damage is limited to a falsely green L3 check. `lean4checker` or a source build of Mathlib would remove it (#947).
 - The L2 gate event counts the L3 `sorry` in its `sorry_count` (it sums every `.lean` file under `formal/`); the gate result is unaffected (#948).
-- A `run_cmd` macro defined in `formal/Extracted/Proofs/` disables both the type check and the axiom scan of `check-axioms.sh`, which then passes with `set_refines : True` (same class as #942). It MUST be closed before 4b; until then a change under `Proofs/` needs review for one.
+- The `run_cmd` bypass of `check-axioms.sh` (`set_refines : True` passing) is closed by the same isolation: `formal-extract` builds and exports, `formal-extract-verify` replays on a fresh runner. The remaining risks of the L2 list above apply to L3 too.
 
 ## Agent Boundaries
 

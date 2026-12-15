@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `plan_patches` orders equal-priority patches by path, so equal inputs give identical plans (#931)
+- The Lean proof gate in CI no longer trusts code in proof modules: the proofs are exported by an untrusted job and replayed in the kernel by a separate one (#956)
 
 ## [0.9.0] - 2026-12-07
 

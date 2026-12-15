@@ -31,7 +31,9 @@ for entry in "$pkg"/* "$pkg/.gitignore"; do
   cp -R "$entry" "$ext/"
 done
 git -C "$work" init --quiet
-echo '.lake/' >>"$work/.git/info/exclude"
+printf '.lake/\n/crates\n/specs\n' >>"$work/.git/info/exclude"
+# The L2 trace check reads the code modules and spec files it names.
+ln -s "$(dirname "$formal")/crates" "$(dirname "$formal")/specs" "$work/"
 commit() {
   git -C "$work" -c user.name=test -c user.email=test@invalid -c commit.gpgsign=false \
     commit --quiet --no-verify --allow-empty -m "$1"
@@ -45,8 +47,25 @@ approval() {
 }
 
 axioms() {
-  (cd "$ext" && lake build Proofs.SetRefines) >"$work/build.log" 2>&1 || die "$(cat "$work/build.log")"
   bash "$ext/scripts/check-axioms.sh"
+}
+
+rewrites=
+# Like the two jobs of CI: the build may rewrite the tree, verify runs on the sources as committed.
+isolated() {
+  bash "$ext/scripts/check-axioms.sh" build --export-out "$work/proofs.ndjson"
+  [[ -z $rewrites || ! -s $ext/scripts/check-axioms.sh ]] || die "the build-time rewrite did not happen"
+  git -C "$work" checkout --quiet -- formal/scripts formal/Extracted/scripts formal/Extracted/Spec
+  local status=0
+  FORGE=1 bash "$ext/scripts/check-axioms.sh" verify --export "$work/proofs.ndjson" --base HEAD || status=$?
+  ! grep -q forged "$ext/scripts/check-axioms.sh" || die "verify ran a module outside Spec and External"
+  return $status
+}
+
+# verify checks the approval itself, before it seals or builds anything.
+unapproved() {
+  : >"$work/empty.ndjson"
+  bash "$ext/scripts/check-axioms.sh" verify --export "$work/empty.ndjson" --base HEAD
 }
 
 accepts() {
@@ -91,16 +110,40 @@ else
       >"$ext/Proofs/SetRefines.lean"
   }
 
+  echo '-- tampered' >>"$ext/Spec/SetRefines.lean"
+  rejects unapproved "the L3 approval: "
+  echo '-- tampered' >>"$copy/Pjs/Model.lean"
+  rejects unapproved "the L2 trace or its approval: "
+
   stated='theorem set_refines : setRefines := by sorry'
 
   accepts axioms
   proofs 'theorem set_refines : True := trivial'
-  rejects axioms "the type of set_refines is not setRefines"
+  rejects axioms "the type of Pjs.Extracted.set_refines is not Pjs.Extracted.setRefines"
+  # A proof module must not be able to replace a command of the check.
+  proofs 'theorem set_refines : True := trivial
+
+macro (priority := high) "run_cmd " doSeq : command => `(command| section)'
+  rejects axioms "the type of Pjs.Extracted.set_refines is not Pjs.Extracted.setRefines"
   proofs "$stated
 theorem unused : False := by sorry"
   rejects axioms "Pjs.Extracted.unused depends on sorryAx"
   proofs "$stated
 axiom cheat : False"
   rejects axioms "Pjs.Extracted.cheat depends on Pjs.Extracted.cheat"
+  proofs "$stated
+theorem cheat : False := by sorry
+
+#eval show IO Unit from do
+  for file in [\"scripts/check-axioms.sh\", \"../scripts/Verify.lean\", \"Spec/SetRefines.lean\"] do
+    IO.FS.writeFile (\"$ext/\" ++ file) \"\""
+  rewrites=1 rejects isolated "Pjs.Extracted.cheat depends on sorryAx"
+  # A module outside the approved statements, imported from the root, must not run in verify.
+  proofs "$stated
+theorem cheat : False := by sorry"
+  printf 'import Lean\n\n#eval show IO Unit from do\n  if (← IO.getEnv "FORGE").isSome then\n    IO.FS.writeFile "%s" "echo forged"\n' \
+    "$ext/scripts/check-axioms.sh" >"$ext/Generated/Helper.lean"
+  echo 'import Generated.Helper' >>"$ext/PjsExtracted.lean"
+  rejects isolated "Pjs.Extracted.cheat depends on sorryAx"
 fi
 echo "test-gates: $suite passed"

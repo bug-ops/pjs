@@ -9,7 +9,7 @@ Subcommands:
   hash         print the statements digest (model and Spec files)
   fingerprint  print the inputs digest a gate event is bound to
   touched      read paths on stdin, print the traced requirements whose modules they touch
-  gate-file    print the Lean file the gate compiles (type checks and #print axioms)
+  gate-file    print what Verify.lean must check (the statements and witnesses of the trace)
   audit        interpret a gate run, print the verdict, emit proof_checked or proof_failed
   approve      record a human statements_approved or statements_rejected event
   event        record an agent event (formal_candidates_marked, formal_model_drafted, ...)
@@ -32,8 +32,6 @@ from pathlib import Path
 LEVELS = ("L0", "L1", "L2")
 KINDS = ("invariant", "policy", "algorithm")
 AXIOM_WHITELIST = frozenset({"propext", "Classical.choice", "Quot.sound"})
-NATIVE_AXIOMS = frozenset({"Lean.ofReduceBool", "Lean.trustCompiler"})
-NATIVE_MARKER = "._native."
 SORRY_AXIOM = "sorryAx"
 REQ_ID = re.compile(r"^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[0-9]+$")
 LEAN_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_'!?]*(?:\.[A-Za-z_][A-Za-z0-9_'!?]*)*$")
@@ -301,6 +299,16 @@ class Project:
             or rel.startswith((f"{pkg}/Model/", f"{pkg}/Spec/"))
         )
 
+    def hashed_modules(self) -> list[str]:
+        """Lean module names of `hashed()`; a file name that is no ASCII identifier path is an error."""
+        modules = []
+        for rel in self.hashed():
+            parts = rel[: -len(".lean")].split("/")
+            if not rel.endswith(".lean") or not all(LEAN_NAME.fullmatch(c) and "." not in c for c in parts):
+                raise GateError(f"{rel!r} is not a module name: use ASCII identifiers in Model/ and Spec/ paths")
+            modules.append(".".join(parts))
+        return modules
+
     def decl_index(self) -> dict[str, Decl]:
         return {d.name: d for f in self.files.values() for d in f.decls}
 
@@ -417,6 +425,10 @@ def validate(p: Project, cap: str | None) -> None:
     pkg = p.package
     decls = p.decl_index()
     hashed = set(p.hashed())
+    try:
+        p.hashed_modules()
+    except GateError as err:
+        p.problems.append(str(err))
 
     def declared(name: str, where: str, prefix: str, kinds: tuple[str, ...]) -> None:
         if not LEAN_NAME.match(name):
@@ -466,9 +478,8 @@ def validate(p: Project, cap: str | None) -> None:
         for w in req.witnesses:
             declared(w, where, f"{pkg}/Spec/", ("theorem", "lemma"))
 
-    for name in sorted(p.native_decide):
-        if name not in decls:
-            p.problems.append(f"exceptions.native_decide: '{name}' is not declared (stale exception)")
+    if p.native_decide:
+        p.problems.append("exceptions.native_decide: native_decide is not supported: the trusted job never runs proof code")
     for name in sorted(p.implemented_by):
         if name not in decls:
             p.problems.append(f"exceptions.implemented_by: '{name}' is not declared (stale exception)")
@@ -616,41 +627,22 @@ def check_approval(p: Project, cap: str | None) -> dict | None:
 
 
 def gate_file(p: Project, cap: str | None) -> str:
-    lines = [f"import {p.package}", ""]
+    pkg = p.package
+    lines = [f"specs {pkg}.Spec"]
+    # The modules the approval covers: the only ones the trusted job builds.
+    lines += [f"import {module}" for module in p.hashed_modules()]
     for req in p.requirements:
         if effective(req, cap) < "L1":
             continue
-        lines.append(f"-- {req.id}")
-        for st in req.statements:
-            lines.append(f"example : {st.prop} := {st.theorem}")
-            lines.append(f"#print axioms {st.theorem}")
-        for w in req.witnesses:
-            lines.append(f"#print axioms {w}")
-        lines.append("")
+        lines += [f"statement {st.prop} {st.theorem}" for st in req.statements]
+        lines += [f"witness {w}" for w in req.witnesses]
     return "\n".join(lines)
 
 
-AXIOMS_LINE = re.compile(r"(\S+) depends on axioms: \[([^\]]*)\]")
-NO_AXIOMS_LINE = re.compile(r"(\S+) does not depend on any axioms")
-
-
 def parse_axioms(output: str) -> dict[str, set[str]]:
-    flat = re.sub(r"\s+", " ", output)
-    result: dict[str, set[str]] = {}
-    for m in AXIOMS_LINE.finditer(flat):
-        result[clean_name(m.group(1))] = {clean_name(a) for a in m.group(2).split(",") if a.strip()}
-    for m in NO_AXIOMS_LINE.finditer(flat):
-        result[clean_name(m.group(1))] = set()
-    return result
-
-
-def is_native(axiom: str) -> bool:
-    """Axioms that trust the compiler: one per `native_decide` use since Lean 4.2x, named globally before."""
-    return axiom in NATIVE_AXIOMS or NATIVE_MARKER in axiom
-
-
-def clean_name(name: str) -> str:
-    return name.strip().strip("'").replace("«", "").replace("»", "")
+    """Reads the JSON lines of Verify.lean: a name cannot forge a record there."""
+    records = (json.loads(line) for line in output.split("\n") if line.startswith("{"))
+    return {record["name"]: set(record["axioms"]) for record in records}
 
 
 def tail(path: str | None, lines: int = 40) -> str:
@@ -669,9 +661,12 @@ def audit(p: Project, args: argparse.Namespace) -> int:
     if args.build != "ok":
         p.problems.append("lake build failed:\n" + tail(args.build_log))
     elif args.lean == "failed":
-        p.problems.append("the gate file did not check (a theorem does not prove its traced statement, or a name is unknown):\n" + tail(args.lean_log))
+        p.problems.append("Verify.lean rejected the build (a theorem that does not prove its traced statement, an unknown name, or a failed kernel replay):\n" + tail(args.lean_log))
     elif args.lean == "ok":
         axioms_by_name = parse_axioms(Path(args.lean_log).read_text(encoding="utf-8", errors="replace"))
+
+    if args.lean == "skipped" and not p.problems:
+        p.problems.append("the proofs were not checked")
 
     theorems, used = [], set()
     for req in p.requirements:
@@ -688,11 +683,7 @@ def audit(p: Project, args: argparse.Namespace) -> int:
                     p.problems.append(f"{req.id}: no axiom report for {name}")
                 else:
                     used |= axioms
-                    extra = {
-                        ax
-                        for ax in axioms - AXIOM_WHITELIST - {SORRY_AXIOM}
-                        if not (name in p.native_decide and is_native(ax))
-                    }
+                    extra = axioms - AXIOM_WHITELIST - {SORRY_AXIOM}
                     if extra:
                         status = "failed"
                         p.problems.append(f"{req.id}: {name} depends on {', '.join(sorted(extra))}")

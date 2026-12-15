@@ -1,0 +1,37 @@
+name: Formal extraction verify
+description: Check the L3 proofs exported by the formal-extract job against statements built without them (Linux x86_64 runners). Must run in a job of its own that never builds project proofs. Requires the repository to be checked out first.
+inputs:
+  base:
+    description: Ref that approval records must only have grown since; needs a checkout with full history.
+    default: origin/main
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-lean
+
+    - uses: ./.github/actions/setup-fast-yaml
+
+    # Downloads the digest-checked Aeneas release and the nightly its Charon needs.
+    - name: Fetch Charon and Aeneas
+      shell: bash
+      run: bash formal/Extracted/scripts/fetch-tools.sh
+
+    # Never from actions/cache: the job that built the proofs could have saved the entry.
+    - name: Fetch the Mathlib cache
+      shell: bash
+      working-directory: formal/Extracted
+      run: lake exe cache get
+
+    # Without an export the check still runs, and fails.
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      continue-on-error: true
+      with:
+        name: formal-proofs-l3
+        path: ${{ runner.temp }}/formal-proofs-l3
+
+    # Checks the approval of what it builds first, so this job does not depend on formal-verify.
+    - name: Check axioms
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+      run: bash formal/Extracted/scripts/check-axioms.sh verify --export "$RUNNER_TEMP/formal-proofs-l3/proofs.ndjson" --base "$BASE"

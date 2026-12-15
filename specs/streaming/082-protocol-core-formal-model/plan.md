@@ -236,7 +236,7 @@ Delta: [[082-protocol-core-formal-model/changes/archive/2026-12-15-phase-4a-l3|P
 
 The entry criteria were not met and the user chose to proceed. The architect's last recommendation was **no-go** (stop after Phase 3 and record the trial extraction as the gate measurement), with the narrowed L3 as the fallback if L3 data was still wanted; the user took that fallback. The toolchain criterion is still not met.
 
-**4b** (the proof of `set_refines`, estimated at 400 to 800 lines) is not scheduled: the user decides after the benchmark gate (T026). Before 4b the `run_cmd` macro bypass of `check-axioms.sh` MUST be closed (same class as #942; see [[082-protocol-core-formal-model/spec#Known Risk|spec]]).
+**4b** (the proof of `set_refines`, estimated at 400 to 800 lines) is not scheduled: the user decides after the benchmark gate (T026). The `run_cmd` bypass is closed by build/verify isolation (#942); 4b must not rely on L3 being hostile-proof beyond the remaining risks listed in [[082-protocol-core-formal-model/spec#Known Risk|spec]] (#953, #954, #955, ephemeral GitHub-hosted runners, no protection for a local run).
 
 ### Architecture
 

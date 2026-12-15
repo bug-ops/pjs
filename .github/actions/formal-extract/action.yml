@@ -1,5 +1,5 @@
 name: Formal extraction
-description: Re-extract formal/Extracted from the code, fail on drift, build the L3 statements and check their axioms (Linux x86_64 runners). Requires the repository to be checked out first.
+description: Re-extract formal/Extracted from the code, fail on drift, build the L3 package and export its proofs for the verify job (Linux x86_64 runners). Requires the repository to be checked out first.
 runs:
   using: composite
   steps:
@@ -24,13 +24,18 @@ runs:
         lake exe cache get
         lake build
 
-    - name: Check axioms
+    # Nothing here is a verdict: that is ci-success, which needs formal-extract-verify.
+    - name: Export the proofs
       shell: bash
-      run: bash formal/Extracted/scripts/check-axioms.sh
+      run: bash formal/Extracted/scripts/check-axioms.sh build --export-out "$RUNNER_TEMP/proofs.ndjson"
 
-    - name: Test that the axiom check rejects cheating proofs
-      shell: bash
-      run: bash formal/Extracted/scripts/test-gates.sh axioms
+    - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: formal-proofs-l3
+        path: ${{ runner.temp }}/proofs.ndjson
+        if-no-files-found: error
+        retention-days: 1
+        overwrite: true
 
     - name: Upload drift event
       if: failure()
