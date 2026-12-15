@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Checks that set_refines has the type setRefines, and the axioms of every L3 declaration, used by a
-# theorem or not: only the kernel's own, and set_refines may additionally use sorryAx while it is
-# stated and not proved. `build` runs lake build, which runs project code, and exports the proofs;
-# nothing it produces is trusted. `verify` builds Spec, Generated and External from a tree without
-# proofs, and formal/scripts/Verify.lean checks the export against them in the kernel. Its verdict
-# counts only in a job that never ran `build`; without a subcommand both run here, which checks
-# honest proofs but contains nothing. For declarations of Proofs that no traced theorem uses the
-# check is best effort, because the build job chose what to export.
+# Checks that set_refines has the type setRefines, and that every L3 declaration, used by a theorem
+# or not, depends only on the kernel's own axioms; sorryAx is rejected too.
+# `build` runs lake build, which runs project code, and exports the proofs; nothing it produces is
+# trusted. `verify` builds Spec, Generated and External from a tree without proofs, and
+# formal/scripts/Verify.lean checks the export against them in the kernel. Its verdict counts only
+# in a job that never ran `build`; without a subcommand both run here, which checks honest proofs
+# but contains nothing. For declarations of Proofs that no traced theorem uses the check is best
+# effort, because the build job chose what to export.
 # Before anything is sealed, `verify` checks the approval of the L2 and L3 statements itself, so its
 # verdict does not rest on another job; --base is the ref check-approval.sh compares with.
 # Usage: check-axioms.sh [build --export-out FILE | verify --export FILE [--base REF]]
@@ -17,7 +17,6 @@ pkg=$(cd "$(dirname "$0")/.." && pwd -P)
 formal=$(dirname "$pkg")
 # shellcheck source=../../scripts/seal.sh
 source "$formal/scripts/seal.sh"
-stated=(set_refines)
 proved=(premises_witness model_ok_witness model_err_witness code_ok_witness code_err_witness)
 
 die() {
@@ -59,7 +58,7 @@ build_export() {
     sed -e 's/\.lean$//' -e 's#/#.#g')
   # shellcheck disable=SC2046,SC2086
   (cd "$pkg" && lake env lean --run "$formal/scripts/Export.lean" Proofs $modules -- \
-    $(printf 'Pjs.Extracted.%s ' "${stated[@]}")) >"$1"
+    Pjs.Extracted.set_refines) >"$1"
 }
 
 if [[ $mode == build ]]; then
@@ -99,7 +98,6 @@ lean_bin=$(cd "$sealed/Extracted" && lean --print-prefix)/bin/lean
   echo 'specs Spec'
   echo 'statement Pjs.Extracted.setRefines Pjs.Extracted.set_refines'
   printf 'witness Pjs.Extracted.%s\n' "${proved[@]}"
-  printf 'allow-sorry Pjs.Extracted.%s\n' "${stated[@]}"
   printf 'scan %s\n' Generated External Spec
   # shellcheck disable=SC2086
   printf 'import %s\n' $parent_modules $modules

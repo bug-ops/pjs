@@ -13,10 +13,10 @@ related:
   - "[[082-protocol-core-formal-model/plan]]"
 ---
 
-# Implementation Tasks: Protocol Core Formal Model (Phase 1 L0, Phase 2 L1, Phase 3 L2, Phase 4a L3)
+# Implementation Tasks: Protocol Core Formal Model (Phase 1 L0, Phase 2 L1, Phase 3 L2, Phase 4a L3, Phase 4b L3 proof)
 
 > [!info] References
-> **Spec**: [[082-protocol-core-formal-model/spec|spec]]. **Plan**: [[082-protocol-core-formal-model/plan|plan]]. **Total tasks**: 30
+> **Spec**: [[082-protocol-core-formal-model/spec|spec]]. **Plan**: [[082-protocol-core-formal-model/plan|plan]]. **Total tasks**: 33
 
 ## Progress
 
@@ -50,6 +50,9 @@ related:
 - [x] T028: Spec delta for Phase 4a
 - [x] T029: L3 statement review and approval
 - [x] T030: Limitation issue and CHANGELOG
+- [x] T031: Prove `set_refines` (Phase 4b)
+- [x] T032: Strict `check-axioms.sh` and `test-gates.sh` for the proof
+- [x] T033: Spec delta for Phase 4b
 
 ## Dependency Graph
 
@@ -82,6 +85,10 @@ graph TD
     T021 --> T022
     T022 --> T023[T023 rewrite]
     T030[T030 issue] --> T023
+    T029[T029 approval] --> T031[T031 proof]
+    T031 --> T032[T032 strict gates]
+    T031 --> T033[T033 spec delta]
+    T032 --> T033
     T023 --> T024[T024 package]
     T024 --> T025[T025 statement]
     T023 --> T026[T026 benchmarks]
@@ -512,6 +519,47 @@ graph TD
 - [x] The entry links the PR number
 **Dependencies**: none
 **Files**: `CHANGELOG.md`
+**Complexity**: low
+
+---
+
+### T031: Prove `set_refines` (Phase 4b)
+
+**Context**: Replaces the `sorry` stub of #951; statements, witnesses, trusted models and approvals stay as approved (#950).
+**Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-004]]
+**Acceptance criteria**:
+- [x] `set_refines` proved in `formal/Extracted/Proofs/` (8 modules, about 937 lines); `Spec/`, `External/`, `Generated/` and `approvals/` have an empty diff against `main`
+- [x] `#print axioms Pjs.Extracted.set_refines` lists only `propext`, `Classical.choice`, `Quot.sound`
+- [x] Total correctness: terminates without panic, every parent kind and both segment kinds handled (impl-critic review)
+- [x] `lake build` passes for `formal/` and `formal/Extracted/`
+**Dependencies**: T029
+**Files**: `formal/Extracted/Proofs/**`
+**Complexity**: high
+
+---
+
+### T032: Strict `check-axioms.sh` and `test-gates.sh` for the proof
+
+**Context**: A proved `set_refines` must no longer be allowed to use `sorryAx` (NFR-SEC-082-002).
+**Spec reference**: [[082-protocol-core-formal-model/spec|NFR-SEC-082-002]]
+**Acceptance criteria**:
+- [x] `check-axioms.sh` has no `allow-sorry`; the type check of `set_refines` is kept
+- [x] `test-gates.sh` builds its cases on the real proof and has a new case rejecting `set_refines := by sorry` with "depends on sorryAx"
+- [x] `check-axioms.sh` and `test-gates.sh axioms` (9 rejections) and `approval` (5 rejections) pass; the L2 gate reports 26 of 26 proved, `sorry_count` 0
+**Dependencies**: T031
+**Files**: `formal/Extracted/scripts/check-axioms.sh`, `formal/Extracted/scripts/test-gates.sh`
+**Complexity**: medium
+
+---
+
+### T033: Spec delta for Phase 4b
+
+**Context**: Record the proved status and the strict gate.
+**Spec reference**: [[082-protocol-core-formal-model/spec|FR-082-004]]
+**Acceptance criteria**:
+- [x] Delta written and applied to spec, plan, tasks and MOC
+**Dependencies**: T031, T032
+**Files**: `specs/streaming/082-protocol-core-formal-model/**`, `specs/MOC-specs.md`
 **Complexity**: low
 
 ---

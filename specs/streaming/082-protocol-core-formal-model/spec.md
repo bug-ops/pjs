@@ -123,7 +123,7 @@ Status: done (behaviour and L0, its target): path length and state depth are ass
 
 ### FR-082-004
 
-**Refinement of the extracted `Set`** (L3, stated and approved, not proved).
+**Refinement of the extracted `Set`** (L3, stated, approved and proved).
 
 WHEN `pjson_rs::json_tree::set`, as extracted by Charon and Aeneas, runs on a `serde_json::Value` state and value related to well-formed model values THE SYSTEM SHALL terminate without panic and:
 
@@ -133,7 +133,7 @@ WHEN `pjson_rs::json_tree::set`, as extracted by Charon and Aeneas, runs on a `s
 The claim holds relative to the trusted base below and only for builds without `serde_json/preserve_order`.
 
 **Priority**: should
-Status: stated, not proved; statement, witnesses and trusted models approved by the user on 2026-12-14 (`formal/Extracted/approvals/evt-2026-12-14T23-00-49Z-l3_statements_approved.yaml`). Statement `setRefines` in `formal/Extracted/Spec/SetRefines.lean`; `set_refines` is a `sorry` stub in `formal/Extracted/Proofs/SetRefines.lean`; witnesses of both outcomes, in the model and in the extracted code, are proved in `formal/Extracted/Spec/Witnesses.lean`. Delivered by #951; the `formal-extract` job first ran on Linux there and passed (run 49418296601, 6 min 48 s), so the output extracted on macOS matches the Linux output.
+Status: proved (L3, Phase 4b, #950); statement, witnesses and trusted models approved by the user on 2026-12-14 (`formal/Extracted/approvals/evt-2026-12-14T23-00-49Z-l3_statements_approved.yaml`) and unchanged by the proof. Statement `setRefines` in `formal/Extracted/Spec/SetRefines.lean`; `set_refines` is proved in `formal/Extracted/Proofs/` (8 modules, about 937 lines) and `#print axioms` lists only `propext`, `Classical.choice` and `Quot.sound`; witnesses of both outcomes, in the model and in the extracted code, are proved in `formal/Extracted/Spec/Witnesses.lean`. Statement delivered by #951; the `formal-extract` job first ran on Linux there and passed (run 49418296601, 6 min 48 s), so the output extracted on macOS matches the Linux output.
 
 No `Formal`/`Formal target` line and no `formal/trace.yaml` entry: the trace schema and `check-gate.sh` stop at L2.
 
@@ -145,7 +145,7 @@ Not covered: `apply_patch`, the reconstructor's patch loop, `Merge`/`Append`/`Ap
 |---|---|---|
 | `External/TypesExternal.lean`, `External/FunsExternal.lean` | `serde_json::Map` (a `BTreeMap`) as an ordered finite map (`get_mut`, `insert`), `Number` as its token, `String` equality, byte order, clone and hash, `split_last` | human approval of the files; no proof compares them with Rust |
 | Charon, Aeneas and the Aeneas Lean library | translation of MIR to Lean and the library's models of core types | nothing; release archive pinned by SHA-256 in `formal/Extracted/tools.toml` |
-| Prebuilt Mathlib `.olean` files | fetched by `lake exe cache get`, not rechecked by the kernel | nothing (`lean4checker` is a candidate for 4b) |
+| Prebuilt Mathlib `.olean` files | fetched by `lake exe cache get`, not rechecked by the kernel | nothing: `lean4checker` was not added in Phase 4b; the exposure stays as accepted risk tracked in #947 |
 | No `preserve_order` | otherwise `Map` is an `IndexMap` and the key-order model is false | `scripts/extract.sh` checks the workspace feature graph; a downstream user's feature unification is not covered |
 
 These models are definitions, not axioms, so `#print axioms` does not show them.
@@ -170,7 +170,7 @@ The L3 statements (`Spec/`, `External/`) SHALL carry a human approval record und
 
 ### NFR-SEC-082-002
 
-`scripts/check-axioms.sh` SHALL check the traced theorems and everything they depend on strictly (kernel replay of the exported proofs, axiom walk): kernel axioms only, plus `sorryAx` for `set_refines` and its auxiliaries while it is not proved. It SHALL also fail unless the type of `set_refines` is the term `setRefines`. Declarations in `Proofs/` that no traced theorem uses are scanned best effort (text scan), because under a hostile build the export decides what is exported (user-approved narrowing, #942). `scripts/test-gates.sh` SHALL check on a throwaway copy that `check-approval.sh` and `check-axioms.sh` reject each tampering for its own reason: `test-gates.sh approval` runs in `formal-test`, `test-gates.sh axioms` in `formal-extract-test`.
+`scripts/check-axioms.sh` SHALL check the traced theorems and everything they depend on strictly (kernel replay of the exported proofs, axiom walk): kernel axioms only; `sorryAx` is rejected everywhere, `set_refines` included, now that it is proved. It SHALL also fail unless the type of `set_refines` is the term `setRefines`. Declarations in `Proofs/` that no traced theorem uses are scanned best effort (text scan), because under a hostile build the export decides what is exported (user-approved narrowing, #942). `scripts/test-gates.sh` SHALL check on a throwaway copy that `check-approval.sh` and `check-axioms.sh` reject each tampering for its own reason: `test-gates.sh approval` runs in `formal-test`, `test-gates.sh axioms` in `formal-extract-test`.
 
 ## Data Model
 
@@ -244,7 +244,7 @@ Limits of the L3 extraction:
 - `formal/Extracted/lean-toolchain` must equal `formal/lean-toolchain`, so L2 and L3 are tied to the Lean version of an Aeneas nightly. `formal/` leads and `Extracted` follows.
 - `json_tree::{resolve_mut, set}` use nested `match` instead of `?`/`ok_or` because Aeneas cannot model these on `Result<&mut T, E>` (#946).
 - Accepted risk: the prebuilt Mathlib `.olean` files are not re-verified. `lake exe cache get` does not check the downloaded bytes and the kernel does not recheck imported modules, so the L3 build and `#print axioms` trust `cache.mathlib.org`; their integrity rests on TLS with a classical certificate signature only (no post-quantum protection). The job holds no secrets, so the damage is limited to a falsely green L3 check. `lean4checker` or a source build of Mathlib would remove it (#947).
-- The L2 gate event counts the L3 `sorry` in its `sorry_count` (it sums every `.lean` file under `formal/`); the gate result is unaffected (#948).
+- The `sorry_count` of the L2 gate event sums every `.lean` file under `formal/`, `Extracted/` included (`trace-check.py` has no skip for it). With `set_refines` proved the count is 0 and the symptom is gone, but the counting design issue stays open (#948).
 - The `run_cmd` bypass of `check-axioms.sh` (`set_refines : True` passing) is closed by the same isolation: `formal-extract` builds and exports, `formal-extract-verify` replays on a fresh runner. The remaining risks of the L2 list above apply to L3 too.
 
 ## Agent Boundaries

@@ -236,7 +236,7 @@ Delta: [[082-protocol-core-formal-model/changes/archive/2026-12-15-phase-4a-l3|P
 
 The entry criteria were not met and the user chose to proceed. The architect's last recommendation was **no-go** (stop after Phase 3 and record the trial extraction as the gate measurement), with the narrowed L3 as the fallback if L3 data was still wanted; the user took that fallback. The toolchain criterion is still not met.
 
-**4b** (the proof of `set_refines`, estimated at 400 to 800 lines) is not scheduled: the user decides after the benchmark gate (T026). The `run_cmd` bypass is closed by build/verify isolation (#942); 4b must not rely on L3 being hostile-proof beyond the remaining risks listed in [[082-protocol-core-formal-model/spec#Known Risk|spec]] (#953, #954, #955, ephemeral GitHub-hosted runners, no protection for a local run).
+**4b** (the proof of `set_refines`, #950) was chosen by the user after the benchmark gate (T026) and is done: 8 modules in `formal/Extracted/Proofs/`, about 937 lines against the estimate of 400 to 800, only kernel axioms. Statements, witnesses, trusted models and approvals are unchanged. `lean4checker` was not added in Phase 4b; the Mathlib `.olean` exposure stays as accepted risk tracked in #947. The `run_cmd` bypass is closed by build/verify isolation (#942); 4b must not rely on L3 being hostile-proof beyond the remaining risks listed in [[082-protocol-core-formal-model/spec#Known Risk|spec]] (#953, #954, #955, ephemeral GitHub-hosted runners, no protection for a local run).
 
 ### Architecture
 
@@ -246,7 +246,7 @@ flowchart LR
   G --> S[Spec: setRefines]
   E[External: trusted models] --> G
   M[formal/Pjs/Model] --> S
-  S --> P[Proofs: stub]
+  S --> P[Proofs: set_refines]
 ```
 
 `formal/Extracted/` is a separate Lake package that requires `formal/` by path and the Aeneas library from the pinned release archive. `tools.toml` is the only source of the Aeneas tag, archive digests and nightly Rust version. The only production change is the body of `resolve_mut` and `set`; signatures, errors and behaviour are unchanged.
@@ -256,7 +256,7 @@ flowchart LR
 | `fetch-tools.sh` | download the pinned archive, verify SHA-256 before unpacking, fail if the asset is gone |
 | `extract.sh` | reject `preserve_order`, extract, normalize `Source:` lines, fail on drift |
 | `check-approval.sh` | L3 and L2 digests match the latest approval record; records are append-only; symlinks are rejected |
-| `check-axioms.sh` | every L3 declaration uses kernel axioms only; `set_refines` may also use `sorryAx` and its type must be `setRefines` |
+| `check-axioms.sh` | every L3 declaration uses kernel axioms only; `sorryAx` is rejected, `set_refines` included, and its type must be `setRefines` |
 | `test-gates.sh` | negative tests: `approval` and `axioms` suites, each tampering rejected for its own reason |
 
 ### CI
@@ -271,7 +271,7 @@ flowchart LR
 
 `client_apply_patches` groups `set_keys`, `merge_entries`, `append_values`, `append_str_chunks`, `client_apply_frame`, baseline on `main` against the branch with `--cfg pjs_bench`. A deviation above 5% counts only if it repeats; above 10% on a repeat is a stop condition. `simple_throughput` is a control.
 
-**Result** (2026-12-14): passed. All 15 cases, 6 alternating rounds, minimum before and after within -2.3% to +1.6%; no repeated deviation above 5%, no stop condition. **4b** is still the user's decision.
+**Result** (2026-12-14): passed. All 15 cases, 6 alternating rounds, minimum before and after within -2.3% to +1.6%; no repeated deviation above 5%, no stop condition. The user then chose to proceed with **4b**.
 
 ### Risks
 
