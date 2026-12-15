@@ -1213,6 +1213,15 @@ mod tests {
     }
 
     #[test]
+    fn test_negative_out_of_range_number_at_input_end_is_truncated() {
+        for input in [format!("-{}", digits_400()), "-1e999".to_string()] {
+            let r = parser().parse_partial(input.as_bytes()).unwrap();
+            assert!(!r.is_complete, "{input}");
+            assert_eq!(r.consumed, 0, "{input}");
+        }
+    }
+
+    #[test]
     fn test_oversized_input_returns_error() {
         let config = JiterConfig {
             max_input_size: 4,

@@ -5,12 +5,14 @@
 //! with ML-KEM key exchange. Certificate verification cannot be disabled.
 
 use rustls::{
-    ClientConfig, RootCertStore,
+    ClientConfig, NamedGroup, RootCertStore,
     crypto::aws_lc_rs,
     pki_types::{CertificateDer, pem::PemObject},
     version::TLS13,
 };
 use std::sync::Arc;
+use tokio::net::TcpStream;
+use tokio_tungstenite::MaybeTlsStream;
 
 use crate::error::BoxError;
 
@@ -46,7 +48,7 @@ pub enum TrustRoots {
 pub enum KeyExchange {
     /// Offers `X25519MLKEM768` first and still accepts the classical groups of
     /// the provider, so a server without ML-KEM support is connected to with a
-    /// classical key exchange and nothing reports it.
+    /// classical key exchange. The fallback is logged at `warn` level.
     #[default]
     PreferPostQuantum,
     /// Offers `X25519MLKEM768` only: a server that does not select it is
@@ -160,6 +162,43 @@ pub(super) fn client_config(
     Ok(Arc::new(config))
 }
 
+fn is_post_quantum(group: NamedGroup) -> bool {
+    matches!(
+        group,
+        NamedGroup::X25519MLKEM768 | NamedGroup::secp256r1MLKEM768
+    )
+}
+
+/// Logs at `warn` level when a connection that completed the upgrade in
+/// [`KeyExchange::PreferPostQuantum`] mode negotiated a classical key exchange.
+///
+/// Carries only the group name: no URL, host or credential.
+pub(super) fn warn_on_classical_fallback(
+    stream: &MaybeTlsStream<TcpStream>,
+    key_exchange: KeyExchange,
+) {
+    let MaybeTlsStream::Rustls(tls) = stream else {
+        return;
+    };
+    if key_exchange != KeyExchange::PreferPostQuantum {
+        return;
+    }
+    let Some(group) = tls
+        .get_ref()
+        .1
+        .negotiated_key_exchange_group()
+        .map(|group| group.name())
+    else {
+        return;
+    };
+    if !is_post_quantum(group) {
+        tracing::warn!(
+            ?group,
+            "wss connection negotiated a classical key exchange; recorded traffic is exposed to a future quantum computer"
+        );
+    }
+}
+
 fn platform_roots() -> Result<Arc<RootCertStore>, TrustRootsError> {
     let loaded = rustls_native_certs::load_native_certs();
     for error in &loaded.errors {
@@ -176,6 +215,14 @@ fn platform_roots() -> Result<Arc<RootCertStore>, TrustRootsError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_only_ml_kem_hybrids_count_as_post_quantum() {
+        assert!(is_post_quantum(NamedGroup::X25519MLKEM768));
+        assert!(is_post_quantum(NamedGroup::secp256r1MLKEM768));
+        assert!(!is_post_quantum(NamedGroup::X25519));
+        assert!(!is_post_quantum(NamedGroup::secp256r1));
+    }
 
     #[test]
     fn test_invalid_or_missing_anchors_are_rejected() {

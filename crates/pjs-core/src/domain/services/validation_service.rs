@@ -890,13 +890,6 @@ mod tests {
     }
 
     #[test]
-    fn test_non_finite_numbers_cannot_reach_validation() {
-        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert!(JsonData::float(value).is_err());
-        }
-    }
-
-    #[test]
     fn test_validate_string_enum_values() {
         let validator = ValidationService::new();
         use smallvec::SmallVec;

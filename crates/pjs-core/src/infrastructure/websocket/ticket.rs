@@ -657,6 +657,20 @@ mod tests {
     }
 
     #[test]
+    fn test_deadline_overflow_fails_closed() {
+        let (store, t0) = store(4, 2);
+        let mut now = t0;
+        for shift in (0..=63u32).rev() {
+            if let Some(later) = now.checked_add(Duration::from_secs(1u64 << shift)) {
+                now = later;
+            }
+        }
+        assert!(now.checked_add(Duration::from_secs(10)).is_none());
+        let issued = store.issue_at(&Principal::Anonymous, now).unwrap();
+        assert_eq!(store.redeem_at(issued.ticket.expose(), now), None);
+    }
+
+    #[test]
     fn test_full_store_keeps_existing_tickets_and_recovers_after_expiry() {
         let (store, t0) = store(1, 1);
         let first = store.issue_at(&Principal::Anonymous, t0).unwrap();

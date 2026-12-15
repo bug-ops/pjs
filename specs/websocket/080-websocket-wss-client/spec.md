@@ -50,7 +50,7 @@ TLS failures surface as `ConnectionFailed` with a redacted URL and a typed sourc
 
 ### FR-004 Key exchange mode
 
-`with_key_exchange(KeyExchange)` selects `PreferPostQuantum` (default; offers `X25519MLKEM768` first and still accepts classical groups, silently) or `RequirePostQuantum` (offers only `X25519MLKEM768`). `KeyExchange` is `#[non_exhaustive]`; the setter resets the cached TLS config. Under `RequirePostQuantum` a server without the hybrid group makes `connect` fail with `ConnectionFailed` and source `ConnectError::TlsHandshake` (rustls `AlertReceived(HandshakeFailure)`); the client cannot distinguish this cause from other handshake failures, so there is no dedicated variant (#904).
+`with_key_exchange(KeyExchange)` selects `PreferPostQuantum` (default; offers `X25519MLKEM768` first and still accepts classical groups; after the connection completes the WebSocket upgrade the client logs a `warn` carrying only the negotiated `NamedGroup` when that group is not an ML-KEM hybrid (`X25519MLKEM768`, `secp256r1MLKEM768`), a failed upgrade logs nothing, see #963) or `RequirePostQuantum` (offers only `X25519MLKEM768`). `KeyExchange` is `#[non_exhaustive]`; the setter resets the cached TLS config. Under `RequirePostQuantum` a server without the hybrid group makes `connect` fail with `ConnectionFailed` and source `ConnectError::TlsHandshake` (rustls `AlertReceived(HandshakeFailure)`); the client cannot distinguish this cause from other handshake failures, so there is no dedicated variant (#904).
 
 ### FR-005 Post-quantum certificate chains
 
@@ -64,7 +64,7 @@ No application byte is sent before a verified TLS 1.3 handshake. `ring` stays ou
 
 ### NFR-SEC-002
 
-Residual post-quantum risk: under the default `PreferPostQuantum`, peers without ML-KEM get a classical key exchange without notice, and web PKI certificate signatures are classical because public CAs issue no ML-DSA certificates. `RequirePostQuantum` closes the key-exchange part only (#904; the remaining risk is tracked in a separate pqc issue).
+Residual post-quantum risk: under the default `PreferPostQuantum`, peers without ML-KEM get a classical key exchange, reported only by a `warn` log after a successful WebSocket upgrade (#963), and web PKI certificate signatures are classical because public CAs issue no ML-DSA certificates. `RequirePostQuantum` closes the key-exchange part only (#904; classical public-PKI certificates are tracked in #967).
 
 ## Edge Cases and Errors
 
