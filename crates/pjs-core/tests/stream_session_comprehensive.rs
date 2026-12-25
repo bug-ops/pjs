@@ -582,106 +582,6 @@ fn test_is_active_expired_session() {
 }
 
 #[test]
-fn test_force_close_expired_success() {
-    let config = custom_config(10, 1);
-    let clock = Arc::new(ManualTimeProvider::new());
-    let mut session = StreamSession::with_time_provider(config, clock.clone());
-    session.activate().unwrap();
-
-    clock.advance(jiff::SignedDuration::from_millis(1100));
-
-    let result = session.force_close_expired();
-
-    assert!(result.is_ok());
-    assert!(result.unwrap());
-    assert_eq!(session.state(), &SessionState::Expired);
-    assert!(session.completed_at().is_some());
-}
-
-#[test]
-fn test_force_close_non_expired_no_op() {
-    let mut session = StreamSession::new(default_config());
-    session.activate().unwrap();
-
-    let result = session.force_close_expired();
-
-    assert!(result.is_ok());
-    assert!(!result.unwrap());
-    assert_eq!(session.state(), &SessionState::Active);
-}
-
-#[test]
-fn test_force_close_expired_generates_event() {
-    let config = custom_config(10, 1);
-    let clock = Arc::new(ManualTimeProvider::new());
-    let mut session = StreamSession::with_time_provider(config, clock.clone());
-    session.activate().unwrap();
-
-    clock.advance(jiff::SignedDuration::from_millis(1100));
-    session.take_events(); // Clear previous events
-
-    session.force_close_expired().unwrap();
-
-    let events = session.pending_events();
-    let has_timeout_event = events
-        .iter()
-        .any(|e| matches!(e, DomainEvent::SessionTimedOut { .. }));
-    assert!(has_timeout_event);
-}
-
-#[test]
-fn test_force_close_expired_emits_stream_cancelled_only_for_active_streams() {
-    let config = custom_config(10, 1);
-    let clock = Arc::new(ManualTimeProvider::new());
-    let mut session = StreamSession::with_time_provider(config, clock.clone());
-    session.activate().unwrap();
-    let active = session.create_stream(json_str("a", "1")).unwrap();
-    let completed = session.create_stream(json_str("b", "2")).unwrap();
-    session.start_stream(completed).unwrap();
-    session.complete_stream(completed).unwrap();
-    session.take_events();
-
-    clock.advance(jiff::SignedDuration::from_millis(1100));
-    session.force_close_expired().unwrap();
-
-    let events: Vec<_> = session.pending_events().iter().collect();
-    assert_eq!(events.len(), 4);
-    assert_matches!(
-        events[0],
-        DomainEvent::StreamCancelled { stream_id, .. } if *stream_id == active
-    );
-    let evicted: std::collections::HashSet<StreamId> = events[1..3]
-        .iter()
-        .filter_map(|event| match event {
-            DomainEvent::StreamEvicted { stream_id, .. } => Some(*stream_id),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(evicted, [active, completed].into());
-    assert_matches!(events[3], DomainEvent::SessionTimedOut { .. });
-}
-
-#[test]
-fn test_force_close_expired_clears_streams() {
-    // Use longer timeout to create stream before expiration
-    let config = custom_config(10, 1); // 1 second timeout
-    let clock = Arc::new(ManualTimeProvider::new());
-    let mut session = StreamSession::with_time_provider(config, clock.clone());
-    session.activate().unwrap();
-
-    // Create stream while session is still active
-    let _stream_id = session.create_stream(json_str("test", "data")).unwrap();
-    assert_eq!(session.streams().len(), 1);
-
-    // Advance the clock past expiration
-    clock.advance(jiff::SignedDuration::from_millis(1100));
-
-    session.force_close_expired().unwrap();
-
-    assert_eq!(session.streams().len(), 0);
-}
-
-#[test]
 fn test_extend_timeout_success() {
     let mut session = StreamSession::new(default_config());
     session.activate().unwrap();
@@ -1042,7 +942,7 @@ fn op() -> impl Strategy<Value = Op> {
 
 proptest! {
     #[test]
-    fn test_slot_counter_holds_across_generation_and_forced_expiry(
+    fn test_slot_counter_holds_across_generation_and_expiry(
         ops in prop::collection::vec(op(), 1..60)
     ) {
         let clock = Arc::new(ManualTimeProvider::new());
@@ -1062,7 +962,6 @@ proptest! {
                 Op::Close => drop(session.close()),
                 Op::Expire => {
                     clock.advance(jiff::SignedDuration::from_hours(24 * 8));
-                    drop(session.force_close_expired());
                 }
             }
             let active = session.streams().values().filter(|s| s.is_active()).count() as u64;

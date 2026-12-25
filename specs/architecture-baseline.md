@@ -106,7 +106,7 @@ All `Stream` fields are private. `StreamMap::get_mut` is `pub` and can in princi
 **Status:** Compliant (previously Partial). Root: `StreamSession` in `crates/pjs-core/src/domain/aggregates/stream_session.rs`.
 
 - All fields private; children held in `streams: StreamMap`; `pending_events: VecDeque<DomainEvent>`; injectable `TimeProvider` (`with_time_provider`, port `TimeProvider` in `domain/ports/mod.rs`).
-- Invariants enforced in the root: `create_stream` checks `is_active()` and `SessionConfig::max_concurrent_streams`; `activate`, `close`, `force_close_expired`, `extend_timeout` enforce the session state machine `Initializing -> Active -> Closing -> Completed | Failed`; `SessionStats` updated inside aggregate methods.
+- Invariants enforced in the root: `create_stream` checks `is_active()` and `SessionConfig::max_concurrent_streams`; `activate`, `close`, `extend_timeout` enforce the session state machine `Initializing -> Active -> Closing -> Completed | Failed`; `SessionStats` updated inside aggregate methods.
 - Child mutation goes through the root: `update_stream_config`, `create_stream_with_config`, `commit_stream_frames`, `claim_delivery`, `complete_delivery`, `abandon_delivery`, `start_stream`, `complete_stream`, `fail_stream`, `cancel_stream`. Each bumps `updated_at` and raises events.
 - Reads: `streams() -> &StreamMap`, `stream(id) -> Option<&Stream>`. The former `get_stream_mut` was removed (#259).
 - Events are raised only via private `add_event`, drained by `take_events()`.

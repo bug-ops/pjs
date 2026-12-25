@@ -23,13 +23,13 @@ use pjson_rs::domain::{
     aggregates::delivery::{
         CompleteRejected, DELIVERY_LEASE, DELIVERY_WALL_LIMIT, DeliveryEpoch, StreamDelivery,
     },
-    entities::{Frame, stream::StreamConfig},
+    entities::{Frame, SourceDocument, stream::StreamConfig},
     ports::{
-        FrameStoreGat, NoopDictionaryStore, SessionPagination, SessionQueryCriteria,
-        SessionQueryResult, StreamRepositoryGat, gat::FrameStorePage,
+        EvictedSession, FrameStoreGat, NoopDictionaryStore, SessionPagination,
+        SessionQueryCriteria, SessionQueryResult, StreamRepositoryGat, gat::FrameStorePage,
     },
     principal::Principal,
-    value_objects::{JsonData, Priority, SessionId, StreamId},
+    value_objects::{Priority, SessionId, StreamId},
 };
 use pjson_rs::infrastructure::{
     adapters::{GatInMemoryStreamRepository, InMemoryEventPublisher, InMemoryFrameStore},
@@ -58,7 +58,7 @@ impl StreamRepositoryGat for ScriptedRepository {
     async fn create_stream_atomic(
         &self,
         id: SessionId,
-        data: JsonData,
+        data: SourceDocument,
         config: Option<StreamConfig>,
     ) -> DomainResult<(StreamId, Vec<DomainEvent>)> {
         self.inner.create_stream_atomic(id, data, config).await
@@ -126,8 +126,8 @@ impl StreamRepositoryGat for ScriptedRepository {
     async fn close_session_atomic(&self, id: SessionId) -> DomainResult<Vec<DomainEvent>> {
         self.inner.close_session_atomic(id).await
     }
-    async fn remove_session(&self, id: SessionId) -> DomainResult<()> {
-        self.inner.remove_session(id).await
+    async fn evict_ended_sessions(&self, grace: Duration) -> DomainResult<Vec<EvictedSession>> {
+        self.inner.evict_ended_sessions(grace).await
     }
     async fn find_sessions(
         &self,

@@ -20,6 +20,8 @@
 //! - `pagination.limit_avg`: Optimize batch sizes based on actual usage
 //! - `query.scan_limit_reached_rate`: High rate indicates filter criteria too broad
 
+use std::num::NonZeroUsize;
+
 /// Maximum allowed pagination limit per request.
 ///
 /// Prevents single requests from retrieving excessive data.
@@ -45,7 +47,8 @@ pub const DEFAULT_FRAME_HISTORY_PER_STREAM: usize = 10_000;
 /// Enforced by `CommandValidator::validate_generate_frames` at the
 /// application boundary. Well under [`DEFAULT_FRAME_HISTORY_PER_STREAM`], so
 /// a single request can never itself evict a stream's frame history.
-pub const MAX_FRAMES_PER_REQUEST: usize = 1_000;
+pub const MAX_FRAMES_PER_REQUEST: usize =
+    pjson_rs_domain::entities::source_document::MAX_CHARGED_PATCH_FRAMES;
 
 /// Largest page of stored frames: a full request of patch frames plus the
 /// skeleton and completion frames around them.
@@ -62,6 +65,21 @@ pub const MAX_FINISHED_STREAMS_PER_SESSION: usize = 100;
 /// 7-day ceiling is an operational choice, not a correctness requirement —
 /// sessions are not meant to be long-lived resources.
 pub const MAX_SESSION_TIMEOUT_SECONDS: u64 = 604_800;
+
+/// Default number of sessions the in-memory repository holds, ended ones
+/// included.
+///
+/// Equal to the repository's scan limit, so list and stats queries see every
+/// retained session.
+pub const DEFAULT_MAX_SESSIONS: NonZeroUsize = NonZeroUsize::new(10_000).unwrap();
+
+/// Most bytes the streams of one session may retain, estimated as
+/// [`StreamSession::retained_bytes`](crate::domain::aggregates::StreamSession::retained_bytes).
+pub const MAX_SESSION_RETAINED_BYTES: usize = 256 * 1024 * 1024;
+
+/// Most bytes the streams of all sessions of a repository may retain, unless
+/// configured otherwise.
+pub const DEFAULT_MAX_RETAINED_BYTES: NonZeroUsize = NonZeroUsize::new(1024 * 1024 * 1024).unwrap();
 
 /// Maximum number of concurrent streams a single session may be configured
 /// with.

@@ -18,8 +18,9 @@ pub use gat::{EventPublisherGat, FrameStoreGat, FrameStorePage, StreamRepository
 
 // Supporting types only (no async_trait traits)
 pub use repositories::{
-    OwnerFilter, Pagination, PriorityDistribution, SessionPagination, SessionQueryCriteria,
-    SessionQueryCriteriaBuilder, SessionQueryResult, SessionSortField, SortOrder,
+    EvictedSession, OwnerFilter, Pagination, PriorityDistribution, SessionPagination,
+    SessionQueryCriteria, SessionQueryCriteriaBuilder, SessionQueryResult, SessionSortField,
+    SortOrder,
 };
 
 // Legacy async_trait implementations removed - use GAT versions instead

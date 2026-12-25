@@ -50,13 +50,13 @@ flowchart TD
 | `commit_stream_frames` | `is_active()`, stream `Streaming`, plan of the same stream | Skeleton, at most `max_patch_frames` patches and Complete emitted; stream completed | `InvariantViolation` for a plan of another stream |
 | `claim_delivery` / `complete_delivery` | `is_active()`, stream `Streaming`, no unexpired claim | one committed delivery per stream (spec FR-005) | `ConcurrencyConflict`, `CompleteRejected` |
 | `close` | effective state `Active` or `Expired`, not yet closed | state `Completed`, active streams cancelled, `SessionClosed` queued | `stats.active_streams` reduced per cancelled stream |
-| `force_close_expired` | none | `Ok(false)` if not expired; else state `Expired`, streams removed | `stats.active_streams` reset to 0 |
+| `is_evictable` | none | `true` once ended for `grace` with no live delivery claim | read-only |
 | `extend_timeout` | not expired | `expires_at` increased, event queued | expiry overflow returns `InvalidInput` |
 | `take_events` | `&mut self` | queue empty | events lost if caller drops them |
 
 ## Testing strategy
 - Unit tests inside `stream_session.rs` (creation, limits, expiry with `ManualTimeProvider`, EMA, plan-then-commit equivalence, stale-commit rejection, `total_bytes`).
-- Integration: `crates/pjs-core/tests/stream_session_comprehensive.rs` (fail, force close, health).
+- Integration: `crates/pjs-core/tests/stream_session_comprehensive.rs` (fail, health).
 - Property/fuzz: none for the aggregate.
 
 ## Security notes

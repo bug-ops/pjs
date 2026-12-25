@@ -117,6 +117,19 @@ where
         self.data.remove(key).map(|(_k, v)| v)
     }
 
+    /// Remove every entry for which `keep` returns `false`.
+    ///
+    /// # Consistency
+    ///
+    /// Each decision and removal is atomic for its key, as both happen under
+    /// the shard lock. Entries added meanwhile may or may not be visited.
+    pub fn retain<F>(&self, mut keep: F)
+    where
+        F: FnMut(&K, &V) -> bool,
+    {
+        self.data.retain(|key, value| keep(key, value));
+    }
+
     /// Filter values by predicate
     ///
     /// # Consistency

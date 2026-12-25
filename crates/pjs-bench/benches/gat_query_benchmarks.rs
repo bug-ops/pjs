@@ -17,11 +17,12 @@ use pjson_rs::{
     },
     infrastructure::adapters::GatInMemoryStreamRepository,
 };
-use std::{hint::black_box, sync::Arc};
+use std::{hint::black_box, num::NonZeroUsize, sync::Arc};
 
 // Re-export the real repository implementation
 fn create_repository_with_sessions(count: usize) -> GatInMemoryStreamRepository {
-    let repo = GatInMemoryStreamRepository::new();
+    // The insert benchmarks save far more sessions than the default bound holds.
+    let repo = GatInMemoryStreamRepository::with_limits(NonZeroUsize::MAX, NonZeroUsize::MAX);
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()

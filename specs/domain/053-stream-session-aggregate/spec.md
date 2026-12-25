@@ -29,7 +29,7 @@ verified: 2026-12-25
 # Spec 053: StreamSession Aggregate
 
 > [!info] Verification (2026-11-15)
-> **State: implemented.** `StreamSession` is the aggregate root that owns streams, stats and a pending-event queue. Several methods (`fail_stream`, `force_close_expired`, `extend_timeout`) have no production caller; only tests use them. Timeouts are a bounded `SessionTimeout` (#596) and decoding cross-checks stream ids (#573).
+> **State: implemented.** `StreamSession` is the aggregate root that owns streams, stats and a pending-event queue. Several methods (`fail_stream`, `extend_timeout`) have no production caller; only tests use them. Timeouts are a bounded `SessionTimeout` (#596) and decoding cross-checks stream ids (#573).
 
 ## 1. Overview
 
@@ -66,17 +66,17 @@ stateDiagram-v2
   Expired --> Completed: close()
   Initializing --> Expired: expires_at passed
   Active --> Expired: expires_at passed
-  Completed --> Expired: force_close_expired() when expired
 ```
 
 - `activate()` shall succeed only from `Initializing` and emit `SessionActivated`; otherwise `DomainError::InvalidStateTransition`.
 - `close()` shall succeed from `Active` or `Expired` while `completed_at` is unset, cancel every active stream (emitting one `StreamCancelled` each and decrementing `active_streams`), set `Completed` and `completed_at`, then emit `SessionClosed` (#808). `SessionState::Closing` is never observable.
-- `force_close_expired()` shall return `Ok(false)` if not expired; otherwise store `Expired`, drain (remove) all streams, cancelling the active ones with one `StreamCancelled` each, reset `active_streams` to 0, emit `SessionTimedOut { original_state, timeout }` and return `Ok(true)`.
+- `is_evictable(grace, now)` shall return `true` when the session ended at least `grace` ago and no delivery claim is live at `now`. A session ends at `completed_at` or, if never closed, at `expires_at` once expired; the end is measured on the session's `TimeProvider`, claims on `now`.
 - `state()` shall return `Expired` when the stored state is `Initializing` or `Active` and `now > expires_at`; `is_active()` is `state() == Active`. Creating, starting, generating, batch generating, updating config and completing refuse an expired session with `InvalidSessionState`; cancel and close stay allowed (#864).
 Code: `stream_session.rs`. `SessionState` is `#[non_exhaustive]` in `pjs-domain`.
 
 ### FR-003 Stream creation and limits
-`create_stream(JsonData)` shall require `is_active()` (else `InvalidSessionState`), reject when `stats.active_streams >= max_concurrent_streams` (`TooManyStreams`), insert a `Stream` (built with `Stream::with_clock` from the session's `TimeProvider`, #759) using `default_stream_config`, increment `total_streams` and `active_streams`, emit `StreamCreated`. `create_stream_with_config(data, Option<StreamConfig>)` shall additionally apply the config via `update_stream_config` (emits `StreamConfigUpdated`); the second step cannot fail for a fresh `Preparing` stream and is guarded by a `debug_assert!`.
+`create_stream(JsonData)` shall require `is_active()` (else `InvalidSessionState`), reject when `stats.active_streams >= max_concurrent_streams` (`TooManyStreams`), insert a `Stream` (built with `Stream::with_clock` from the session's `TimeProvider`, #759) using `default_stream_config`, increment `total_streams` and `active_streams`, emit `StreamCreated`. `create_stream_with_config(document, Option<StreamConfig>)` shall additionally apply the config via `update_stream_config` (emits `StreamConfigUpdated`); the second step cannot fail for a fresh `Preparing` stream and is guarded by a `debug_assert!`.
+A session retains at most `MAX_SESSION_RETAINED_BYTES` (256 MiB) as summed by `retained_bytes()` over its streams. WHEN a new stream does not fit THE SYSTEM SHALL evict the oldest finished streams (`StreamEvicted`) until it does. IF the document alone exceeds the bound THE SYSTEM SHALL return `InvalidInput`, and IF the active streams leave no room `TooManyStreams`; both decide before mutating, so a refusal evicts nothing. `create_stream_with_config` takes a prebuilt `SourceDocument`.
 Finished streams never count against the limit (#861). Decoding rejects a session whose `stats.active_streams` differs from the number of active streams.
 Code: `create_stream`, `create_stream_with_config`, `update_stream_config`.
 
@@ -140,7 +140,8 @@ WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the se
 |---|---|
 | `activate()` when not `Initializing` | `InvalidStateTransition` |
 | `create_stream` on expired or non-`Active` session | `InvalidSessionState` |
-| `create_stream` at limit | `TooManyStreams` |
+| `create_stream` at limit, or active streams leave no byte room | `TooManyStreams` |
+| `create_stream` of a document above the session byte bound | `InvalidInput` |
 | `close()` from `Initializing` (unexpired) or after a close | `InvalidStateTransition` |
 | `extend_timeout` on expired session | `InvalidStateTransition` |
 | second `claim_delivery` while a claim is unexpired | `ConcurrencyConflict` |
@@ -150,7 +151,7 @@ WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the se
 
 ## 7. Success Criteria
 - `cargo nextest run -p pjson-rs stream_session` passes.
-- `stats.active_streams` equals the number of `Preparing`/`Streaming` streams after every operation, including `cancel_stream`, `close()` and `force_close_expired()`.
+- `stats.active_streams` equals the number of `Preparing`/`Streaming` streams after every operation, including `cancel_stream` and `close()`.
 
 ## 8. Agent Boundaries
 - Always: mutate streams only through the aggregate; emit an event for every state change; keep delivery preparation off the lock.
@@ -159,10 +160,11 @@ WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the se
 
 ## 9. Open Questions
 - `close()` does not count the streams it cancels in `failed_streams`.
-- `fail_stream`, `force_close_expired` and `extend_timeout` have no production caller; nothing sweeps expired sessions (see [[057-in-memory-repositories/spec|057]]).
+- `fail_stream` and `extend_timeout` have no production caller.
+- Nothing emits `SessionTimedOut`: an expired session is evicted without events ([[055-application-commands/spec|055]] FR-014).
 - `SessionConfig` fields are `pub`; both `max_concurrent_streams` (`MaxConcurrentStreams`, 1..=1000, #769) and the timeout range are typed.
 - `pending_events` is unbounded if no caller drains it; only `*_atomic` methods and `save_and_publish` drain.
-- Streams drained by `force_close_expired` and streams of closed sessions keep their frames until session eviction exists.
+- Streams of closed sessions drop their frames at close; those of expired sessions keep them until eviction.
 
 ## 10. See Also
 [[053-stream-session-aggregate/plan|plan]], [[052-domain-gat-ports/spec|052]], [[055-application-commands/spec|055]], `crates/pjs-domain/src/events/mod.rs` for the 20 `DomainEvent` variants.

@@ -7,7 +7,12 @@
 //! async_trait-based repository traits have been removed. Use GAT equivalents from `super::gat`:
 //! - `StreamRepositoryGat` - Session storage
 
-use crate::domain::{DomainResult, SessionState, aggregates::StreamSession, principal::Principal};
+use crate::domain::{
+    DomainResult, SessionState,
+    aggregates::StreamSession,
+    principal::Principal,
+    value_objects::{SessionId, StreamId},
+};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
@@ -460,6 +465,17 @@ pub enum SortOrder {
     /// Descending order (largest first).
     #[serde(alias = "desc")]
     Descending,
+}
+
+/// A session removed by
+/// [`StreamRepositoryGat::evict_ended_sessions`](super::StreamRepositoryGat::evict_ended_sessions),
+/// naming what other stores still hold for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvictedSession {
+    /// The removed session.
+    pub session_id: SessionId,
+    /// Every stream the session still held.
+    pub stream_ids: Vec<StreamId>,
 }
 
 /// Result of session query with metadata

@@ -3,7 +3,7 @@
 use crate::{
     DomainError, DomainResult,
     clock::TimeProvider,
-    entities::{Frame, frame::FramePatch},
+    entities::{Frame, SourceDocument, frame::FramePatch},
     services::{patch_plan::extract_patches, plan_patches, skeleton},
     value_objects::{JsonData, MAX_DESERIALIZE_DEPTH, Priority, SessionId, StreamId},
 };
@@ -13,6 +13,10 @@ use std::collections::HashMap;
 use std::fmt;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+
+/// Bytes charged for a stream besides its data and frames: the entity, its
+/// bookkeeping and its events.
+pub const STREAM_OVERHEAD_BYTES: usize = 8 * 1024;
 
 /// Stream state in its lifecycle
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -128,7 +132,11 @@ pub struct Stream {
     created_at: Timestamp,
     updated_at: Timestamp,
     next_sequence: u64,
-    source_data: Option<JsonData>,
+    source_data: Option<Arc<JsonData>>,
+    /// Estimates of the [`SourceDocument`]; `frame_bytes` outlives the data,
+    /// as the frames of a completed stream do.
+    source_bytes: usize,
+    frame_bytes: usize,
     metadata: HashMap<String, String>,
     clock: Clock,
 }
@@ -169,7 +177,7 @@ struct StreamRef<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     failure_reason: Option<&'a str>,
     next_sequence: u64,
-    source_data: &'a Option<JsonData>,
+    source_data: Option<&'a JsonData>,
     metadata: &'a HashMap<String, String>,
 }
 
@@ -186,7 +194,7 @@ impl Serialize for Stream {
             completed_at: self.completed_at(),
             failure_reason: self.failure_reason(),
             next_sequence: self.next_sequence,
-            source_data: &self.source_data,
+            source_data: self.source_data(),
             metadata: &self.metadata,
         }
         .serialize(serializer)
@@ -222,6 +230,13 @@ impl TryFrom<StreamWire> for Stream {
                 "next_sequence must be at least 1".to_string(),
             ));
         }
+        let (source_data, source_bytes, frame_bytes) = match wire.source_data {
+            Some(data) => {
+                let (data, source_bytes, frame_bytes) = SourceDocument::from(data).into_parts();
+                (Some(data), source_bytes, frame_bytes)
+            }
+            None => (None, 0, 0),
+        };
         Ok(Self {
             id: wire.id,
             session_id: wire.session_id,
@@ -231,7 +246,9 @@ impl TryFrom<StreamWire> for Stream {
             created_at: wire.created_at,
             updated_at: wire.updated_at,
             next_sequence: wire.next_sequence,
-            source_data: wire.source_data,
+            source_data,
+            source_bytes,
+            frame_bytes,
             metadata: wire.metadata,
             clock: Clock::System,
         })
@@ -241,7 +258,7 @@ impl TryFrom<StreamWire> for Stream {
 impl Stream {
     /// Create new stream timestamped by the system clock.
     pub fn new(session_id: SessionId, source_data: JsonData, config: StreamConfig) -> Self {
-        Self::with_clock_source(session_id, source_data, config, Clock::System)
+        Self::with_clock_source(session_id, source_data.into(), config, Clock::System)
     }
 
     /// Create a stream whose every timestamp (`created_at`, `updated_at`,
@@ -278,16 +295,27 @@ impl Stream {
         config: StreamConfig,
         clock: Arc<dyn TimeProvider>,
     ) -> Self {
-        Self::with_clock_source(session_id, source_data, config, Clock::Injected(clock))
+        Self::with_document(session_id, source_data.into(), config, clock)
+    }
+
+    /// [`Self::with_clock`] for a [`SourceDocument`] built beforehand.
+    pub fn with_document(
+        session_id: SessionId,
+        document: SourceDocument,
+        config: StreamConfig,
+        clock: Arc<dyn TimeProvider>,
+    ) -> Self {
+        Self::with_clock_source(session_id, document, config, Clock::Injected(clock))
     }
 
     fn with_clock_source(
         session_id: SessionId,
-        source_data: JsonData,
+        document: SourceDocument,
         config: StreamConfig,
         clock: Clock,
     ) -> Self {
         let now = clock.now();
+        let (source_data, source_bytes, frame_bytes) = document.into_parts();
 
         Self {
             id: StreamId::new(),
@@ -299,6 +327,8 @@ impl Stream {
             updated_at: now,
             next_sequence: 1,
             source_data: Some(source_data),
+            source_bytes,
+            frame_bytes,
             metadata: HashMap::new(),
             clock,
         }
@@ -369,7 +399,39 @@ impl Stream {
     /// The data still to be delivered; `None` once the stream is finished,
     /// because every terminal transition releases it.
     pub fn source_data(&self) -> Option<&JsonData> {
-        self.source_data.as_ref()
+        self.source_data.as_deref()
+    }
+
+    /// Upper estimate of the memory held for this stream: while unfinished its
+    /// data and the frames it will produce, once completed those frames, and
+    /// [`STREAM_OVERHEAD_BYTES`] in every state.
+    ///
+    /// The frames are counted from creation on, so completing a stream never
+    /// raises the figure. A finished stream restored by deserialization has no
+    /// data to estimate its frames from and is charged the overhead only.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs_domain::entities::Stream;
+    /// use pjson_rs_domain::entities::stream::STREAM_OVERHEAD_BYTES;
+    /// use pjson_rs_domain::value_objects::{JsonData, SessionId};
+    ///
+    /// let mut stream = Stream::new(SessionId::new(), JsonData::Bool(true), Default::default());
+    /// assert!(stream.retained_bytes() > STREAM_OVERHEAD_BYTES);
+    ///
+    /// stream.cancel().unwrap();
+    /// assert_eq!(stream.retained_bytes(), STREAM_OVERHEAD_BYTES);
+    /// ```
+    pub fn retained_bytes(&self) -> usize {
+        let held = match self.lifecycle {
+            Lifecycle::Preparing | Lifecycle::Streaming => {
+                self.source_bytes.saturating_add(self.frame_bytes)
+            }
+            Lifecycle::Completed { .. } => self.frame_bytes,
+            Lifecycle::Failed { .. } | Lifecycle::Cancelled { .. } => 0,
+        };
+        STREAM_OVERHEAD_BYTES.saturating_add(held)
     }
 
     /// Get metadata
@@ -887,6 +949,23 @@ impl Stream {
 mod tests {
     use super::*;
     use crate::value_objects::{JsonPath, PathSegment};
+
+    #[test]
+    fn test_retained_bytes_fall_over_the_lifecycle_and_survive_decoding() {
+        let data = serde_json::json!({"a": [1, 2]});
+        let mut stream = Stream::new(SessionId::new(), data.into(), StreamConfig::default());
+        let unfinished = stream.retained_bytes();
+        let decoded: Stream =
+            serde_json::from_value(serde_json::to_value(&stream).unwrap()).unwrap();
+        assert!(decoded.retained_bytes() > STREAM_OVERHEAD_BYTES);
+
+        stream.start_streaming().unwrap();
+        assert_eq!(stream.retained_bytes(), unfinished);
+        stream.complete().unwrap();
+
+        assert!(stream.retained_bytes() < unfinished);
+        assert!(stream.retained_bytes() > STREAM_OVERHEAD_BYTES);
+    }
 
     #[test]
     fn test_stream_creation() {

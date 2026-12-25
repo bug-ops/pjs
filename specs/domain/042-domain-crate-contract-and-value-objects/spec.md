@@ -109,7 +109,7 @@ Status: done. A non-finite `Float` cannot be built by any path (#960).
 
 ### FR-042-010 `JsonData` Eq/Hash/Display/size
 
-`JsonData` shall implement `Eq` and `Hash` through a derived `PartialEq`/`Eq` and a manual `Hash` (objects hash with keys sorted); `FiniteF64` equality and hash treat `-0.0` as equal to `0.0`, so `Eq` is reflexive and `a == b` implies equal hashes (#921, #960). `Display` is compact JSON equal to `Serialize`: strings and object keys are escaped through `serde_json`, and a float prints as `serde_json` does (`1.0`, not `1`), so it reparses as `Float` (#922, #961). `memory_size()` shall return a rough estimate (strings counted at 2 bytes per byte).
+`JsonData` shall implement `Eq` and `Hash` through a derived `PartialEq`/`Eq` and a manual `Hash` (objects hash with keys sorted); `FiniteF64` equality and hash treat `-0.0` as equal to `0.0`, so `Eq` is reflexive and `a == b` implies equal hashes (#921, #960). `Display` is compact JSON equal to `Serialize`: strings and object keys are escaped through `serde_json`, and a float prints as `serde_json` does (`1.0`, not `1`), so it reparses as `Float` (#922, #961). `memory_size()` shall return an upper estimate of the memory the value occupies: its own size and every heap allocation below it, counted by capacity with an allocator overhead each.
 `JsonData` `==` is not the protocol equality of [[082-protocol-core-formal-model/spec|FR-082-001]]: it treats `-0.0` and `0.0` as equal (NaN is unrepresentable).
 Status: done.
 

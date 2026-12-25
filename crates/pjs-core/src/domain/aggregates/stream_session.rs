@@ -9,10 +9,10 @@ use crate::domain::{
     },
     config::limits::{
         MAX_CONCURRENT_STREAMS_PER_SESSION, MAX_FINISHED_STREAMS_PER_SESSION,
-        MAX_SESSION_TIMEOUT_SECONDS,
+        MAX_SESSION_RETAINED_BYTES, MAX_SESSION_TIMEOUT_SECONDS,
     },
     entities::{
-        Frame, FramePlan, Stream, StreamMap,
+        Frame, FramePlan, SourceDocument, Stream, StreamMap,
         stream::{StreamConfig, StreamState},
     },
     events::{DomainEvent, SessionState},
@@ -626,6 +626,42 @@ impl StreamSession {
         self.time_provider.now() > self.expires_at
     }
 
+    /// Whether the session may be dropped from storage: it ended at least
+    /// `grace` ago and no delivery holds a claim at `now`.
+    ///
+    /// A session ends when it is closed or, failing that, when it expires. The
+    /// end is measured on the session's own [`TimeProvider`], claims on `now`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs::domain::aggregates::StreamSession;
+    /// use pjson_rs::domain::aggregates::stream_session::SessionConfig;
+    /// use std::time::{Duration, Instant};
+    ///
+    /// let mut session = StreamSession::new(SessionConfig::default());
+    /// session.activate().unwrap();
+    /// assert!(!session.is_evictable(Duration::ZERO, Instant::now()));
+    ///
+    /// session.close().unwrap();
+    /// assert!(session.is_evictable(Duration::ZERO, Instant::now()));
+    /// assert!(!session.is_evictable(Duration::from_secs(60), Instant::now()));
+    /// ```
+    #[must_use]
+    pub fn is_evictable(&self, grace: Duration, now: Instant) -> bool {
+        let ended_at = self
+            .completed_at
+            .or_else(|| self.is_expired().then_some(self.expires_at));
+        let past_grace = ended_at
+            .and_then(|ended| ended.checked_add(grace).ok())
+            .is_some_and(|deadline| deadline <= self.time_provider.now());
+        past_grace
+            && self
+                .delivery_claims
+                .values()
+                .all(|claim| claim.expires_at <= now)
+    }
+
     /// Check if session is active
     pub fn is_active(&self) -> bool {
         matches!(self.state(), SessionState::Active)
@@ -918,23 +954,51 @@ impl StreamSession {
         }
     }
 
-    /// Create new stream in this session
-    pub fn create_stream(&mut self, source_data: JsonData) -> DomainResult<StreamId> {
-        self.ensure_active()?;
+    /// Upper estimate of the memory the streams of this session retain, the
+    /// sum of [`Stream::retained_bytes`](crate::domain::entities::Stream::retained_bytes).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs::domain::aggregates::StreamSession;
+    /// use pjson_rs::domain::aggregates::stream_session::SessionConfig;
+    /// use pjson_rs::domain::value_objects::JsonData;
+    ///
+    /// let mut session = StreamSession::new(SessionConfig::default());
+    /// session.activate().unwrap();
+    /// assert_eq!(session.retained_bytes(), 0);
+    /// session.create_stream(JsonData::Null).unwrap();
+    /// assert!(session.retained_bytes() > 0);
+    /// ```
+    pub fn retained_bytes(&self) -> usize {
+        self.streams.values().fold(0, |total, stream| {
+            total.saturating_add(stream.retained_bytes())
+        })
+    }
 
-        let max_streams = self.config.max_concurrent_streams.get();
-        if self.stats.active_streams >= max_streams as u64 {
-            return Err(DomainError::TooManyStreams(format!(
-                "Maximum {max_streams} concurrent streams exceeded"
-            )));
+    /// Create new stream in this session.
+    ///
+    /// A session retains at most [`MAX_SESSION_RETAINED_BYTES`]: the oldest
+    /// finished streams are evicted to make room for the new one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidSessionState`] unless the session is
+    /// active, [`DomainError::InvalidInput`] for a document that alone exceeds
+    /// the session bound and [`DomainError::TooManyStreams`] when the active
+    /// streams leave no room, by count or by size. A refusal changes nothing.
+    pub fn create_stream(&mut self, source_data: JsonData) -> DomainResult<StreamId> {
+        self.insert_stream(source_data.into())
+    }
+
+    fn insert_stream(&mut self, document: SourceDocument) -> DomainResult<StreamId> {
+        for _ in 0..self.plan_new_stream(document.retained_bytes())?.streams {
+            self.evict_oldest_finished();
         }
 
-        // source_data is now already JsonData (domain type)
-        let domain_data = source_data;
-
-        let stream = Stream::with_clock(
+        let stream = Stream::with_document(
             self.id,
-            domain_data,
+            document,
             self.config.default_stream_config.clone(),
             Arc::clone(&self.time_provider),
         );
@@ -954,6 +1018,53 @@ impl StreamSession {
         Ok(stream_id)
     }
 
+    /// What a new stream of `bytes` would retire, or why the session refuses
+    /// it. Changes nothing, so a repository can ask before it makes room.
+    pub(crate) fn plan_new_stream(&self, bytes: usize) -> DomainResult<Retirement> {
+        self.ensure_active()?;
+
+        let max_streams = self.config.max_concurrent_streams.get();
+        if self.stats.active_streams >= max_streams as u64 {
+            return Err(DomainError::TooManyStreams(format!(
+                "Maximum {max_streams} concurrent streams exceeded"
+            )));
+        }
+        if bytes > MAX_SESSION_RETAINED_BYTES {
+            return Err(DomainError::InvalidInput(format!(
+                "Document needs {bytes} bytes, above the {MAX_SESSION_RETAINED_BYTES} \
+                 a session may retain"
+            )));
+        }
+
+        let mut excess = self
+            .retained_bytes()
+            .saturating_add(bytes)
+            .saturating_sub(MAX_SESSION_RETAINED_BYTES);
+        let mut retired = Retirement {
+            streams: 0,
+            bytes: 0,
+        };
+        for &stream_id in &self.finished_streams {
+            if excess == 0 {
+                break;
+            }
+            let freed = self
+                .streams
+                .get(stream_id)
+                .map_or(0, Stream::retained_bytes);
+            excess = excess.saturating_sub(freed);
+            retired.streams += 1;
+            retired.bytes += freed;
+        }
+        if excess > 0 {
+            return Err(DomainError::TooManyStreams(format!(
+                "Active streams leave no room for {bytes} of the \
+                 {MAX_SESSION_RETAINED_BYTES} bytes a session may retain"
+            )));
+        }
+        Ok(retired)
+    }
+
     /// Create a stream and, if provided, apply a custom [`StreamConfig`] to
     /// it — as a single atomic domain operation.
     ///
@@ -970,10 +1081,10 @@ impl StreamSession {
     /// invocation.
     pub fn create_stream_with_config(
         &mut self,
-        source_data: JsonData,
+        document: SourceDocument,
         config: Option<StreamConfig>,
     ) -> DomainResult<StreamId> {
-        let stream_id = self.create_stream(source_data)?;
+        let stream_id = self.insert_stream(document)?;
         if let Some(config) = config {
             let result = self.update_stream_config(stream_id, config);
             debug_assert!(
@@ -1089,7 +1200,7 @@ impl StreamSession {
     pub fn close(&mut self) -> DomainResult<()> {
         match self.state {
             // `Expired` without `completed_at` is a decoded session that was
-            // never closed; a force-closed one has it set.
+            // never closed.
             SessionState::Active | SessionState::Expired if self.completed_at.is_none() => {
                 self.state = SessionState::Closing;
 
@@ -1126,51 +1237,6 @@ impl StreamSession {
                 self.state
             ))),
         }
-    }
-
-    /// Force close expired session with proper cleanup
-    pub fn force_close_expired(&mut self) -> DomainResult<bool> {
-        if !self.is_expired() {
-            return Ok(false);
-        }
-
-        // Force close regardless of current state
-        let old_state = self.state.clone();
-        self.state = SessionState::Expired;
-        self.completed_at = Some(self.time_provider.now());
-        self.update_timestamp();
-
-        let mut cancelled_ids = Vec::new();
-        let mut dropped_ids = Vec::new();
-        for mut stream in self.streams.drain() {
-            if stream.is_active() {
-                stream.cancel()?;
-                cancelled_ids.push(stream.id());
-            }
-            dropped_ids.push(stream.id());
-        }
-        for stream_id in cancelled_ids {
-            self.add_stream_cancelled_event(stream_id);
-        }
-        for stream_id in dropped_ids {
-            self.add_event(DomainEvent::StreamEvicted {
-                session_id: self.id,
-                stream_id,
-                timestamp: self.time_provider.now(),
-            });
-        }
-        self.stats.active_streams = 0;
-        self.finished_streams.clear();
-
-        // Emit timeout event
-        self.add_event(DomainEvent::SessionTimedOut {
-            session_id: self.id,
-            original_state: old_state,
-            timeout: self.config.session_timeout.as_duration(),
-            timestamp: self.time_provider.now(),
-        });
-
-        Ok(true)
     }
 
     /// Extends the session expiry by `additional`.
@@ -1303,21 +1369,25 @@ impl StreamSession {
         self.retire_stream(stream_id);
     }
 
+    fn evict_oldest_finished(&mut self) {
+        let Some(oldest) = self.finished_streams.pop_front() else {
+            return;
+        };
+        self.streams.remove(oldest);
+        self.add_event(DomainEvent::StreamEvicted {
+            session_id: self.id,
+            stream_id: oldest,
+            timestamp: self.time_provider.now(),
+        });
+    }
+
     /// Release the slot of a stream that just finished and enforce
     /// [`MAX_FINISHED_STREAMS_PER_SESSION`] in finish order.
     fn retire_stream(&mut self, stream_id: StreamId) {
         self.stats.active_streams = self.stats.active_streams.saturating_sub(1);
         self.finished_streams.push_back(stream_id);
         while self.finished_streams.len() > MAX_FINISHED_STREAMS_PER_SESSION {
-            let Some(oldest) = self.finished_streams.pop_front() else {
-                break;
-            };
-            self.streams.remove(oldest);
-            self.add_event(DomainEvent::StreamEvicted {
-                session_id: self.id,
-                stream_id: oldest,
-                timestamp: self.time_provider.now(),
-            });
+            self.evict_oldest_finished();
         }
     }
 
@@ -1341,6 +1411,14 @@ impl StreamSession {
     }
 }
 
+/// The oldest finished streams that make room for a new one.
+pub(crate) struct Retirement {
+    /// How many there are.
+    pub(crate) streams: usize,
+    /// What they retain.
+    pub(crate) bytes: usize,
+}
+
 /// Session health information
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionHealth {
@@ -1360,6 +1438,61 @@ pub struct SessionHealth {
 mod tests {
     use super::*;
     use core::assert_matches;
+
+    /// A document charged for `mib` MiB whose memory is reserved and never
+    /// touched.
+    fn reserved_document(mib: usize) -> JsonData {
+        JsonData::String(String::with_capacity(mib << 20))
+    }
+
+    fn completed_stream(session: &mut StreamSession, mib: usize) -> StreamId {
+        let stream_id = session.create_stream(reserved_document(mib)).unwrap();
+        session.start_stream(stream_id).unwrap();
+        session.complete_stream(stream_id).unwrap();
+        stream_id
+    }
+
+    #[test]
+    fn test_oldest_finished_streams_make_room_for_a_new_one() {
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        let oldest = completed_stream(&mut session, 30);
+        let newer = completed_stream(&mut session, 30);
+        completed_stream(&mut session, 30);
+        session.take_events();
+
+        let added = session.create_stream(reserved_document(30)).unwrap();
+
+        assert!(session.stream(oldest).is_none());
+        assert!(session.stream(newer).is_some());
+        assert!(session.stream(added).is_some());
+        assert!(session.retained_bytes() <= MAX_SESSION_RETAINED_BYTES);
+        assert_matches!(
+            session.take_events().front(),
+            Some(DomainEvent::StreamEvicted { stream_id, .. }) if *stream_id == oldest
+        );
+    }
+
+    #[test]
+    fn test_refused_stream_leaves_the_session_unchanged() {
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        let finished = completed_stream(&mut session, 30);
+        for _ in 0..2 {
+            session.create_stream(reserved_document(30)).unwrap();
+        }
+        session.take_events();
+        let retained = session.retained_bytes();
+
+        let too_large = session.create_stream(reserved_document(100));
+        let no_room = session.create_stream(reserved_document(30));
+
+        assert_matches!(too_large, Err(DomainError::InvalidInput(_)));
+        assert_matches!(no_room, Err(DomainError::TooManyStreams(_)));
+        assert!(session.stream(finished).is_some());
+        assert_eq!(session.retained_bytes(), retained);
+        assert!(session.take_events().is_empty());
+    }
 
     #[test]
     fn test_session_creation_and_activation() {
@@ -1403,7 +1536,7 @@ mod tests {
         assert!(session.activate().is_ok());
 
         let stream_id = session
-            .create_stream_with_config(JsonData::String("test".to_string()), None)
+            .create_stream_with_config(JsonData::String("test".to_string()).into(), None)
             .unwrap();
 
         assert_eq!(session.streams().len(), 1);
@@ -1423,7 +1556,7 @@ mod tests {
 
         let stream_id = session
             .create_stream_with_config(
-                JsonData::String("test".to_string()),
+                JsonData::String("test".to_string()).into(),
                 Some(custom_config.clone()),
             )
             .unwrap();
@@ -1652,7 +1785,7 @@ mod tests {
     }
 
     #[test]
-    fn test_force_close_expired_stores_expired_and_releases_slots() {
+    fn test_is_evictable_after_the_grace_of_an_ended_session_without_live_claims() {
         struct Clock(std::sync::atomic::AtomicI64);
         impl TimeProvider for Clock {
             fn now(&self) -> Timestamp {
@@ -1660,34 +1793,36 @@ mod tests {
             }
         }
         let clock = Arc::new(Clock(0.into()));
-        let mut session =
+        let set = |second| clock.0.store(second, std::sync::atomic::Ordering::Relaxed);
+        let grace = Duration::from_mins(5);
+        let hour = 3600;
+
+        let mut expired =
             StreamSession::with_time_provider(SessionConfig::default(), clock.clone());
-        session.activate().unwrap();
-        let finished = session.create_stream(JsonData::Null).unwrap();
-        session.cancel_stream(finished).unwrap();
-        session.create_stream(JsonData::Null).unwrap();
-        clock
-            .0
-            .store(8 * 24 * 3600, std::sync::atomic::Ordering::Relaxed);
-        assert_eq!(session.state(), &SessionState::Expired);
-        assert_eq!(serde_json::to_value(&session).unwrap()["state"], "Expired");
+        expired.activate().unwrap();
+        let stream_id = expired.create_stream(JsonData::Null).unwrap();
+        expired.start_stream(stream_id).unwrap();
+        let claimed_at = Instant::now();
+        expired.claim_delivery(stream_id, claimed_at).unwrap();
+        let mut closed = StreamSession::with_time_provider(SessionConfig::default(), clock.clone());
+        closed.activate().unwrap();
+        closed.close().unwrap();
 
-        session.take_events();
-        assert!(session.force_close_expired().unwrap());
-        let evicted = session
-            .take_events()
-            .iter()
-            .filter(|event| matches!(event, DomainEvent::StreamEvicted { .. }))
-            .count();
-        assert_eq!(evicted, 2, "every dropped stream is announced");
+        assert!(!expired.is_evictable(Duration::ZERO, claimed_at));
+        assert!(closed.is_evictable(Duration::ZERO, claimed_at));
+        assert!(!closed.is_evictable(grace, claimed_at));
 
-        assert_eq!(session.state(), &SessionState::Expired);
-        assert_eq!(session.stats().active_streams, 0);
-        assert!(session.streams().is_empty());
-        assert!(session.close().is_err(), "already closed");
-        let decoded: StreamSession =
-            serde_json::from_value(serde_json::to_value(&session).unwrap()).unwrap();
-        assert_eq!(decoded.state(), &SessionState::Expired);
+        set(hour + 299);
+        assert!(closed.is_evictable(grace, claimed_at));
+        assert!(expired.is_expired());
+        let lease_over = claimed_at + Duration::from_mins(1);
+        assert!(!expired.is_evictable(grace, lease_over));
+        set(hour + 300);
+        assert!(expired.is_evictable(grace, lease_over));
+        assert!(
+            !expired.is_evictable(Duration::ZERO, claimed_at),
+            "a delivery in flight keeps the session"
+        );
     }
 
     #[test]
