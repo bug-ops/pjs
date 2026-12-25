@@ -1,7 +1,8 @@
 //! Exact wire-byte savings models shared by the encoder and the analyzer.
 //!
-//! Every function here mirrors what [`super::SchemaCompressor`] emits for compact `serde_json`
-//! output, so the analyzer's modelled saving equals the measured `wire_size` difference.
+//! The models follow what [`super::SchemaCompressor`] emits for compact `serde_json` output, but
+//! ignore escaping, the decoder byte budget and the nesting limit, each of which makes the measured
+//! saving smaller than the modelled one.
 
 use super::{
     CompressionConfig, MAX_DECOMPRESSED_ELEMENTS, MAX_DELTA_ARRAY_SIZE, MAX_RLE_COUNT, as_integer,

@@ -38,8 +38,9 @@ flowchart TD
 
 - Select by exact saving, not heuristic scores (fix for #333: absolute thresholds never triggered).
 - Sentinel-marker strings instead of positional index lists.
+- Marker-like object keys are sentinel-escaped, mirroring string escaping, instead of wrapping the payload in a tagged envelope.
 - Delta against the array minimum so offsets are non-negative `u64`.
-- Caps shared by encoder and decoder through `pub(crate)` constants.
+- Caps shared by encoder and decoder through `pub(crate)` constants; the byte budget through `compression::budget`, which the encoder charges as it emits markers.
 
 ## Public API surface
 

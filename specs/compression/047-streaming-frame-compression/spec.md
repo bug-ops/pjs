@@ -17,6 +17,7 @@ related:
   - "[[024-compress-owned-bytes-return/spec]]"
 code:
   - crates/pjs-core/src/stream/compression_integration.rs
+  - crates/pjs-core/src/compression/budget.rs
   - crates/pjs-core/src/stream/mod.rs
 verified: 2026-11-15
 ---
@@ -73,13 +74,15 @@ Status: done (#333).
 For an element object containing `rle_value`/`rle_count`: both keys must be present (else error); `rle_count` must be a `u64` <= `MAX_RLE_COUNT` (100_000); the expansion shall be charged to a per-call byte budget before allocation.
 Status: done.
 
+Object keys (both RLE and delta decoding, spec 048 FR-011): the decoder removes exactly one leading `U+007F` from every object key it reads. Markers are recognised on wire keys before unescaping, so escaped payload keys never match. `rle_value` is copied literally.
+
 ### FR-008 Delta decoding guards
 A delta-encoded array (first element an object with `delta_base` and `delta_type`) shall be rejected if longer than `MAX_DELTA_ARRAY_SIZE` (1_000_000), if `delta_base` is not a number, or if an element is not a number. Integer sums use `i128` and must fit `i64` or `u64`, otherwise error; float bases/deltas fall back to `f64` addition. The first element is the header and is not emitted.
 Status: done.
 
 ### FR-009 Byte budget
-Dictionary expansion and RLE expansion in one decompress call shall together be limited to `MAX_DECOMPRESSED_SIZE` = 10_485_760 estimated heap bytes (`ByteBudget`, using `heap_estimate`: string length + `size_of::<JsonValue>()`, object node 640 bytes + key length + `size_of::<String>()` per entry). Exceeding it shall fail with `CompressionError("Decompressed size exceeds maximum ...")` before the allocation.
-Status: done. The delta path is not charged to the budget (bounded by FR-008).
+Dictionary expansion and RLE expansion in one decompress call shall together be limited to `MAX_DECOMPRESSED_SIZE` = 10_485_760 estimated heap bytes (`ByteBudget`, using `heap_estimate`: 32 bytes per value plus string length; a non-empty object adds 640 bytes and, per entry, key length + 24 bytes). These node sizes are fixed and part of the wire contract: every build of the encoder and decoder computes the same estimate, whatever the target or `serde_json` features. Exceeding it shall fail with `CompressionError("Decompressed size exceeds maximum ...")` before the allocation.
+Status: done. The delta path is not charged to the budget (bounded by FR-008). The encoder applies the same accounting before emitting a marker (spec 048 FR-012).
 
 ### FR-010 Decompression statistics
 `StreamingDecompressor` shall count frames, sum serialised decompressed bytes, and keep a running average of decompression time in microseconds.
@@ -87,8 +90,8 @@ Status: done.
 
 ## Non-Functional Requirements
 
-- NFR-SEC-001: decoding of any single frame shall not allocate more than roughly `MAX_DECOMPRESSED_SIZE` for dictionary/RLE expansion. Test coverage: `crates/pjs-core/tests/compression_integration_phase2.rs`, unit tests in `compression_integration.rs` (around the "exceed MAX_DECOMPRESSED_ELEMENTS" case), fuzz target `fuzz/fuzz_targets/streaming_decompressor.rs`.
-- NFR-CORR-001: for every strategy, `decompress(compress(x)) == x` including sentinel-led strings, `-0.0`, integers beyond `i64`. Verified by unit and integration tests (93 unit tests in the file; 3 integration files with 35, 48, 83 tests).
+- NFR-SEC-001: dictionary/RLE expansion of any single frame shall be bounded by `MAX_DECOMPRESSED_SIZE` estimated bytes. Real allocation is roughly that on default builds (less on 32-bit) and at most about 2.25 times that where `Value` is larger than the fixed node size (`serde_json/preserve_order`, 72 bytes). Test coverage: `crates/pjs-core/tests/compression_integration_phase2.rs`, unit tests in `compression_integration.rs` (around the "exceed MAX_DECOMPRESSED_ELEMENTS" case), fuzz target `fuzz/fuzz_targets/streaming_decompressor.rs`.
+- NFR-CORR-001: for every strategy, `decompress(compress(x)) == x` including sentinel-led strings and keys, marker-shaped payloads, `-0.0`, integers beyond `i64`. Verified by unit and integration tests (93 unit tests in the file; 3 integration files with 35, 48, 83 tests).
 - NFR-PERF-001: `[NEEDS CLARIFICATION]` no benchmark in `pjs-bench` targets this path.
 
 ## Data Model
