@@ -53,7 +53,7 @@ verified: 2026-12-07
 ### FR-003: Authorization -> 401. Status: done.
 ### FR-004: Conflict -> 409. Status: done.
 ### FR-005: Concurrency -> 409. Status: done.
-### FR-006: Domain by variant (#863). `InvalidStateTransition`, `InvalidStreamState`, `InvalidSessionState`, `ConcurrencyConflict`, `TooManyStreams` -> 409; `SessionNotFound`, `StreamNotFound`, `NotFound` -> 404; `InvalidInput`, `InvalidPriority`, `InvalidPath`, `ValidationError` -> 400; all others (including `InvalidFrame`) -> 500. Status: done.
+### FR-006: Domain by variant (#863). `InvalidStateTransition`, `InvalidStreamState`, `InvalidSessionState`, `ConcurrencyConflict`, `TooManyStreams` -> 409; `SessionNotFound`, `StreamNotFound`, `NotFound` -> 404; `InvalidInput`, `InvalidPriority`, `InvalidPath`, `ValidationError` -> 400; `ResourceExhausted` -> 503 with `Retry-After: 60`; all others (including `InvalidFrame`) -> 500. Status: done.
 ### FR-007: Logic -> 500. Status: done.
 ### FR-008: JSON body `{ "error": "<message>" }`. Status: done.
 ### FR-009: Every current variant has an explicit arm; `DomainError` is non-exhaustive, so a `_ => 500` arm exists. Status: done.
@@ -70,7 +70,7 @@ verified: 2026-12-07
 | `Validation` | 400 |
 | `Authorization` | 401 |
 | `Concurrency`, `Conflict` | 409 |
-| `Domain` | 500; `DomainError::InvalidInput` -> 400 |
+| `Domain` | 500; `DomainError::InvalidInput` -> 400; `DomainError::ResourceExhausted` -> 503 |
 | `Logic` | 500 |
 
 ## Success Criteria

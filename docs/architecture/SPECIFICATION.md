@@ -398,6 +398,10 @@ The stream creation body holds `data` only. `null` data is answered with 400, an
 
 **Limits and retention.** Only unfinished streams count against `max_concurrent_streams` (default 10). A session keeps its 100 most recently finished streams, without their source data. Older ones are removed with their frames and answer 404, so read the frames before 100 later streams finish.
 
+**Session retention.** A closed or expired session stays for 5 minutes and is then removed with its frames and dictionary; it answers 404 and no longer counts in lists or stats. A session with a delivery in flight stays until the delivery ends. The in-memory repository holds 10,000 sessions and 1 GiB of stream data by default. A new session or stream above a limit removes closed and expired sessions without the 5 minute wait; if that is not enough, the answer is 503 with `Retry-After: 60`.
+
+**Byte budget.** A stream is charged 8 KiB plus, while unfinished, an upper estimate of the memory of its document and of the frames built from it, and once completed the estimate of the frames. The estimate counts every value in memory and the full path of every patch, so it can be many times the JSON size, and documents well below the 10 MiB body limit can be refused (for example about 200,000 small objects). A session retains at most 256 MiB: creating a stream removes the oldest finished streams with their frames until the new one fits. A document that alone exceeds the bound answers 400; if the active streams leave no room the answer is 409 and nothing is removed.
+
 **Expiry.** A session past its expiry time reports `"state": "Expired"`, which `GET /pjs/sessions/search?state=Expired` accepts. Creating, starting and generating streams answer 409; `cancel` and `close` still work.
 
 **Status codes.**
@@ -409,6 +413,7 @@ The stream creation body holds `data` only. `null` data is answered with 400, an
 | 404 | Unknown or removed session or stream |
 | 409 | Operation not allowed in the current session or stream state, expired session, stream limit reached, concurrent modification |
 | 500 | Internal failure |
+| 503 | No room for new work: the session limit or the byte budget (with `Retry-After`) |
 
 ## 7. Client Implementation
 

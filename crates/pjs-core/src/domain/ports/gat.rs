@@ -12,17 +12,17 @@
 
 use crate::domain::{
     aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
-    entities::{Frame, stream::StreamConfig},
+    entities::{Frame, SourceDocument, stream::StreamConfig},
     events::DomainEvent,
     principal::Principal,
-    value_objects::{JsonData, Priority, SessionId, StreamId},
+    value_objects::{Priority, SessionId, StreamId},
 };
 use crate::gat_port;
 
 // Re-export supporting types for convenience
 pub use super::repositories::{
-    OwnerFilter, Pagination, PriorityDistribution, SessionPagination, SessionQueryCriteria,
-    SessionQueryResult, SessionSortField, SortOrder,
+    EvictedSession, OwnerFilter, Pagination, PriorityDistribution, SessionPagination,
+    SessionQueryCriteria, SessionQueryResult, SessionSortField, SortOrder,
 };
 
 // ============================================================================
@@ -55,6 +55,11 @@ gat_port! {
         /// does not participate in that lock, so a `save_session` call
         /// landing between one of their reads and writes can silently
         /// overwrite their update (the exact class of bug fixed in #457).
+        ///
+        /// A bounded implementation returns `DomainError::ResourceExhausted` for
+        /// a new session, or an update that grows what a session retains, when
+        /// there is no room, and `DomainError::InvalidInput` for a session that
+        /// could never fit.
         async fn save_session(&self, session: StreamSession) -> ();
 
         /// Atomically create a stream (and apply `config`, if given) within
@@ -66,16 +71,21 @@ gat_port! {
         /// read-modify-write against the stored session, so that a concurrent
         /// mutation of the *same* session (e.g. a `complete_stream_atomic` call
         /// for a different stream) cannot race and silently drop this call's
-        /// update to `SessionStats` (see issue #457). The returned events are
+        /// update to `SessionStats` (see issue #457). The caller builds the
+        /// [`SourceDocument`], so no lock is held while it is traversed.
+        /// The returned events are
         /// *all* events pending on the session at the moment this call drains
         /// them, not only the ones this call produced — see
         /// [`Self::complete_stream_atomic`]'s doc for why. Returns
-        /// `DomainError::SessionNotFound` if `session_id` does not exist, or
-        /// whatever error `StreamSession::create_stream_with_config` returns.
+        /// `DomainError::SessionNotFound` if `session_id` does not exist,
+        /// `DomainError::ResourceExhausted` if the repository has no room for a
+        /// stream the session would accept (callers free room and retry on it,
+        /// so a stream the session refuses must report that instead), or whatever error
+        /// `StreamSession::create_stream_with_config` returns.
         async fn create_stream_atomic(
             &self,
             session_id: SessionId,
-            source_data: JsonData,
+            document: SourceDocument,
             config: Option<StreamConfig>
         ) -> (StreamId, Vec<DomainEvent>);
 
@@ -184,8 +194,17 @@ gat_port! {
             session_id: SessionId
         ) -> Vec<DomainEvent>;
 
-        /// Remove session
-        async fn remove_session(&self, session_id: SessionId) -> ();
+        /// Remove every session that ended at least `grace` ago and report
+        /// what was removed.
+        ///
+        /// Implementations must decide with
+        /// [`StreamSession::is_evictable`] atomically with the removal, so
+        /// that a session with a delivery in flight stays. The caller deletes
+        /// what other stores hold for the reported sessions.
+        async fn evict_ended_sessions(
+            &self,
+            grace: std::time::Duration
+        ) -> Vec<EvictedSession>;
 
         /// Every session matching `criteria`, unpaginated but bounded by the
         /// implementation's scan limits.

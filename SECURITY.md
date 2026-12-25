@@ -351,6 +351,7 @@ PJS includes defense-in-depth security:
 - Bounded memory usage
 
 **Connection and Memory Bounds:**
+- The in-memory repository holds at most 10,000 sessions and 1 GiB of stream data by default, 256 MiB per session, and closed or expired sessions are evicted. The byte figures are estimates of stream data and frames, not a bound on process memory. The limits are shared by all callers, and rate limiting does not prevent them from being used up: a few small requests can fill the byte budget, because a stream is charged when it is created and held while its session lives. A server exposed to untrusted clients needs authentication that limits who can create sessions
 - `serve_with_limits` caps connections (1024 total, 64 per source IP by default), header read time (10 s) and connection lifetime (300 s)
 - WebSocket servers enforce per-IP connection, message-rate and frame-size limits (`RateLimitConfig`) and a write timeout against peers that stop reading
 - The aligned `BufferPool` enforces a total memory budget (`max_total_memory`) and fails allocations that exceed it

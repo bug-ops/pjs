@@ -8,16 +8,17 @@
 //! - Repository helper methods
 
 use pjson_rs::domain::events::SessionState;
-use pjson_rs::domain::ports::{OwnerFilter, SessionQueryCriteria};
+use pjson_rs::domain::ports::{EvictedSession, OwnerFilter, SessionQueryCriteria};
 use pjson_rs::{
     domain::{
         aggregates::{StreamSession, stream_session::SessionConfig},
         ports::StreamRepositoryGat,
-        value_objects::SessionId,
+        value_objects::{JsonData, SessionId},
     },
     infrastructure::adapters::gat_memory_repository::GatInMemoryStreamRepository,
 };
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::task::JoinSet;
 
 // ============================================================================
@@ -118,30 +119,35 @@ async fn test_save_overwrites_existing_session() {
 }
 
 #[tokio::test]
-async fn test_remove_session() {
+async fn test_evict_removes_ended_sessions_and_reports_their_streams() {
     let repo = GatInMemoryStreamRepository::new();
-    let session = StreamSession::new(SessionConfig::default());
-    let session_id = session.id();
+    let mut ended = StreamSession::new(SessionConfig::default());
+    ended.activate().unwrap();
+    let stream_id = ended.create_stream(JsonData::Null).unwrap();
+    ended.close().unwrap();
+    let ended_id = ended.id();
+    let mut live = StreamSession::new(SessionConfig::default());
+    live.activate().unwrap();
+    let live_id = live.id();
+    repo.save_session(ended).await.unwrap();
+    repo.save_session(live).await.unwrap();
 
-    repo.save_session(session).await.unwrap();
-    assert_eq!(repo.session_count(), 1);
+    let within_grace = repo
+        .evict_ended_sessions(Duration::from_mins(5))
+        .await
+        .unwrap();
+    let evicted = repo.evict_ended_sessions(Duration::ZERO).await.unwrap();
 
-    repo.remove_session(session_id).await.unwrap();
-    assert_eq!(repo.session_count(), 0);
-
-    let found = repo.find_session(session_id).await.unwrap();
-    assert!(found.is_none());
-}
-
-#[tokio::test]
-async fn test_remove_nonexistent_session() {
-    let repo = GatInMemoryStreamRepository::new();
-    let fake_id = SessionId::new();
-
-    let result = repo.remove_session(fake_id).await;
-
-    // Should succeed (idempotent)
-    assert!(result.is_ok());
+    assert!(within_grace.is_empty());
+    assert_eq!(
+        evicted,
+        [EvictedSession {
+            session_id: ended_id,
+            stream_ids: vec![stream_id],
+        }]
+    );
+    assert!(repo.find_session(ended_id).await.unwrap().is_none());
+    assert!(repo.find_session(live_id).await.unwrap().is_some());
 }
 
 #[tokio::test]

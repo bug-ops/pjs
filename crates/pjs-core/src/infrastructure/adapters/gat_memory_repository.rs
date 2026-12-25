@@ -23,20 +23,26 @@
 //! authoritative checks on specific items, use single-key lookups
 //! (`find_session`, `session_exists`).
 
-use std::cmp::Ordering;
-use std::time::Instant;
+use std::cmp;
+use std::num::NonZeroUsize;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use parking_lot::Mutex;
 
 use crate::domain::{
     DomainError, DomainResult,
     aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
-    entities::{Frame, stream::StreamConfig},
+    config::limits::{DEFAULT_MAX_RETAINED_BYTES, DEFAULT_MAX_SESSIONS},
+    entities::{Frame, SourceDocument, stream::StreamConfig},
     events::DomainEvent,
     ports::{
-        SessionPagination, SessionQueryCriteria, SessionQueryResult, SessionSortField, SortOrder,
-        StreamRepositoryGat,
+        EvictedSession, SessionPagination, SessionQueryCriteria, SessionQueryResult,
+        SessionSortField, SortOrder, StreamRepositoryGat,
     },
     principal::Principal,
-    value_objects::{JsonData, Priority, SessionId, StreamId},
+    value_objects::{Priority, SessionId, StreamId},
 };
 
 use super::generic_store::SessionStore;
@@ -47,9 +53,25 @@ use super::limits::{MAX_RESULTS_LIMIT, MAX_SCAN_LIMIT};
 // ============================================================================
 
 /// GAT-based in-memory implementation of StreamRepositoryGat
+///
+/// Holds a bounded number of sessions whose streams retain a bounded number of
+/// bytes, estimated as [`StreamSession::retained_bytes`]: saving a new session
+/// or creating a stream beyond a bound fails with
+/// [`DomainError::ResourceExhausted`]. Ended sessions count until
+/// [`StreamRepositoryGat::evict_ended_sessions`] removes them.
+///
+/// Evicted sessions are reported once, so the caller of that method must own
+/// every other store that holds data for them: share one frame store among all
+/// handlers of a repository.
 #[derive(Debug, Clone)]
 pub struct GatInMemoryStreamRepository {
     store: SessionStore,
+    max_sessions: NonZeroUsize,
+    /// Makes the bound check and the insert of a new session one step.
+    insertion: Arc<Mutex<()>>,
+    /// Sum of the retained bytes of the stored sessions, plus reservations.
+    retained: Arc<AtomicUsize>,
+    max_retained_bytes: NonZeroUsize,
 }
 
 impl Default for GatInMemoryStreamRepository {
@@ -59,11 +81,113 @@ impl Default for GatInMemoryStreamRepository {
 }
 
 impl GatInMemoryStreamRepository {
-    /// Create an empty in-memory session repository.
+    /// Create an empty in-memory session repository with the default bounds,
+    /// [`DEFAULT_MAX_SESSIONS`] and [`DEFAULT_MAX_RETAINED_BYTES`].
     pub fn new() -> Self {
+        Self::with_limits(DEFAULT_MAX_SESSIONS, DEFAULT_MAX_RETAINED_BYTES)
+    }
+
+    /// Create an empty repository holding at most `max_sessions` sessions and
+    /// `max_retained_bytes` bytes in their streams.
+    ///
+    /// List and stats queries scan at most
+    /// [`MAX_SCAN_LIMIT`] sessions, so above it
+    /// their results are incomplete.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs::domain::aggregates::StreamSession;
+    /// use pjson_rs::domain::aggregates::stream_session::SessionConfig;
+    /// use pjson_rs::domain::config::limits::DEFAULT_MAX_RETAINED_BYTES;
+    /// use pjson_rs::domain::ports::StreamRepositoryGat;
+    /// use pjson_rs::infrastructure::adapters::GatInMemoryStreamRepository;
+    /// use std::num::NonZeroUsize;
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build()?.block_on(async {
+    /// let repository = GatInMemoryStreamRepository::with_limits(
+    ///     NonZeroUsize::MIN,
+    ///     DEFAULT_MAX_RETAINED_BYTES,
+    /// );
+    /// repository
+    ///     .save_session(StreamSession::new(SessionConfig::default()))
+    ///     .await?;
+    /// let refused = repository
+    ///     .save_session(StreamSession::new(SessionConfig::default()))
+    ///     .await;
+    /// assert!(refused.is_err());
+    /// # Ok::<(), pjson_rs::domain::DomainError>(())
+    /// # })?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub fn with_limits(max_sessions: NonZeroUsize, max_retained_bytes: NonZeroUsize) -> Self {
         Self {
             store: SessionStore::new(),
+            max_sessions,
+            insertion: Arc::new(Mutex::new(())),
+            retained: Arc::new(AtomicUsize::new(0)),
+            max_retained_bytes,
         }
+    }
+
+    /// Count `bytes` against the retention bound before they are stored.
+    fn reserve(&self, bytes: usize) -> DomainResult<()> {
+        let max = self.max_retained_bytes.get();
+        self.retained
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |total| {
+                total.checked_add(bytes).filter(|&total| total <= max)
+            })
+            .map(|_| ())
+            .map_err(|_| {
+                DomainError::ResourceExhausted(format!("Retention limit of {max} bytes reached"))
+            })
+    }
+
+    /// Replace `before` by `after` in the retained total.
+    fn account(&self, before: usize, after: usize) {
+        if after > before {
+            self.retained.fetch_add(after - before, Ordering::SeqCst);
+        } else {
+            self.retained.fetch_sub(before - after, Ordering::SeqCst);
+        }
+    }
+
+    /// Refuse what an empty repository could not hold either, so that no
+    /// caller frees room for it in vain.
+    fn ensure_fits(&self, bytes: usize) -> DomainResult<()> {
+        let max = self.max_retained_bytes.get();
+        if bytes > max {
+            return Err(DomainError::InvalidInput(format!(
+                "{bytes} bytes exceed the retention limit of {max}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Run `f` on a stored session under its shard lock and keep the retained
+    /// total current; every change of a stored session goes through here. `f`
+    /// also returns what it reserved, which is settled against what it added.
+    /// `None` for an unknown session.
+    fn update_reserving<T>(
+        &self,
+        session_id: SessionId,
+        f: impl FnOnce(&mut StreamSession) -> (usize, T),
+    ) -> Option<T> {
+        self.store.update_with(&session_id, |session| {
+            let before = session.retained_bytes();
+            let (reserved, outcome) = f(session);
+            self.account(before + reserved, session.retained_bytes());
+            outcome
+        })
+    }
+
+    /// [`Self::update_reserving`] for a change that reserves nothing.
+    fn update_session<T>(
+        &self,
+        session_id: SessionId,
+        f: impl FnOnce(&mut StreamSession) -> T,
+    ) -> Option<T> {
+        self.update_reserving(session_id, |session| (0, f(session)))
     }
 
     /// Get number of stored sessions
@@ -73,7 +197,10 @@ impl GatInMemoryStreamRepository {
 
     /// Clear all sessions (for testing)
     pub fn clear(&self) {
-        self.store.clear();
+        self.store.retain(|_, session| {
+            self.account(session.retained_bytes(), 0);
+            false
+        });
     }
 
     /// Get all session IDs (for testing)
@@ -82,7 +209,11 @@ impl GatInMemoryStreamRepository {
     }
 
     /// Helper: Compare sessions by field for sorting
-    fn compare_by_field(a: &StreamSession, b: &StreamSession, field: SessionSortField) -> Ordering {
+    fn compare_by_field(
+        a: &StreamSession,
+        b: &StreamSession,
+        field: SessionSortField,
+    ) -> cmp::Ordering {
         match field {
             SessionSortField::CreatedAt => a.created_at().cmp(&b.created_at()),
             SessionSortField::UpdatedAt => a.updated_at().cmp(&b.updated_at()),
@@ -102,12 +233,14 @@ impl GatInMemoryStreamRepository {
         session_id: SessionId,
         f: impl FnOnce(&mut StreamSession) -> DomainResult<T>,
     ) -> DomainResult<T> {
-        match self.store.update_with(&session_id, f) {
+        match self.update_session(session_id, f) {
             Some(result) => result,
-            None => Err(DomainError::SessionNotFound(format!(
-                "Session {session_id} not found"
-            ))),
+            None => Err(Self::session_not_found(session_id)),
         }
+    }
+
+    fn session_not_found(session_id: SessionId) -> DomainError {
+        DomainError::SessionNotFound(format!("Session {session_id} not found"))
     }
 }
 
@@ -123,7 +256,28 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
     }
 
     async fn save_session(&self, session: StreamSession) -> DomainResult<()> {
-        self.store.insert(session.id(), session);
+        let bytes = session.retained_bytes();
+        self.ensure_fits(bytes)?;
+        // Removals need no lock: they only lower the count.
+        let _insertion = self.insertion.lock();
+        if !self.store.contains_key(&session.id()) && self.store.count() >= self.max_sessions.get()
+        {
+            return Err(DomainError::ResourceExhausted(format!(
+                "Session limit of {} reached",
+                self.max_sessions
+            )));
+        }
+        let expected = self
+            .store
+            .read_with(&session.id(), StreamSession::retained_bytes)
+            .unwrap_or(0);
+        let reserved = bytes.saturating_sub(expected);
+        self.reserve(reserved)?;
+        let replaced = self
+            .store
+            .insert(session.id(), session)
+            .map_or(0, |old| old.retained_bytes());
+        self.account(replaced + reserved, bytes);
         Ok(())
     }
 
@@ -133,13 +287,30 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
     async fn create_stream_atomic(
         &self,
         session_id: SessionId,
-        source_data: JsonData,
+        document: SourceDocument,
         config: Option<StreamConfig>,
     ) -> DomainResult<(StreamId, Vec<DomainEvent>)> {
-        self.atomic_session_update(session_id, |session| {
-            let stream_id = session.create_stream_with_config(source_data, config)?;
-            Ok((stream_id, session.take_events().into_iter().collect()))
+        let charge = document.retained_bytes();
+        self.update_reserving(session_id, |session| {
+            // Decided under the shard lock, before anything is reserved or
+            // retired; only the growth past the retired streams is reserved.
+            let reserved = session.plan_new_stream(charge).and_then(|retired| {
+                self.ensure_fits(charge)?;
+                let growth = charge.saturating_sub(retired.bytes);
+                self.reserve(growth)?;
+                Ok(growth)
+            });
+            match reserved {
+                Ok(growth) => {
+                    let created = session
+                        .create_stream_with_config(document, config)
+                        .map(|stream_id| (stream_id, session.take_events().into_iter().collect()));
+                    (growth, created)
+                }
+                Err(refused) => (0, Err(refused)),
+            }
         })
+        .unwrap_or_else(|| Err(Self::session_not_found(session_id)))
     }
 
     /// Atomically start a stream, holding the `DashMap` shard lock for
@@ -196,7 +367,7 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         let epoch = claim.epoch();
         let prepared = claim.prepare(priority_threshold, max_frames);
         if prepared.is_err() {
-            self.store.update_with(&session_id, |session| {
+            self.update_session(session_id, |session| {
                 session.abandon_delivery(stream_id, epoch);
             });
         }
@@ -208,7 +379,7 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         session_id: SessionId,
         delivery: StreamDelivery,
     ) -> DomainResult<Result<(Vec<Frame>, Vec<DomainEvent>), CompleteRejected>> {
-        let outcome = self.store.update_with(&session_id, |session| {
+        let outcome = self.update_session(session_id, |session| {
             let frames = session.complete_delivery(delivery)?;
             Ok((frames, session.take_events().into_iter().collect()))
         });
@@ -221,7 +392,7 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         stream_id: StreamId,
         epoch: DeliveryEpoch,
     ) -> DomainResult<()> {
-        self.store.update_with(&session_id, |session| {
+        self.update_session(session_id, |session| {
             session.abandon_delivery(stream_id, epoch);
         });
         Ok(())
@@ -248,9 +419,21 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         })
     }
 
-    async fn remove_session(&self, session_id: SessionId) -> DomainResult<()> {
-        self.store.remove(&session_id);
-        Ok(())
+    async fn evict_ended_sessions(&self, grace: Duration) -> DomainResult<Vec<EvictedSession>> {
+        let now = Instant::now();
+        let mut evicted = Vec::new();
+        self.store.retain(|&session_id, session| {
+            if !session.is_evictable(grace, now) {
+                return true;
+            }
+            self.account(session.retained_bytes(), 0);
+            evicted.push(EvictedSession {
+                session_id,
+                stream_ids: session.streams().iter().map(|(id, _)| id).collect(),
+            });
+            false
+        });
+        Ok(evicted)
     }
 
     async fn find_sessions(
@@ -342,7 +525,8 @@ mod tests {
     async fn test_gat_repository_crud() {
         let repo = GatInMemoryStreamRepository::new();
 
-        let session = StreamSession::new(SessionConfig::default());
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
         let session_id = session.id();
 
         repo.save_session(session.clone()).await.unwrap();
@@ -351,9 +535,263 @@ mod tests {
         assert!(found.is_some());
         assert_eq!(found.unwrap().id(), session_id);
 
-        repo.remove_session(session_id).await.unwrap();
+        repo.close_session_atomic(session_id).await.unwrap();
+        repo.evict_ended_sessions(Duration::ZERO).await.unwrap();
         let not_found = repo.find_session(session_id).await.unwrap();
         assert!(not_found.is_none());
+    }
+
+    // ===== Session bound =====
+
+    fn active_session() -> StreamSession {
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        session
+    }
+
+    #[tokio::test]
+    async fn test_new_session_above_the_bound_is_refused_and_stored_ones_still_save() {
+        let repo =
+            GatInMemoryStreamRepository::with_limits(NonZeroUsize::MIN, DEFAULT_MAX_RETAINED_BYTES);
+        let stored = active_session();
+        repo.save_session(stored.clone()).await.unwrap();
+
+        let refused = repo.save_session(active_session()).await;
+
+        assert_matches!(refused, Err(DomainError::ResourceExhausted(_)));
+        repo.save_session(stored.clone()).await.unwrap();
+        repo.close_session_atomic(stored.id()).await.unwrap();
+        repo.evict_ended_sessions(Duration::ZERO).await.unwrap();
+        repo.save_session(active_session()).await.unwrap();
+        assert_eq!(repo.session_count(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_parallel_saves_never_exceed_the_bound() {
+        let repo = GatInMemoryStreamRepository::with_limits(
+            NonZeroUsize::new(8).unwrap(),
+            DEFAULT_MAX_RETAINED_BYTES,
+        );
+        let start = Arc::new(tokio::sync::Barrier::new(64));
+        let mut saves = tokio::task::JoinSet::new();
+        for _ in 0..64 {
+            let (repo, start) = (repo.clone(), start.clone());
+            saves.spawn(async move {
+                start.wait().await;
+                repo.save_session(active_session()).await.is_ok()
+            });
+        }
+
+        let saved = saves.join_all().await.into_iter().filter(|ok| *ok).count();
+
+        assert_eq!(saved, 8);
+        assert_eq!(repo.session_count(), 8);
+    }
+
+    // ===== Retention bound =====
+
+    fn total(repo: &GatInMemoryStreamRepository) -> usize {
+        repo.retained.load(Ordering::SeqCst)
+    }
+
+    fn document() -> SourceDocument {
+        JsonData::from(serde_json::json!({"a": 1, "b": "text"})).into()
+    }
+
+    async fn new_stream(
+        repo: &GatInMemoryStreamRepository,
+        session_id: SessionId,
+    ) -> DomainResult<StreamId> {
+        repo.create_stream_atomic(session_id, document(), None)
+            .await
+            .map(|(stream_id, _)| stream_id)
+    }
+
+    async fn started_stream(repo: &GatInMemoryStreamRepository, session_id: SessionId) -> StreamId {
+        let stream_id = new_stream(repo, session_id).await.unwrap();
+        repo.start_stream_atomic(session_id, stream_id)
+            .await
+            .unwrap();
+        stream_id
+    }
+
+    fn assert_total_matches(repo: &GatInMemoryStreamRepository, session_id: SessionId) {
+        let stored = repo
+            .store
+            .read_with(&session_id, StreamSession::retained_bytes);
+        assert_eq!(Some(total(repo)), stored);
+    }
+
+    #[tokio::test]
+    async fn test_retained_total_follows_every_mutation() {
+        let repo = GatInMemoryStreamRepository::new();
+        let session = active_session();
+        let id = session.id();
+        repo.save_session(session).await.unwrap();
+        assert_eq!(total(&repo), 0);
+
+        let completed = started_stream(&repo, id).await;
+        assert_total_matches(&repo, id);
+        repo.complete_stream_atomic(id, completed).await.unwrap();
+        assert_total_matches(&repo, id);
+
+        let cancelled = started_stream(&repo, id).await;
+        repo.cancel_stream_atomic(id, cancelled).await.unwrap();
+        assert_total_matches(&repo, id);
+
+        let delivered = started_stream(&repo, id).await;
+        let delivery = repo
+            .begin_stream_delivery_atomic(id, delivered, Priority::BACKGROUND, NonZeroUsize::MIN)
+            .await
+            .unwrap();
+        assert_total_matches(&repo, id);
+        let committed = repo
+            .complete_stream_delivery_atomic(id, delivery)
+            .await
+            .unwrap();
+        assert!(committed.is_ok());
+        assert_total_matches(&repo, id);
+
+        let abandoned = started_stream(&repo, id).await;
+        let delivery = repo
+            .begin_stream_delivery_atomic(id, abandoned, Priority::BACKGROUND, NonZeroUsize::MIN)
+            .await
+            .unwrap();
+        repo.abandon_stream_delivery_atomic(id, abandoned, delivery.epoch())
+            .await
+            .unwrap();
+        assert_total_matches(&repo, id);
+
+        let mut replacement = repo.find_session(id).await.unwrap().unwrap();
+        replacement.create_stream(JsonData::Bool(true)).unwrap();
+        repo.save_session(replacement).await.unwrap();
+        assert_total_matches(&repo, id);
+
+        let unknown = new_stream(&repo, SessionId::new()).await;
+        assert_matches!(unknown, Err(DomainError::SessionNotFound(_)));
+        assert_total_matches(&repo, id);
+
+        repo.close_session_atomic(id).await.unwrap();
+        assert_total_matches(&repo, id);
+        assert!(new_stream(&repo, id).await.is_err());
+        assert_total_matches(&repo, id);
+
+        repo.evict_ended_sessions(Duration::ZERO).await.unwrap();
+        assert_eq!(total(&repo), 0);
+
+        let session = active_session();
+        let id = session.id();
+        repo.save_session(session).await.unwrap();
+        new_stream(&repo, id).await.unwrap();
+        repo.clear();
+        assert_eq!(total(&repo), 0);
+    }
+
+    #[tokio::test]
+    async fn test_nothing_is_stored_above_the_retention_bound() {
+        let bound = NonZeroUsize::new(2 * document().retained_bytes()).unwrap();
+        let repo = GatInMemoryStreamRepository::with_limits(DEFAULT_MAX_SESSIONS, bound);
+        let session = active_session();
+        let id = session.id();
+        repo.save_session(session).await.unwrap();
+        new_stream(&repo, id).await.unwrap();
+        new_stream(&repo, id).await.unwrap();
+
+        let refused_stream = new_stream(&repo, id).await;
+        let mut carrying = active_session();
+        carrying.create_stream(JsonData::Null).unwrap();
+        let refused_session = repo.save_session(carrying).await;
+
+        assert_matches!(refused_stream, Err(DomainError::ResourceExhausted(_)));
+        assert_matches!(refused_session, Err(DomainError::ResourceExhausted(_)));
+        assert_eq!(repo.session_count(), 1);
+        assert_eq!(total(&repo), bound.get());
+    }
+
+    #[tokio::test]
+    async fn test_document_above_the_session_bound_is_invalid_even_above_the_total() {
+        let repo = GatInMemoryStreamRepository::new();
+        let session = active_session();
+        let id = session.id();
+        repo.save_session(session).await.unwrap();
+        // Charged above 1 GiB; the memory is reserved and never touched.
+        let huge = JsonData::String(String::with_capacity(400 << 20));
+
+        let refused = repo.create_stream_atomic(id, huge.into(), None).await;
+
+        assert_matches!(refused, Err(DomainError::InvalidInput(_)));
+        assert_eq!(total(&repo), 0);
+    }
+
+    #[tokio::test]
+    async fn test_only_the_growth_beyond_the_retired_streams_is_reserved() {
+        // Charged for 30 MiB each; the memory is reserved and never touched.
+        let large = || SourceDocument::from(JsonData::String(String::with_capacity(30 << 20)));
+        let bound = NonZeroUsize::new(250 << 20).unwrap();
+        let repo = GatInMemoryStreamRepository::with_limits(DEFAULT_MAX_SESSIONS, bound);
+        let session = active_session();
+        let id = session.id();
+        repo.save_session(session).await.unwrap();
+        for _ in 0..3 {
+            let (stream_id, _) = repo.create_stream_atomic(id, large(), None).await.unwrap();
+            repo.start_stream_atomic(id, stream_id).await.unwrap();
+            repo.complete_stream_atomic(id, stream_id).await.unwrap();
+        }
+
+        // Its whole charge does not fit in the rest of the total; what it adds
+        // after the oldest stream is retired does.
+        let created = repo.create_stream_atomic(id, large(), None).await;
+
+        assert!(created.is_ok(), "{created:?}");
+        assert_total_matches(&repo, id);
+    }
+
+    #[tokio::test]
+    async fn test_what_exceeds_the_whole_total_is_invalid() {
+        let bound = NonZeroUsize::new(document().retained_bytes() - 1).unwrap();
+        let repo = GatInMemoryStreamRepository::with_limits(DEFAULT_MAX_SESSIONS, bound);
+        let session = active_session();
+        let id = session.id();
+        repo.save_session(session).await.unwrap();
+
+        let stream = new_stream(&repo, id).await;
+        let mut carrying = active_session();
+        carrying
+            .create_stream_with_config(document(), None)
+            .unwrap();
+        let session = repo.save_session(carrying).await;
+
+        assert_matches!(stream, Err(DomainError::InvalidInput(_)));
+        assert_matches!(session, Err(DomainError::InvalidInput(_)));
+        assert_eq!(total(&repo), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn test_parallel_creates_never_exceed_the_retention_bound() {
+        let bound = NonZeroUsize::new(8 * document().retained_bytes()).unwrap();
+        let repo = GatInMemoryStreamRepository::with_limits(DEFAULT_MAX_SESSIONS, bound);
+        let start = Arc::new(tokio::sync::Barrier::new(64));
+        let mut creates = tokio::task::JoinSet::new();
+        for _ in 0..64 {
+            let session = active_session();
+            let id = session.id();
+            repo.save_session(session).await.unwrap();
+            let (repo, start) = (repo.clone(), start.clone());
+            creates.spawn(async move {
+                start.wait().await;
+                new_stream(&repo, id).await.is_ok()
+            });
+        }
+
+        let created = creates
+            .join_all()
+            .await
+            .into_iter()
+            .filter(|ok| *ok)
+            .count();
+
+        assert_eq!(created, 8);
+        assert_eq!(total(&repo), bound.get());
     }
 
     // ===== StreamRepositoryGat Tests: find_sessions_by_criteria =====
@@ -978,7 +1416,7 @@ mod tests {
         let (stream_id, events) = repo
             .create_stream_atomic(
                 session_id,
-                JsonData::String("test".to_string()),
+                JsonData::String("test".to_string()).into(),
                 Some(custom_config.clone()),
             )
             .await
@@ -998,7 +1436,11 @@ mod tests {
         let repo = GatInMemoryStreamRepository::new();
 
         let result = repo
-            .create_stream_atomic(SessionId::new(), JsonData::String("test".to_string()), None)
+            .create_stream_atomic(
+                SessionId::new(),
+                JsonData::String("test".to_string()).into(),
+                None,
+            )
             .await;
 
         assert_matches!(result.unwrap_err(), DomainError::SessionNotFound(_));

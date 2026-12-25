@@ -231,6 +231,9 @@ With `http-auth-jwt`, `JsonWebTokenVerifier<C>` also requires `sub` and still re
 - Stream creation accepts only `{"data": ...}` and rejects unknown fields.
 - With an auth layer, a session is visible only to the principal that created it. Without one, all callers share all sessions. See [Session Ownership](SECURITY.md#session-ownership).
 - `/pjs/stats` is a snapshot of the caller's retained sessions, not a set of lifetime counters.
+- A closed or expired session stays readable for 5 minutes, then it is removed with its frames and dictionary and answers 404.
+- The in-memory repository holds 10,000 sessions and 1 GiB of stream data by default (`GatInMemoryStreamRepository::with_limits`). A new session or stream above a limit first removes closed and expired sessions without waiting; if that is not enough, the answer is 503 with `Retry-After`.
+- A stream is charged an estimate of the memory of its document and frames, which can be many times the JSON size, so documents well below the 10 MiB body limit can be refused (for example about 200,000 small objects). A session retains at most 256 MiB: the oldest finished streams are removed to make room, a document that cannot fit answers 400, and 409 means the active streams leave no room.
 - Read `GET .../frames` after `generate-frames` returns. While a delivery is in flight its frames can already be visible, and they are removed if it fails.
 - `generate-frames` keeps running if the client disconnects. A second call for the same stream gets 409 while a delivery holds it; a delivery that could not clean up holds it for up to 35 seconds.
 

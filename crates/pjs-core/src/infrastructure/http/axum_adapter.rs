@@ -213,6 +213,43 @@ pub(crate) fn build_cors_layer_from_origins(
     Ok(layer)
 }
 
+/// How often [`PjsAppState`] evicts ended sessions, and the `Retry-After` of a
+/// request refused for lack of room.
+const SESSION_SWEEP_INTERVAL: Duration = Duration::from_mins(1);
+
+/// How long a closed or expired session stays queryable.
+const SESSION_EVICTION_GRACE: Duration = Duration::from_mins(5);
+
+/// Evict ended sessions until the last owner of `handler` is dropped.
+fn spawn_session_sweep<R, P, F>(handler: &Arc<SessionCommandHandler<R, P, F>>)
+where
+    R: StreamRepositoryGat + Send + Sync + 'static,
+    P: EventPublisherGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
+{
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+        tracing::warn!(
+            "no Tokio runtime available; ended sessions are only evicted to make room for new ones"
+        );
+        return;
+    };
+    let handler = Arc::downgrade(handler);
+    runtime.spawn(async move {
+        // `interval` would pass at once, when nothing is past its grace yet.
+        let first = tokio::time::Instant::now() + SESSION_SWEEP_INTERVAL;
+        let mut interval = tokio::time::interval_at(first, SESSION_SWEEP_INTERVAL);
+        loop {
+            interval.tick().await;
+            let Some(handler) = handler.upgrade() else {
+                break;
+            };
+            if let Err(error) = handler.evict_ended_sessions(SESSION_EVICTION_GRACE).await {
+                tracing::warn!(%error, "session eviction failed");
+            }
+        }
+    });
+}
+
 /// Axum application state with PJS GAT-based handlers.
 ///
 /// All fields are `pub(crate)` so the route handlers in
@@ -296,6 +333,12 @@ where
 {
     /// Create a new application state with custom [`DictionaryStore`] and
     /// [`FrameStoreGat`] implementations.
+    ///
+    /// A session closed or expired for 5 minutes is evicted with its frames and
+    /// dictionary by a task that runs every minute while the state is alive.
+    /// Without a Tokio runtime the task is not started, and ended sessions are
+    /// only evicted to make room for new ones. A repository that bounds its
+    /// sessions therefore needs one frame store across all states sharing it.
     pub fn with_stores(
         repository: Arc<R>,
         event_publisher: Arc<P>,
@@ -303,13 +346,15 @@ where
         frame_store: Arc<F>,
     ) -> Self {
         let started_at = Instant::now();
+        let command_handler = Arc::new(SessionCommandHandler::new(
+            repository.clone(),
+            event_publisher,
+            dictionary_store.clone(),
+            frame_store.clone(),
+        ));
+        spawn_session_sweep(&command_handler);
         Self {
-            command_handler: Arc::new(SessionCommandHandler::new(
-                repository.clone(),
-                event_publisher,
-                dictionary_store.clone(),
-                frame_store.clone(),
-            )),
+            command_handler,
             session_query_handler: Arc::new(SessionQueryHandler::new(repository.clone())),
             stream_query_handler: Arc::new(StreamQueryHandler::new(
                 repository.clone(),
@@ -1091,8 +1136,8 @@ fn domain_error_status(error: &DomainError) -> StatusCode {
         | DomainError::Io(_)
         | DomainError::CompressionError(_)
         | DomainError::InternalError(_)
-        | DomainError::SecurityViolation(_)
-        | DomainError::ResourceExhausted(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        | DomainError::SecurityViolation(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        DomainError::ResourceExhausted(_) => StatusCode::SERVICE_UNAVAILABLE,
         // `DomainError` is `#[non_exhaustive]`.
         _ => StatusCode::INTERNAL_SERVER_ERROR,
     }
@@ -1132,7 +1177,14 @@ impl IntoResponse for PjsError {
             "error": error_message
         }));
 
-        (status, body).into_response()
+        let mut response = (status, body).into_response();
+        if status == StatusCode::SERVICE_UNAVAILABLE {
+            response.headers_mut().insert(
+                RETRY_AFTER,
+                HeaderValue::from(SESSION_SWEEP_INTERVAL.as_secs()),
+            );
+        }
+        response
     }
 }
 
@@ -1266,7 +1318,7 @@ mod tests {
     fn domain_errors_map_to_their_status() {
         use DomainError as E;
         type Variant = fn(String) -> DomainError;
-        let table: [(StatusCode, &[Variant]); 4] = [
+        let table: [(StatusCode, &[Variant]); 5] = [
             (
                 StatusCode::CONFLICT,
                 &[
@@ -1300,9 +1352,9 @@ mod tests {
                     E::CompressionError,
                     E::InternalError,
                     E::SecurityViolation,
-                    E::ResourceExhausted,
                 ],
             ),
+            (StatusCode::SERVICE_UNAVAILABLE, &[E::ResourceExhausted]),
         ];
 
         for (status, variants) in table {
@@ -1313,6 +1365,12 @@ mod tests {
                     PjsError::Application(crate::application::ApplicationError::Domain(error))
                         .into_response();
                 assert_eq!(response.status(), status, "{name}");
+                let retry_after = response.headers().get(RETRY_AFTER);
+                assert_eq!(
+                    retry_after.is_some(),
+                    status == StatusCode::SERVICE_UNAVAILABLE,
+                    "{name}"
+                );
             }
         }
     }

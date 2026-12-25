@@ -1,0 +1,105 @@
+//! The source document of a stream together with the memory it is charged for.
+
+use crate::{
+    entities::{Frame, stream::STREAM_OVERHEAD_BYTES},
+    services::patch_plan::planned_patch_bytes,
+    value_objects::{JsonData, MAX_DESERIALIZE_DEPTH},
+};
+use std::sync::Arc;
+
+/// Most patch frames of one delivery that [`SourceDocument::retained_bytes`]
+/// accounts for. A host that stores frames must not request more.
+pub const MAX_CHARGED_PATCH_FRAMES: usize = 1_000;
+
+/// The data of a stream, shared between clones, with an upper estimate of the
+/// memory it takes to hold it and to hold the frames built from it.
+///
+/// Building one traverses the whole document once, so a repository can do it
+/// before taking a lock and refuse a document before any frame is planned.
+/// Clones share the data.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs_domain::entities::SourceDocument;
+/// use pjson_rs_domain::entities::stream::STREAM_OVERHEAD_BYTES;
+/// use pjson_rs_domain::value_objects::JsonData;
+///
+/// let document = SourceDocument::from(JsonData::from(serde_json::json!([1, 2, 3])));
+///
+/// assert!(document.retained_bytes() > STREAM_OVERHEAD_BYTES + 3 * size_of::<JsonData>());
+/// ```
+#[derive(Debug, Clone)]
+pub struct SourceDocument {
+    data: Arc<JsonData>,
+    /// Upper estimate of the memory the data occupies.
+    source_bytes: usize,
+    /// Upper estimate of the stored frames of one delivery: the skeleton, every
+    /// value once, the patches with their full paths and the frames around them.
+    frame_bytes: usize,
+}
+
+impl SourceDocument {
+    /// Upper estimate of the memory an unfinished stream of this document
+    /// retains: the figure [`Stream::retained_bytes`] starts with.
+    ///
+    /// [`Stream::retained_bytes`]: crate::entities::Stream::retained_bytes
+    pub fn retained_bytes(&self) -> usize {
+        STREAM_OVERHEAD_BYTES
+            .saturating_add(self.source_bytes)
+            .saturating_add(self.frame_bytes)
+    }
+
+    pub(crate) fn into_parts(self) -> (Arc<JsonData>, usize, usize) {
+        (self.data, self.source_bytes, self.frame_bytes)
+    }
+}
+
+impl From<JsonData> for SourceDocument {
+    fn from(data: JsonData) -> Self {
+        // The two counters of the `Arc` share its allocation.
+        let source_bytes = data.memory_size().saturating_add(2 * size_of::<usize>());
+        let (patch_bytes, leaves) = planned_patch_bytes(&data, MAX_DESERIALIZE_DEPTH);
+        // Patch frames plus skeleton and completion, doubled for the growth
+        // slack of the queue that stores them.
+        let frames = leaves.min(MAX_CHARGED_PATCH_FRAMES) + 2;
+        let frame_bytes = source_bytes
+            .saturating_mul(2)
+            .saturating_add(patch_bytes)
+            .saturating_add(frames * 2 * size_of::<Frame>());
+        Self {
+            data: Arc::new(data),
+            source_bytes,
+            frame_bytes,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_estimate_counts_every_element() {
+        let elements = 10_000;
+        let data = JsonData::array(vec![JsonData::integer(1); elements]);
+
+        let document = SourceDocument::from(data);
+
+        assert!(document.source_bytes >= elements * size_of::<JsonData>());
+    }
+
+    #[test]
+    fn test_frame_estimate_counts_the_path_of_every_leaf() {
+        let key = "k".repeat(64 * 1024);
+        let leaves = (0..1_000)
+            .map(|i| (i.to_string(), JsonData::integer(1)))
+            .collect();
+        let data = JsonData::object([(key.clone(), JsonData::object(leaves))].into());
+
+        let document = SourceDocument::from(data);
+
+        assert!(document.source_bytes < 1 << 20);
+        assert!(document.frame_bytes >= 1_000 * key.len());
+    }
+}

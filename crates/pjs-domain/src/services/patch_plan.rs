@@ -5,7 +5,9 @@
 
 use crate::entities::frame::FramePatch;
 use crate::services::{PriorityHeuristicConfig, ValueShape, compute_priority, skeleton};
-use crate::value_objects::{JsonData, JsonPath, MAX_DESERIALIZE_DEPTH, PathSegment, Priority};
+use crate::value_objects::{
+    JsonData, JsonPath, MAX_DESERIALIZE_DEPTH, PathSegment, Priority, allocation_size,
+};
 use std::collections::HashMap;
 
 /// What a document sends at a given priority threshold.
@@ -91,6 +93,29 @@ pub(crate) fn extract_patches(
     let mut patches = walk.patches;
     patches.sort_by_key(|p| core::cmp::Reverse(p.1));
     (patches, withheld)
+}
+
+/// Upper estimate of the bytes of the patches of a full plan of `data` without
+/// their values, each owning its whole path, and the number of those patches.
+///
+/// Visits the same leaves as the plan itself, without building any of it.
+pub(crate) fn planned_patch_bytes(data: &JsonData, max_depth: usize) -> (usize, usize) {
+    fn visit(data: &JsonData, depth: usize, keys: usize, max_depth: usize) -> (usize, usize) {
+        match data {
+            JsonData::Object(map) if depth < max_depth && !map.is_empty() => {
+                map.iter().fold((0, 0), |(bytes, leaves), (key, value)| {
+                    let keys = keys.saturating_add(allocation_size(key.len()));
+                    let (below, found) = visit(value, depth + 1, keys, max_depth);
+                    (usize::saturating_add(bytes, below), leaves + found)
+                })
+            }
+            _ => {
+                let path = allocation_size(depth * size_of::<PathSegment>()).saturating_add(keys);
+                (size_of::<FramePatch>().saturating_add(path), 1)
+            }
+        }
+    }
+    visit(data, 0, 0, max_depth)
 }
 
 /// State of one traversal: a leaf is priced on the borrowed path buffer, and

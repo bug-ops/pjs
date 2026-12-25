@@ -394,23 +394,68 @@ impl JsonData {
         }
     }
 
-    /// Estimate memory size in bytes
+    /// Upper estimate of the memory this value occupies: its own size and
+    /// every heap allocation below it, counted by capacity and with an
+    /// allocator overhead each.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs_domain::value_objects::JsonData;
+    ///
+    /// let numbers = JsonData::array(vec![JsonData::integer(1); 100]);
+    /// assert!(numbers.memory_size() >= 100 * size_of::<JsonData>());
+    /// ```
     pub fn memory_size(&self) -> usize {
+        size_of::<Self>().saturating_add(self.heap_size())
+    }
+
+    fn heap_size(&self) -> usize {
         match self {
-            Self::Null => 1,
-            Self::Bool(_) => 1,
-            Self::Integer(_) | Self::LargeUnsigned(_) => 8,
-            Self::Float(_) => 8,
-            Self::String(s) => s.len() * 2, // UTF-16 estimation
-            Self::Array(arr) => 8 + arr.iter().map(|v| v.memory_size()).sum::<usize>(),
-            Self::Object(obj) => {
-                16 + obj
-                    .iter()
-                    .map(|(k, v)| k.len() * 2 + v.memory_size())
-                    .sum::<usize>()
-            }
+            Self::String(text) => allocation_size(text.capacity()),
+            Self::Array(items) => items.iter().fold(
+                allocation_size(items.capacity().saturating_mul(size_of::<Self>())),
+                |total, item| total.saturating_add(item.heap_size()),
+            ),
+            Self::Object(map) => map.iter().fold(
+                allocation_size(table_size(map.capacity(), size_of::<(String, Self)>())),
+                |total, (key, value)| {
+                    total
+                        .saturating_add(allocation_size(key.capacity()))
+                        .saturating_add(value.heap_size())
+                },
+            ),
+            Self::Null
+            | Self::Bool(_)
+            | Self::Integer(_)
+            | Self::LargeUnsigned(_)
+            | Self::Float(_) => 0,
         }
     }
+}
+
+/// Upper estimate of what the allocator takes for a request of `bytes`: a
+/// header's worth more, in multiples of 16.
+pub(crate) fn allocation_size(bytes: usize) -> usize {
+    if bytes == 0 {
+        0
+    } else {
+        bytes.saturating_add(31) & !15
+    }
+}
+
+/// Bytes a `HashMap` of `capacity` entries requests: a power of two of buckets
+/// filled to 7/8, one control byte per bucket and a trailing control group.
+fn table_size(capacity: usize, entry: usize) -> usize {
+    if capacity == 0 {
+        return 0;
+    }
+    let buckets = capacity
+        .saturating_mul(8)
+        .div_ceil(7)
+        .next_power_of_two()
+        .max(4);
+    buckets.saturating_mul(entry + 1).saturating_add(16)
 }
 
 /// Writes `s` as a quoted, escaped JSON string, matching the `Serialize` output.

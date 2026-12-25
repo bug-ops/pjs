@@ -9,7 +9,7 @@ use crate::{
             delivery::DELIVERY_WALL_LIMIT,
         },
         config::limits::MAX_FRAMES_PER_REQUEST,
-        entities::Frame,
+        entities::{Frame, SourceDocument},
         events::DomainEvent,
         ports::{DictionaryStore, EventPublisherGat, FrameStoreGat, StreamRepositoryGat},
         value_objects::{Priority, SessionId, StreamId},
@@ -17,6 +17,7 @@ use crate::{
 };
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Handler for session management commands.
 ///
@@ -276,7 +277,17 @@ where
         }
     }
 
+    async fn evict_dictionary(&self, session_id: SessionId) {
+        if let Err(error) = self.dictionary_store.evict_session(session_id).await {
+            tracing::warn!(%session_id, %error, "failed to evict the session dictionary");
+        }
+    }
+
     /// Persist a mutated session and publish its accumulated domain events.
+    ///
+    /// A new session that the repository has no room for takes precedence over
+    /// ended sessions still in their grace period: they are evicted and the
+    /// save is tried once more.
     ///
     /// Events are drained from `session` before the persisted clone is taken,
     /// so the stored copy's `pending_events` buffer is empty and each
@@ -287,13 +298,130 @@ where
     where
         R: StreamRepositoryGat + Send + Sync,
         P: EventPublisherGat + Send + Sync,
+        F: FrameStoreGat + Send + Sync,
     {
         let events: Vec<_> = session.take_events().into_iter().collect();
-        self.repository
-            .save_session(session.clone())
+        let mut saved = self.repository.save_session(session.clone()).await;
+        if matches!(saved, Err(DomainError::ResourceExhausted(_))) {
+            self.evict_ended_sessions(Duration::ZERO).await?;
+            saved = self.repository.save_session(session.clone()).await;
+        }
+        saved.map_err(ApplicationError::Domain)?;
+        self.dispatch_events(events).await
+    }
+}
+
+impl<R, P, F> SessionCommandHandler<R, P, F>
+where
+    R: StreamRepositoryGat + Send + Sync,
+    P: EventPublisherGat + Send + Sync,
+    F: FrameStoreGat + Send + Sync,
+{
+    /// Remove every session that ended (closed or expired) at least `grace`
+    /// ago, with its stored frames and dictionary state, and return how many
+    /// were removed.
+    ///
+    /// Sessions with a delivery in flight stay. A failure to delete what
+    /// another store holds is logged and does not stop the eviction. The HTTP
+    /// state runs this periodically; other hosts call it themselves.
+    ///
+    /// Inside a Tokio runtime the eviction runs in its own task, so it
+    /// finishes even when the caller drops the returned future.
+    ///
+    /// # Errors
+    ///
+    /// [`ApplicationError::Domain`] when the repository fails, and
+    /// [`ApplicationError::Logic`] when the eviction task panics.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs::application::handlers::command_handlers::SessionCommandHandler;
+    /// use pjson_rs::domain::ports::NoopDictionaryStore;
+    /// use pjson_rs::infrastructure::adapters::{
+    ///     GatInMemoryStreamRepository, InMemoryEventPublisher, InMemoryFrameStore,
+    /// };
+    /// use std::{sync::Arc, time::Duration};
+    ///
+    /// # tokio::runtime::Builder::new_current_thread().build()?.block_on(async {
+    /// let handler = SessionCommandHandler::new(
+    ///     Arc::new(GatInMemoryStreamRepository::new()),
+    ///     Arc::new(InMemoryEventPublisher::new()),
+    ///     Arc::new(NoopDictionaryStore),
+    ///     Arc::new(InMemoryFrameStore::new()),
+    /// );
+    /// assert_eq!(handler.evict_ended_sessions(Duration::ZERO).await?, 0);
+    /// # Ok::<(), pjson_rs::application::ApplicationError>(())
+    /// # })?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    pub async fn evict_ended_sessions(&self, grace: Duration) -> ApplicationResult<usize> {
+        // A dropped caller must not orphan the frames of an evicted session.
+        self.run_detached(|handler| async move { handler.evict_and_purge(grace).await })
+            .await
+    }
+
+    /// Run `work` on a clone of this handler in its own task, so it finishes
+    /// even when the returned future is dropped; inline without a Tokio runtime.
+    async fn run_detached<T, W>(&self, work: impl FnOnce(Self) -> W) -> ApplicationResult<T>
+    where
+        T: Send + 'static,
+        W: Future<Output = ApplicationResult<T>> + Send + 'static,
+    {
+        let work = work(self.clone());
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => runtime.spawn(work).await.map_err(|error| {
+                ApplicationError::Logic(format!("detached command failed: {error}"))
+            })?,
+            Err(_) => work.await,
+        }
+    }
+
+    async fn create_stream(&self, command: CreateStreamCommand) -> ApplicationResult<StreamId> {
+        let session_id = command.session_id.into();
+        // Traversed here, outside the repository's locks.
+        let document = SourceDocument::from(command.source_data);
+
+        // Atomic per-session read-modify-write (#457): a plain load +
+        // mutate + save cycle can race under a concurrent mutation of
+        // the same session (e.g. a completion) and silently drop one
+        // side's update to SessionStats.
+        let mut created = self
+            .repository
+            .create_stream_atomic(session_id, document.clone(), command.config.clone())
+            .await;
+        if matches!(created, Err(DomainError::ResourceExhausted(_))) {
+            self.evict_ended_sessions(Duration::ZERO).await?;
+            created = self
+                .repository
+                .create_stream_atomic(session_id, document, command.config)
+                .await;
+        }
+        let (stream_id, events) = created.map_err(|e| match e {
+            crate::domain::DomainError::SessionNotFound(_) => {
+                ApplicationError::NotFound(format!("Session {} not found", command.session_id))
+            }
+            other => ApplicationError::Domain(other),
+        })?;
+
+        self.dispatch_events(events).await?;
+
+        Ok(stream_id)
+    }
+
+    async fn evict_and_purge(&self, grace: Duration) -> ApplicationResult<usize> {
+        let evicted = self
+            .repository
+            .evict_ended_sessions(grace)
             .await
             .map_err(ApplicationError::Domain)?;
-        self.dispatch_events(events).await
+        for session in &evicted {
+            for &stream_id in &session.stream_ids {
+                self.delete_frames(stream_id).await;
+            }
+            self.evict_dictionary(session.session_id).await;
+        }
+        Ok(evicted.len())
     }
 }
 
@@ -334,28 +462,10 @@ where
         CommandValidator::validate_create_stream(&command)
             .map_err(|errors| ApplicationError::Validation(errors.join("; ")))?;
 
-        // Atomic per-session read-modify-write (#457): a plain load +
-        // mutate + save cycle can race under a concurrent mutation of
-        // the same session (e.g. a completion) and silently drop one
-        // side's update to SessionStats.
-        let (stream_id, events) = self
-            .repository
-            .create_stream_atomic(
-                command.session_id.into(),
-                command.source_data,
-                command.config,
-            )
+        // A dropped caller must not orphan the frames of a stream retired to
+        // make room.
+        self.run_detached(|handler| async move { handler.create_stream(command).await })
             .await
-            .map_err(|e| match e {
-                crate::domain::DomainError::SessionNotFound(_) => {
-                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
-                }
-                other => ApplicationError::Domain(other),
-            })?;
-
-        self.dispatch_events(events).await?;
-
-        Ok(stream_id)
     }
 }
 
@@ -509,9 +619,7 @@ where
 
         let session_id = command.session_id.into();
         self.delete_session_frames(session_id).await;
-        if let Err(error) = self.dictionary_store.evict_session(session_id).await {
-            tracing::warn!(%session_id, %error, "failed to evict the session dictionary");
-        }
+        self.evict_dictionary(session_id).await;
 
         self.dispatch_events(events).await
     }
@@ -703,6 +811,133 @@ mod tests {
             self.0.lock().push(stream_id);
             Err(crate::domain::DomainError::Logic("undeletable".to_string()))
         }
+    }
+
+    /// Frame store whose deletions wait for a permit and are counted.
+    struct SlowDeleteFrameStore {
+        permits: tokio::sync::Semaphore,
+        deleted: std::sync::atomic::AtomicUsize,
+    }
+
+    impl FrameStoreGat for SlowDeleteFrameStore {
+        async fn append_frames(
+            &self,
+            _: StreamId,
+            _: Vec<Frame>,
+        ) -> crate::domain::DomainResult<()> {
+            Ok(())
+        }
+
+        async fn get_frames(
+            &self,
+            _: StreamId,
+            _: Option<u64>,
+            _: Option<crate::domain::value_objects::Priority>,
+            _: Option<usize>,
+        ) -> crate::domain::DomainResult<crate::domain::ports::FrameStorePage> {
+            Ok(crate::domain::ports::FrameStorePage {
+                frames: Vec::new(),
+                total_matching: 0,
+            })
+        }
+
+        async fn delete_frames_for_stream(&self, _: StreamId) -> crate::domain::DomainResult<()> {
+            self.permits.acquire().await.unwrap().forget();
+            self.deleted
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn test_frames_of_a_retired_stream_are_deleted_after_the_create_is_dropped() {
+        let repository = Arc::new(MockRepository::new());
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        // Charged for 30 MiB each; the memory is reserved and never touched.
+        let large = || JsonData::String(String::with_capacity(30 << 20));
+        for _ in 0..3 {
+            let stream_id = session.create_stream(large()).unwrap();
+            session.start_stream(stream_id).unwrap();
+            session.complete_stream(stream_id).unwrap();
+        }
+        let session_id = session.id();
+        repository.add_session(session);
+        let store = Arc::new(SlowDeleteFrameStore {
+            permits: tokio::sync::Semaphore::new(0),
+            deleted: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let handler = handler_over(repository, store.clone());
+        let command = CreateStreamCommand {
+            session_id: session_id.into(),
+            source_data: large(),
+            config: None,
+        };
+
+        let caller = tokio::time::timeout(
+            Duration::from_millis(100),
+            CommandHandlerGat::handle(&handler, command),
+        )
+        .await;
+        assert!(caller.is_err(), "the caller gave up");
+        store.permits.add_permits(1);
+
+        store.wait_for_deletions(1).await;
+    }
+
+    impl SlowDeleteFrameStore {
+        async fn wait_for_deletions(&self, count: usize) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while self.deleted.load(std::sync::atomic::Ordering::SeqCst) < count {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the deletion finishes on its own");
+        }
+    }
+
+    /// A repository holding `count` closed sessions of one stream each.
+    fn closed_sessions(count: usize) -> Arc<MockRepository> {
+        let repository = Arc::new(MockRepository::new());
+        for _ in 0..count {
+            let mut session = StreamSession::new(SessionConfig::default());
+            session.activate().unwrap();
+            session.create_stream(JsonData::Null).unwrap();
+            session.close().unwrap();
+            repository.add_session(session);
+        }
+        repository
+    }
+
+    #[tokio::test]
+    async fn test_eviction_goes_on_when_frames_cannot_be_deleted() {
+        let store = Arc::new(UndeletableFrameStore::default());
+        let handler = handler_over(closed_sessions(2), store.clone());
+
+        let evicted = handler.evict_ended_sessions(Duration::ZERO).await.unwrap();
+
+        assert_eq!(evicted, 2);
+        assert_eq!(store.0.lock().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn test_eviction_deletes_the_frames_after_its_caller_is_dropped() {
+        let store = Arc::new(SlowDeleteFrameStore {
+            permits: tokio::sync::Semaphore::new(0),
+            deleted: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let handler = handler_over(closed_sessions(2), store.clone());
+
+        let caller = tokio::time::timeout(
+            Duration::from_millis(20),
+            handler.evict_ended_sessions(Duration::ZERO),
+        )
+        .await;
+        assert!(caller.is_err(), "the caller gave up");
+        store.permits.add_permits(2);
+
+        store.wait_for_deletions(2).await;
     }
 
     fn handler_over<F: FrameStoreGat + Send + Sync>(

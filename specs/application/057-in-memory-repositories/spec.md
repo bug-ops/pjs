@@ -33,7 +33,7 @@ verified: 2026-12-07
 # Spec 057: In-Memory Repository, Frame Store and Limits
 
 > [!info] Verification (2026-11-15)
-> **State: implemented.** These are the only implementations of `StreamRepositoryGat` and `FrameStoreGat` and back the HTTP server (`PjsAppState`). There is no persistent adapter and no eviction of finished sessions.
+> **State: implemented.** These are the only implementations of `StreamRepositoryGat` and `FrameStoreGat` and back the HTTP server (`PjsAppState`). There is no persistent adapter.
 
 ## 1. Overview
 
@@ -55,14 +55,14 @@ Document `GatInMemoryStreamRepository`, `InMemoryStore<K, V>` (`SessionStore`), 
 ## 3. Functional Requirements
 
 ### FR-001 Generic store
-`InMemoryStore<K, V>` (`K: Eq + Hash + Clone + Send + Sync`, `V: Clone + Send + Sync`) shall wrap `Arc<DashMap<K, V>>` and offer `new`, `count`, `is_empty`, `clear`, `all_keys`, `get` (clone), `insert`, `remove`, `contains_key`, `filter`, `filter_limited(predicate, result_limit, scan_limit) -> (Vec<V>, bool)`, `read_with` (borrowing lookup without a clone) and `update_with(key, FnOnce(&mut V) -> R) -> Option<R>`. `filter_limited` shall stop after `scan_limit` scanned entries or `result_limit` results and return `true` when either bound stopped the scan. Pre-allocation is capped at 1024. Alias: `SessionStore = InMemoryStore<SessionId, StreamSession>`. `Clone` shares the underlying map.
+`InMemoryStore<K, V>` (`K: Eq + Hash + Clone + Send + Sync`, `V: Clone + Send + Sync`) shall wrap `Arc<DashMap<K, V>>` and offer `new`, `count`, `is_empty`, `clear`, `all_keys`, `get` (clone), `insert`, `remove`, `retain`, `contains_key`, `filter`, `filter_limited(predicate, result_limit, scan_limit) -> (Vec<V>, bool)`, `read_with` (borrowing lookup without a clone) and `update_with(key, FnOnce(&mut V) -> R) -> Option<R>`. `filter_limited` shall stop after `scan_limit` scanned entries or `result_limit` results and return `true` when either bound stopped the scan. Pre-allocation is capped at 1024. Alias: `SessionStore = InMemoryStore<SessionId, StreamSession>`. `Clone` shares the underlying map.
 Code: `generic_store.rs`. Iteration is weakly consistent and in arbitrary order.
 
 ### FR-002 Repository state
-`GatInMemoryStreamRepository` over `SessionStore` shall implement `StreamRepositoryGat`. `new`, `Default`, `session_count`, `clear`, `all_session_ids` are public helpers.
+`GatInMemoryStreamRepository` over `SessionStore` shall implement `StreamRepositoryGat`. `new`, `Default`, `with_limits(max_sessions, max_retained_bytes)`, `session_count`, `clear`, `all_session_ids` are public helpers. It holds at most `max_sessions` sessions (`new`: `DEFAULT_MAX_SESSIONS` = 10 000, equal to `MAX_SCAN_LIMIT`), ended ones included, whose `StreamSession::retained_bytes` sum to at most `max_retained_bytes` (`new`: `DEFAULT_MAX_RETAINED_BYTES` = 1 GiB). `create_stream_atomic` shall, under the shard lock, first apply the session checks (unknown, not active, stream limit, byte room), then reserve only what the new stream adds after the finished streams it retires; a `save_session` that grows the total shall reserve the growth. WHEN the bound would be exceeded THE SYSTEM SHALL return `ResourceExhausted`; IF a stream or session exceeds `max_retained_bytes` by itself THEN THE SYSTEM SHALL return `InvalidInput`. A refusal reserves and retires nothing; every mutation, eviction and `clear` shall keep the total equal to the stored sessions plus pending reservations.
 
 ### FR-003 Basic operations
-`find_session` returns a clone; `session_owner` reads the owner without cloning; `save_session` is a blind overwrite; `remove_session` removes; `session_exists` checks the key.
+`find_session` returns a clone; `session_owner` reads the owner without cloning; `save_session` is a blind overwrite of a stored session and refuses a new one above the limit with `ResourceExhausted`, the check and insert being one step under an insertion lock; `evict_ended_sessions(grace)` removes, under the shard lock, every session for which `is_evictable` holds and reports its stream ids; `session_exists` checks the key.
 
 ### FR-004 Atomic operations
 `create_stream_atomic`, `start_stream_atomic`, `complete_stream_atomic`, `cancel_stream_atomic`, `close_session_atomic` and the three delivery methods ([[052-domain-gat-ports/spec|052]] FR-003) shall run the corresponding `StreamSession` method inside `InMemoryStore::update_with` (the DashMap shard write lock); delivery preparation runs outside it. Unknown sessions give `DomainError::SessionNotFound`, except as the port specifies for delivery completion and abandon. `stream_exists` reads membership without cloning.
@@ -90,7 +90,7 @@ Without `sort_by` the order is the DashMap iteration order, which is not stable 
 - NFR-PERF-001: store operations are O(1) per key; listings are O(min(n, 10 000)) plus a sort of at most 10 000 clones; frame reads are linear in the per-stream history (at most 10 000).
 - NFR-SEC-001: bounded iteration (scan and result caps) verified by `tests/security_bounded_iteration_integration.rs`.
 - NFR-CONC-001: atomic operations on the same session serialize on the DashMap shard lock; `complete_delivery` re-validates epoch and stream state.
-- NFR-MEM-001: frame memory bounded at `streams * 10 000` frames; session memory is not bounded (Open Questions).
+- NFR-MEM-001: frame memory bounded at `streams * 10 000` frames; the number of sessions and the estimated bytes of their streams are bounded. One frame store serves all handlers of a repository, because an eviction is reported once.
 
 ## 5. Data Model
 `InMemoryFrameStore { frames: Arc<DashMap<StreamId, VecDeque<Frame>>>, max_frames_per_stream }`; `append_frames` appends the whole call under one lock (all-or-nothing).
@@ -100,6 +100,8 @@ Without `sort_by` the order is the DashMap iteration order, which is not stable 
 | Case | Result |
 |---|---|
 | `*_atomic` on unknown session | `SessionNotFound` |
+| new session at the limit, or stream or session with no room left | `ResourceExhausted` |
+| stream or session above the whole byte bound | `InvalidInput` |
 | `Pagination::new` with limit 0 or above 1000 | `InvalidInput` |
 | criteria built with `states = Some([])` | `InvalidInput` (from `build`) |
 | more than 10 000 sessions | scan stops, `scan_limit_reached = true`, `total_count` reflects only scanned matches |
@@ -115,7 +117,8 @@ Without `sort_by` the order is the DashMap iteration order, which is not stable 
 - Never: iterate a store without caps on request-path code; call `save_session` concurrently with `*_atomic` on the same id.
 
 ## 9. Open Questions
-- No component removes completed, closed or expired sessions: `remove_session` has no production caller and `force_close_expired` is never invoked, so the session map grows without bound. [NEEDS CLARIFICATION: TTL sweeper, or max-session cap at create time.]
+- The session and byte limits are shared by all owners, and live sessions count against them for their whole timeout.
+- The byte bound covers stream documents and frames. It does not cover session metadata, events, dictionary training samples (bounded by their own budget) or trained dictionaries of the opt-in dictionary store (up to 112 KiB per session, about 1.1 GiB at 10 000 sessions, bounded only by the session limit).
 - `total_count` is the capped scan size, not the true total, once caps are hit; `has_more` inherits the error.
 - `find_sessions_by_criteria` clones up to 10 000 sessions per call, then sorts clones.
 - `InMemoryStore::filter` (unbounded) is `pub` and still available to callers.

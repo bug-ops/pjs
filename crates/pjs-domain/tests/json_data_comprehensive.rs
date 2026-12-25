@@ -391,17 +391,19 @@ fn test_json_data_set_path_not_object() {
 
 #[test]
 fn test_json_data_memory_size_primitives() {
-    assert_eq!(JsonData::Null.memory_size(), 1);
-    assert_eq!(JsonData::Bool(true).memory_size(), 1);
-    assert_eq!(JsonData::Integer(42).memory_size(), 8);
-    assert_eq!(JsonData::float(3.5).unwrap().memory_size(), 8);
+    let value = size_of::<JsonData>();
+    assert_eq!(JsonData::Null.memory_size(), value);
+    assert_eq!(JsonData::Bool(true).memory_size(), value);
+    assert_eq!(JsonData::Integer(42).memory_size(), value);
+    assert_eq!(JsonData::float(3.5).unwrap().memory_size(), value);
 }
 
 #[test]
 fn test_json_data_memory_size_string() {
-    assert_eq!(JsonData::String("".to_string()).memory_size(), 0);
-    assert_eq!(JsonData::String("hello".to_string()).memory_size(), 10);
-    assert_eq!(JsonData::String("x".repeat(100)).memory_size(), 200);
+    let value = size_of::<JsonData>();
+    assert_eq!(JsonData::String(String::new()).memory_size(), value);
+    assert!(JsonData::String("x".repeat(100)).memory_size() >= value + 100);
+    assert!(JsonData::String(String::with_capacity(4096)).memory_size() >= value + 4096);
 }
 
 #[test]

@@ -9,14 +9,14 @@
 use crate::domain::{
     DomainError, DomainResult,
     aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
-    entities::{Frame, stream::StreamConfig},
+    entities::{Frame, SourceDocument, stream::StreamConfig},
     events::DomainEvent,
     ports::{
-        EventPublisherGat, SessionPagination, SessionQueryCriteria, SessionQueryResult,
-        SessionSortField, SortOrder, StreamRepositoryGat,
+        EventPublisherGat, EvictedSession, SessionPagination, SessionQueryCriteria,
+        SessionQueryResult, SessionSortField, SortOrder, StreamRepositoryGat,
     },
     principal::Principal,
-    value_objects::{JsonData, Priority, SessionId, StreamId},
+    value_objects::{Priority, SessionId, StreamId},
 };
 use std::collections::HashMap;
 
@@ -62,7 +62,7 @@ impl StreamRepositoryGat for MockRepository {
     async fn create_stream_atomic(
         &self,
         session_id: SessionId,
-        source_data: JsonData,
+        source_data: SourceDocument,
         config: Option<StreamConfig>,
     ) -> DomainResult<(StreamId, Vec<DomainEvent>)> {
         let mut sessions = self.sessions.lock();
@@ -175,9 +175,23 @@ impl StreamRepositoryGat for MockRepository {
         Ok(session.take_events().into_iter().collect())
     }
 
-    async fn remove_session(&self, session_id: SessionId) -> DomainResult<()> {
-        self.sessions.lock().remove(&session_id);
-        Ok(())
+    async fn evict_ended_sessions(
+        &self,
+        grace: std::time::Duration,
+    ) -> DomainResult<Vec<EvictedSession>> {
+        let now = std::time::Instant::now();
+        let mut evicted = Vec::new();
+        self.sessions.lock().retain(|&session_id, session| {
+            if !session.is_evictable(grace, now) {
+                return true;
+            }
+            evicted.push(EvictedSession {
+                session_id,
+                stream_ids: session.streams().iter().map(|(id, _)| id).collect(),
+            });
+            false
+        });
+        Ok(evicted)
     }
 
     async fn find_sessions(

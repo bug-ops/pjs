@@ -64,10 +64,10 @@ Code: `application/handlers/mod.rs`, `command_handlers.rs`.
 `SessionCommandHandler::new(repository, event_publisher, dictionary_store, frame_store)` is the only constructor; there is no default type parameter, so the application layer names no infrastructure type (#844).
 
 ### FR-004 CreateSession
-When `CreateSessionCommand` is handled, the handler shall validate it (FR-009), build the session with the command's `owner`, set the command's `client` on it, call `activate()`, `save_session` and `publish_batch` of the drained events, and return the new `SessionId`. The save-and-publish path (`save_and_publish`) drains events from the session before saving, so a later command on the stored session does not re-publish them.
+When `CreateSessionCommand` is handled, the handler shall validate it (FR-009), build the session with the command's `owner`, set the command's `client` on it, call `activate()`, `save_session` and `publish_batch` of the drained events, and return the new `SessionId`. WHEN `save_session` fails with `ResourceExhausted` THE SYSTEM SHALL evict ended sessions with zero grace (FR-014) and save once more. The save-and-publish path (`save_and_publish`) drains events from the session before saving, so a later command on the stored session does not re-publish them.
 
 ### FR-005 CreateStream, StartStream, CompleteStream, CloseSession
-Each shall call exactly one `*_atomic` repository method (`create_stream_atomic`, `start_stream_atomic`, `complete_stream_atomic`, `cancel_stream_atomic`, `close_session_atomic`) and then `publish_batch` the returned events; `CloseSession` then calls `evict_session` (an error is logged with `warn!`). `CreateStream` shall validate first (`source_data` must not be `JsonData::Null`). `DomainError::SessionNotFound` shall map to `ApplicationError::NotFound("Session {id} not found")`; every other `DomainError` maps to `ApplicationError::Domain`.
+Each shall call exactly one `*_atomic` repository method (`create_stream_atomic`, `start_stream_atomic`, `complete_stream_atomic`, `cancel_stream_atomic`, `close_session_atomic`) and then `publish_batch` the returned events; `CloseSession` then calls `evict_session` (an error is logged with `warn!`). `CreateStream` shall validate first (`source_data` must not be `JsonData::Null`), then build the `SourceDocument` outside any repository lock; WHEN `create_stream_atomic` fails with `ResourceExhausted` THE SYSTEM SHALL evict ended sessions with zero grace (FR-014) and try once more. Inside a Tokio runtime the command runs in its own task, so the frames of a stream retired to make room are deleted even when the caller is dropped. `DomainError::SessionNotFound` shall map to `ApplicationError::NotFound("Session {id} not found")`; every other `DomainError` maps to `ApplicationError::Domain`.
 Code: `CommandHandlerGat` impls.
 
 ### FR-006 GenerateFrames
@@ -103,6 +103,10 @@ Code: `application/mod.rs`; `infrastructure/http/axum_adapter.rs` (`IntoResponse
 ### FR-013 Eviction cleanup
 
 WHEN a command's events contain `StreamEvicted` THE SYSTEM SHALL call `delete_frames_for_stream` for that stream; a failed delete is logged with `warn!` and not propagated.
+
+### FR-014 Session eviction
+
+`SessionCommandHandler::evict_ended_sessions(grace)` shall call `StreamRepositoryGat::evict_ended_sessions`, then for every reported session call `delete_frames_for_stream` per stream and `DictionaryStore::evict_session`, and return the number of sessions removed. A failed delete is logged with `warn!` and does not stop the eviction. Inside a Tokio runtime the work runs in its own task, so a dropped caller does not leave data of a removed session behind.
 
 ## 4. Non-Functional Requirements
 - NFR-CONC-001: no handler performs find-mutate-save for stream/session mutations except `CreateSession`; concurrent deliveries of one stream are serialized by the claim.
