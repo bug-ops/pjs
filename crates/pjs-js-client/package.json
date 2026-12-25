@@ -84,6 +84,7 @@
     "minimatch": "^11.0.10",
     "shell-quote": "^1.11.0",
     "js-yaml": "^4.3.1",
-    "deepmerge": "4.1.2"
+    "deepmerge": "4.1.2",
+    "parse5": "^8.1.1"
   }
 }
