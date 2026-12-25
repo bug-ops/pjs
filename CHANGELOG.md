@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Session and byte limits of the in-memory repository (`with_limits`), and eviction of closed and expired sessions
+- Session and byte limits of the in-memory repository (`with_limits`), and eviction of closed and expired sessions (#985)
 - Lean 4 model of JSON values and paths with an oracle, and the `pjs-formal-tests` differential harness (#934)
 - Lean models of the `Set` patch, patch planner, ordering and reconstruction, with differential tests against the Rust code (#936)
 - CI jobs for the Lean proof gate and the differential tests against the Lean oracle, on pull requests and nightly (#937)
@@ -25,12 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** `remove_session` is replaced by `evict_ended_sessions`; `force_close_expired` is removed
-- **Breaking:** `ResourceExhausted` answers `503` instead of `500`
-- **Breaking:** evicted sessions answer `404` and leave `/pjs/stats`
-- **Breaking:** a session retains at most 256 MiB; larger documents answer `400`
-- **Breaking:** `create_stream_atomic` and `create_stream_with_config` take a `SourceDocument`
-- **Breaking:** `JsonData::memory_size` estimates memory use, not encoded size
+- **Breaking:** `remove_session` is replaced by `evict_ended_sessions`; `force_close_expired` is removed (#985)
+- **Breaking:** `ResourceExhausted` answers `503` instead of `500` (#985)
+- **Breaking:** evicted sessions answer `404` and leave `/pjs/stats` (#985)
+- **Breaking:** a session retains at most 256 MiB; larger documents answer `400` (#985)
+- **Breaking:** `create_stream_atomic` and `create_stream_with_config` take a `SourceDocument` (#985)
+- **Breaking:** `JsonData::memory_size` estimates memory use, not encoded size (#985)
 - **Breaking:** `Priority.High` in `pjs-js-client` is 80 instead of 75, matching Rust `Priority::HIGH` and WASM (#962)
 - **Breaking:** `Stream::create_patch_frames`, `commit_patch_frames` (also on `StreamMut`) and `chunk_patches_for_commit` take `NonZeroUsize`, so a zero frame limit cannot drop patches (#962)
 - **Breaking:** `JsonData` equality treats `0.0` and `-0.0` as equal and `NaN` as equal to itself, with a hash that agrees (#962)
