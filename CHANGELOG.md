@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Lean proof that the extracted `json_tree::set` refines the model (#959)
 - `KeyExchange::RequirePostQuantum` and `PjsWebSocketClient::with_key_exchange` refuse a `wss://` server without `X25519MLKEM768`; ML-DSA certificate chains are tested with `TrustRoots::Custom` (#904) (#966)
 - `FiniteF64` and `NonFiniteFloat` in `pjson-rs-domain`, re-exported in `pjson-rs` (#960) (#966)
+- `services::LeafKind` in `pjson-rs-domain`, the skeleton placeholder rule now shared with `PriorityStreamer` (#924)
 
 ### Changed
 
@@ -36,6 +37,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PjsWebSocketClient` logs a `warn` when the default `PreferPostQuantum` mode ends up on a classical key exchange group (#963) (#970)
 - Specs: formal-verification requirements for JSON paths, patch planning, application and reconstruction (#926)
 - Lockfiles use `serde` 1.0.230; 1.0.229 was yanked (#926)
+- **Breaking:** `PrincipalName` rejects every default-ignorable code point except U+200C and U+200D, including the emoji selector U+FE0F and other variation selectors (#968)
+- **Breaking:** `pjs-js-client` patches counted in `skippedPatches` no longer change the state; only `set` creates missing parents, and `delete` below a missing parent is skipped (#925)
+- Faster patch planning for objects whose keys share a long prefix (#930)
+- CI: integration tests also run on macOS and Windows (#908)
+- CI: the instruction-count job fails a pull request on a regression above 5% (#777)
+- CI: the Mathlib cache and the extraction nightly manifest are checked against pinned SHA-256 digests (#947)
 
 ### Fixed
 
@@ -46,6 +53,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: `actionlint` passes on the WASM jobs (#949) (#966)
 - `plan_patches` orders equal-priority patches by path, so equal inputs give identical plans (#931)
 - The Lean proof gate in CI no longer trusts code in proof modules: the proofs are exported by an untrusted job and replayed in the kernel by a separate one (#956)
+- The classical key exchange `warn` of `PjsWebSocketClient` is logged also when the upgrade is refused or times out (#969)
+- CI: Pull Request Labeler and Dependabot Auto-merge no longer fail with `startup_failure`; both run on `pull_request` (#928)
 
 ### Security
 

@@ -1,19 +1,50 @@
 name: Dependabot Auto-merge
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
-  checks: read
-  contents: write
-  pull-requests: write
+  contents: read
 
 jobs:
+  # Under `pull_request` a bump of an action used below would run the new release with a write
+  # token before review. Those actions are pinned in this file only, so a PR that changes it is
+  # merged by hand. Keep this job free of third-party actions; a separate job, because the `pre`
+  # step of an action can run even when its step is skipped.
+  guard:
+    name: Guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    permissions:
+      pull-requests: read
+    outputs:
+      own-actions-unchanged: ${{ steps.files.outputs.own-actions-unchanged }}
+    steps:
+      - name: Check whether the PR changes this workflow
+        id: files
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_FILES: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+        run: |
+          files="$(gh api --paginate "$PR_FILES" --jq '.[] | .filename, .previous_filename // empty')"
+          [[ -n "$files" ]] || { echo "::error::the PR lists no files"; exit 1; }
+          if grep -qxF '.github/workflows/dependabot-automerge.yml' <<< "$files"; then
+            echo "::notice::this PR changes the auto-merge workflow: merge it by hand"
+          else
+            echo "own-actions-unchanged=true" >> "$GITHUB_OUTPUT"
+          fi
+
   dependabot:
     name: Auto-merge
+    needs: [guard]
+    if: needs.guard.outputs.own-actions-unchanged == 'true'
     runs-on: ubuntu-latest
-    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    permissions:
+      checks: read
+      contents: write
+      pull-requests: write
     steps:
       - name: Fetch Dependabot metadata
         id: metadata

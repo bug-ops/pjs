@@ -17,7 +17,7 @@ code:
   - crates/pjs-core/src/infrastructure/websocket/tls.rs
   - crates/pjs-core/src/infrastructure/websocket/client.rs
   - crates/pjs-core/src/infrastructure/websocket/upgrade.rs
-verified: 2026-12-15
+verified: 2026-12-25
 ---
 
 # Spec 080: WebSocket `wss` client
@@ -50,7 +50,7 @@ TLS failures surface as `ConnectionFailed` with a redacted URL and a typed sourc
 
 ### FR-004 Key exchange mode
 
-`with_key_exchange(KeyExchange)` selects `PreferPostQuantum` (default; offers `X25519MLKEM768` first and still accepts classical groups; after the connection completes the WebSocket upgrade the client logs a `warn` carrying only the negotiated `NamedGroup` when that group is not an ML-KEM hybrid (`X25519MLKEM768`, `secp256r1MLKEM768`), a failed upgrade logs nothing, see #963) or `RequirePostQuantum` (offers only `X25519MLKEM768`). `KeyExchange` is `#[non_exhaustive]`; the setter resets the cached TLS config. Under `RequirePostQuantum` a server without the hybrid group makes `connect` fail with `ConnectionFailed` and source `ConnectError::TlsHandshake` (rustls `AlertReceived(HandshakeFailure)`); the client cannot distinguish this cause from other handshake failures, so there is no dedicated variant (#904).
+`with_key_exchange(KeyExchange)` selects `PreferPostQuantum` (default; offers `X25519MLKEM768` first and still accepts classical groups; after the TLS handshake and before any byte of the upgrade request the client logs at most one `warn` per connection, carrying only the negotiated `NamedGroup`, when that group is not an ML-KEM hybrid (`X25519MLKEM768`, `secp256r1MLKEM768`), so a refused or stalled upgrade is reported too, see #963, #969) or `RequirePostQuantum` (offers only `X25519MLKEM768`). `KeyExchange` is `#[non_exhaustive]`; the setter resets the cached TLS config. Under `RequirePostQuantum` a server without the hybrid group makes `connect` fail with `ConnectionFailed` and source `ConnectError::TlsHandshake` (rustls `AlertReceived(HandshakeFailure)`); the client cannot distinguish this cause from other handshake failures, so there is no dedicated variant (#904).
 
 ### FR-005 Post-quantum certificate chains
 
@@ -64,7 +64,7 @@ No application byte is sent before a verified TLS 1.3 handshake. `ring` stays ou
 
 ### NFR-SEC-002
 
-Residual post-quantum risk: under the default `PreferPostQuantum`, peers without ML-KEM get a classical key exchange, reported only by a `warn` log after a successful WebSocket upgrade (#963), and web PKI certificate signatures are classical because public CAs issue no ML-DSA certificates. `RequirePostQuantum` closes the key-exchange part only (#904; classical public-PKI certificates are tracked in #967).
+Residual post-quantum risk: under the default `PreferPostQuantum`, peers without ML-KEM get a classical key exchange, reported only by a `warn` log after the TLS handshake (#963, #969), and web PKI certificate signatures are classical because public CAs issue no ML-DSA certificates. `RequirePostQuantum` closes the key-exchange part only (#904; classical public-PKI certificates are tracked in #967).
 
 ## Edge Cases and Errors
 
@@ -77,7 +77,7 @@ Residual post-quantum risk: under the default `PreferPostQuantum`, peers without
 
 ## Success Criteria
 
-- `tests/batch25_wss_acceptance.rs`: a server accepting only `X25519MLKEM768` completes the handshake under Prefer; under `RequirePostQuantum` it is refused with `TlsHandshake`, a hybrid server connects, and an ML-DSA-44/65/87 chain under `TrustRoots::Custom` connects.
+- `tests/batch25_wss_acceptance.rs`: a server accepting only `X25519MLKEM768` completes the handshake under Prefer without a `warn`; a classical-only server is logged, also when it refuses or stalls the upgrade, and is refused with `TlsHandshake` under `RequirePostQuantum`; an ML-DSA-44/65/87 chain under `TrustRoots::Custom` connects.
 
 ## Agent Boundaries
 

@@ -16,10 +16,12 @@ use crate::{
 };
 use futures::{Sink, Stream, StreamExt};
 use parking_lot::Mutex;
+use rustls::pki_types::ServerName;
 use serde_json::Value;
 use std::{
     collections::HashMap,
     mem::DropGuard,
+    net::IpAddr,
     num::NonZeroUsize,
     sync::Arc,
     time::{Duration, Instant},
@@ -28,11 +30,13 @@ use tokio::{
     net::TcpStream,
     sync::{OnceCell, RwLock, mpsc},
 };
+use tokio_rustls::TlsConnector;
 use tokio_tungstenite::{
-    Connector, MaybeTlsStream, WebSocketStream, connect_async_tls_with_config,
+    MaybeTlsStream, WebSocketStream, client_async_with_config,
     tungstenite::{
         Error as WsError, Message,
         client::IntoClientRequest,
+        error::UrlError,
         http::{HeaderValue, header::SEC_WEBSOCKET_PROTOCOL},
         protocol::WebSocketConfig,
     },
@@ -44,7 +48,7 @@ use super::protocol::MAX_LOGGED_TEXT_CHARS;
 use super::protocol::{ServerReply, WirePatch, apply_patch, bounded_log_text};
 use crate::security::rate_limit::{DEFAULT_MAX_INBOUND_FRAME_SIZE, DEFAULT_WRITE_TIMEOUT};
 use crate::serialized_len::{json_len, json_str_len};
-use url::Url;
+use url::{Host, Url};
 
 /// Capacity of the client's outgoing message channel.
 ///
@@ -794,8 +798,8 @@ impl PjsWebSocketClient {
         self
     }
 
-    /// The TLS connector for `wss`; `None` for `ws`.
-    async fn connector(&self) -> Result<Option<Connector>, BoxError> {
+    /// The TLS configuration for `wss`; `None` for `ws`.
+    async fn tls_config(&self) -> Result<Option<Arc<rustls::ClientConfig>>, BoxError> {
         if self.url.scheme() != "wss" {
             return Ok(None);
         }
@@ -809,7 +813,43 @@ impl PjsWebSocketClient {
                     .map_err(|e| BoxError::from(ConnectError::TlsSetup(e)))
             })
             .await?;
-        Ok(Some(Connector::Rustls(Arc::clone(config))))
+        Ok(Some(Arc::clone(config)))
+    }
+
+    /// Connects TCP and, when `tls` is given, completes the TLS handshake.
+    ///
+    /// The key exchange fallback is reported here, before any byte of the
+    /// upgrade request, so it is logged even if the upgrade then fails.
+    async fn connect_transport(
+        &self,
+        tls: Option<Arc<rustls::ClientConfig>>,
+    ) -> Result<MaybeTlsStream<TcpStream>, BoxError> {
+        let host = self.url.host().ok_or(WsError::Url(UrlError::NoHostName))?;
+        let port = self
+            .url
+            .port_or_known_default()
+            .ok_or(WsError::Url(UrlError::UnsupportedUrlScheme))?;
+        let socket = match host {
+            Host::Domain(name) => TcpStream::connect((name, port)).await,
+            Host::Ipv4(ip) => TcpStream::connect((ip, port)).await,
+            Host::Ipv6(ip) => TcpStream::connect((ip, port)).await,
+        }
+        .map_err(WsError::Io)?;
+        let Some(config) = tls else {
+            return Ok(MaybeTlsStream::Plain(socket));
+        };
+        let server_name = match host {
+            Host::Domain(name) => ServerName::try_from(name.to_owned())
+                .map_err(|e| ConnectError::TlsHandshake(Box::new(e)))?,
+            Host::Ipv4(ip) => ServerName::from(IpAddr::V4(ip)),
+            Host::Ipv6(ip) => ServerName::from(IpAddr::V6(ip)),
+        };
+        let stream = TlsConnector::from(config)
+            .connect(server_name, socket)
+            .await
+            .map_err(|e| connect_cause(WsError::Io(e)))?;
+        tls::warn_on_classical_fallback(stream.get_ref().1, self.key_exchange);
+        Ok(MaybeTlsStream::Rustls(stream))
     }
 
     /// Performs TCP connect, TLS and the `pjs.v1` upgrade.
@@ -829,22 +869,19 @@ impl PjsWebSocketClient {
                 .map_err(|e| ConnectError::InvalidCredential(Box::new(e)))?;
             headers.insert(name, value);
         }
-        let connector = self.connector().await?;
+        let tls = self.tls_config().await?;
         let deadline = self.config.connect_timeout.as_duration();
-        let handshake = connect_async_tls_with_config(
-            request,
-            Some(self.config.websocket_config()),
-            false,
-            connector,
-        );
-        match tokio::time::timeout(deadline, handshake).await {
-            Ok(result) => {
-                let stream = result.map(|(stream, _)| stream).map_err(connect_cause)?;
-                tls::warn_on_classical_fallback(stream.get_ref(), self.key_exchange);
-                Ok(stream)
-            }
-            Err(_) => Err(ConnectError::TimedOut(deadline).into()),
-        }
+        let handshake = async {
+            let transport = self.connect_transport(tls).await?;
+            let config = Some(self.config.websocket_config());
+            let (stream, _) = client_async_with_config(request, transport, config)
+                .await
+                .map_err(connect_cause)?;
+            Ok(stream)
+        };
+        tokio::time::timeout(deadline, handshake)
+            .await
+            .unwrap_or_else(|_| Err(ConnectError::TimedOut(deadline).into()))
     }
 
     /// Drives one connection to the server until it ends.

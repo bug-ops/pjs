@@ -27,7 +27,7 @@ verified: 2026-11-18
 
 **Goal (as built).** `JsonReconstructor` is a synchronous, in-memory state machine: queue frames, apply them in order, expose the current partial document, statistics and a rough progress estimate.
 
-**Out of scope.** Network I/O, ordering/reordering of out-of-order frames (frames are applied strictly in queue order), checksum verification, TypeScript client (see [[020-ts-client-wasm-api-sync/spec|spec 020]]).
+**Out of scope.** Network I/O, ordering/reordering of out-of-order frames (frames are applied strictly in queue order), checksum verification, TypeScript client (see [[020-ts-client-wasm-api-sync/spec|spec 020]]; its patch differences from this applier are listed in [[073-js-client-core/spec|spec 073]] FR-009).
 
 ## User Stories
 
@@ -67,7 +67,7 @@ WHEN a `Set` is applied to any state, path and value THE SYSTEM SHALL produce th
 **Formal**: algorithm
 **Formal target**: L0
 
-The harness reaches this code through `JsonReconstructor`, the Rust reference applier (`apply_patch` and `json_tree` are crate-private). The TypeScript client's conformance to these semantics is not verified.
+The harness reaches this code through `JsonReconstructor`, the Rust reference applier (`apply_patch` and `json_tree` are crate-private). The TypeScript client runs the shared cases of `crates/pjs-core/tests/fixtures/patch_conformance.jsonl`; its accepted differences are in [[073-js-client-core/spec|spec 073]] FR-009 (#925).
 Status: done (behaviour and L0, its target): the model in `formal/Pjs/Model/Patch.lean` is compared with `JsonReconstructor` by `crates/pjs-formal-tests/tests/oracle_diff.rs`.
 
 ### FR-046-005 Append semantics

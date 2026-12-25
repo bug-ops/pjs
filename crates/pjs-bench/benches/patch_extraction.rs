@@ -17,9 +17,14 @@ use std::num::NonZeroUsize;
 const LEAVES: usize = 10_000;
 const MAX_FRAMES: NonZeroUsize = NonZeroUsize::new(100).expect("non-zero");
 
-fn wide_stream() -> Stream {
+/// Leading key bytes of the wide document; the longer ones are shared by every key.
+const SHORT_PREFIX: &str = "field_";
+const LONG_PREFIX: &str = "customer_address_line_";
+const URL_PREFIX: &str = "https://example.com/api/v1/resources/";
+
+fn wide_stream(key_prefix: &str) -> Stream {
     let source: Map<String, Value> = (0..LEAVES)
-        .map(|i| (format!("field_{i}"), json!(i)))
+        .map(|i| (format!("{key_prefix}{i}"), json!(i)))
         .collect();
     let mut stream = Stream::new(
         SessionId::new(),
@@ -33,22 +38,28 @@ fn wide_stream() -> Stream {
 }
 
 fn bench_extract(c: &mut Criterion) {
-    let stream = wide_stream();
     let mut group = c.benchmark_group("patch_extraction");
     group.throughput(Throughput::Elements(LEAVES as u64));
 
-    group.bench_function("extract_prioritized_patches", |b| {
-        b.iter(|| {
-            stream
-                .extract_prioritized_patches(black_box(Priority::BACKGROUND))
-                .expect("extraction succeeds")
+    for (name, key_prefix) in [
+        ("extract_prioritized_patches", SHORT_PREFIX),
+        ("extract_prioritized_patches_long_prefix", LONG_PREFIX),
+        ("extract_prioritized_patches_url_prefix", URL_PREFIX),
+    ] {
+        let stream = wide_stream(key_prefix);
+        group.bench_function(name, |b| {
+            b.iter(|| {
+                stream
+                    .extract_prioritized_patches(black_box(Priority::BACKGROUND))
+                    .expect("extraction succeeds")
+            });
         });
-    });
+    }
 
     group.bench_function("commit_patch_frames", |b| {
         b.iter_batched(
             || {
-                let stream = wide_stream();
+                let stream = wide_stream(SHORT_PREFIX);
                 let patches = stream
                     .extract_prioritized_patches(Priority::BACKGROUND)
                     .expect("extraction succeeds");

@@ -26,7 +26,12 @@ related:
 
 ## Status
 
-Accepted; limit provisional until the variance is measured. #695 was the written evaluation. #736 adds the `gungraun` dev-dependency (Linux only), the `gungraun_parser` bench and a report-only CI job outside `ci-success` (user-approved exception to the gating rule). Making the job gating is a follow-up.
+Accepted; gating since #777 with a final limit of +5% instructions (user decision). #695 was the written evaluation. #736 added the `gungraun` dev-dependency (Linux only), the `gungraun_parser` bench and a report-only CI job.
+
+What the hosted report-only runs showed:
+
+- The base counts were identical from run to run, so the measurement noise is far below the limit.
+- The head comparisons of those runs are void: base and head shared one Cargo target directory, and Cargo often reused the base artifacts for the head, so base was compared with itself. The job now builds them apart and checks that the head was built and compared.
 
 ## Context
 
@@ -39,7 +44,7 @@ The project rule is that a benchmark regression above 10% is a P1. Nothing enfor
 3. Linux only: Valgrind does not run on the macOS development machines, so the gate is a single CI job on `ubuntu-latest`.
 4. Job shape: path-filtered to `crates/pjs-core/**` and `crates/pjs-bench/**`; third-party actions pinned to full commit SHAs; the baseline is produced from the base branch and compared against the PR head.
 5. Candidate subset (stable, CPU-bound benches only): the parser group, the planner, frame serialization and `client_apply_patches`. I/O-bound and scheduling-sensitive benches (lifecycle, WebSocket controller concurrency) stay Criterion-only.
-6. Limit: **+5% Ir is provisional and unmeasured.** It is a starting proposal, not a result. Run-to-run variance of gungraun on a hosted runner and the final per-bench limits are to be measured in the implementation follow-up (#736) before the gate is enabled. No figure in this ADR is a measurement.
+6. Limit: **+5% Ir**, for every benchmark of the subset. A PR that intends a larger increase changes the limit in the same PR.
 7. Supply chain: run `cargo deny check` over gungraun and its dependency tree before adding it (`deny.toml` licenses and advisories), and pin `gungraun-runner` to exactly the same version as the `gungraun` crate, since a mismatch is rejected at runtime.
 8. Criterion stays for local wall-clock work. The quiet-machine A/B procedure (#619) remains the only basis for throughput claims; instruction counts do not capture cache, memory-bandwidth or contention effects and do not replace it.
 
@@ -51,7 +56,7 @@ The project rule is that a benchmark regression above 10% is a P1. Nothing enfor
 
 ## Open follow-ups
 
-- Measure run-to-run variance on a hosted runner, fix the subset and the final limit, then make the job gating and add it to `ci-success`.
+- The gated subset is `gungraun_parser` only. Its benches measure `serde_json` and `sonic-rs` parsing, not PJS code, so the gate catches dependency and toolchain-library regressions. The planner, frame serialization and `client_apply_patches` of item 5 are not ported.
 
 ## See also
 

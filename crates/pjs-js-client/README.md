@@ -350,6 +350,9 @@ Server requirements (Rust side):
 - `append` and `merge` patches need an existing array or object at the target;
   otherwise they are skipped and the state is unchanged (previously the target
   was created or replaced, including a root `merge`).
+- A skipped patch now changes nothing: only `set` creates missing parent
+  objects. A `delete` below a missing parent is skipped (previously it was
+  counted as applied and created the parent).
 - `onRender` and the `skeleton_ready`/`patch_applied` events receive the
   reconstructor's live state (typed `DeepReadonly`) by default; set
   `stateDelivery: 'snapshot'` for an independent copy per frame.

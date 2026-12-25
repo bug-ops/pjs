@@ -272,7 +272,7 @@ Workspace crates, one line each: `pjs-domain` (pure protocol logic, WASM-compati
 # rust-toolchain.toml selects stable Rust 1.100 automatically
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo nextest run --workspace --all-features --lib --bins
+cargo nextest run --workspace --all-features
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md).

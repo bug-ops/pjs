@@ -17,6 +17,9 @@ import {
 import { estimateObjectSize } from '../utils/index.js';
 import { exceedsPatchDepth, JsonPathSegment, tokenizeJsonPath } from './json-path.js';
 
+/** The existing container and the key or index a patch path ends at. */
+type PatchSlot = { parent: any; key: string | number };
+
 /**
  * Reconstructs JSON objects from PJS frames using efficient patching
  */
@@ -51,9 +54,11 @@ export class JsonReconstructor {
   }
 
   /**
-   * Apply a patch frame to the current state. A patch whose path length plus
-   * value depth exceeds `MAX_PATCH_PATH_DEPTH` is skipped, so one deep patch
-   * cannot build an arbitrarily deep state.
+   * Apply a patch frame to the current state. A patch counted in
+   * `skippedPatches` leaves the state unchanged, and only `set` creates missing
+   * parent objects. A patch whose path length plus value depth exceeds
+   * `MAX_PATCH_PATH_DEPTH` is skipped, so one deep patch cannot build an
+   * arbitrarily deep state.
    */
   applyPatch(frame: PatchFrame): {
     success: boolean;
@@ -194,7 +199,7 @@ export class JsonReconstructor {
         return true;
       case 'merge':
         if (!JsonReconstructor.isPlainObject(this.state) || !JsonReconstructor.isPlainObject(value)) return false;
-        for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+        for (const [key, entry] of Object.entries(value)) {
           JsonReconstructor.defineOwn(this.state, key, this.deepClone(entry));
         }
         return true;
@@ -203,7 +208,7 @@ export class JsonReconstructor {
     }
   }
 
-  private static isPlainObject(value: unknown): boolean {
+  private static isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
   }
 
@@ -217,9 +222,36 @@ export class JsonReconstructor {
     Object.defineProperty(container, key, { value, writable: true, enumerable: true, configurable: true });
   }
 
-  private setPatchValue(segments: readonly JsonPathSegment[], value: any): void {
-    const { parent, key } = this.resolveSlot(segments);
+  /** The only operation that creates parents: object keys, never array indices. */
+  private setPatchValue(segments: readonly JsonPathSegment[], value: unknown): void {
+    let current: unknown = this.state;
+    for (let i = 0; i < segments.length - 1; i++) {
+      const segment = segments[i];
+      if (segment.kind === 'key' && JsonReconstructor.isPlainObject(current)) {
+        // Checked here instead of in `childOf`, to look up each key once on the hot path.
+        if (Object.prototype.hasOwnProperty.call(current, segment.key)) {
+          current = current[segment.key];
+          continue;
+        }
+        // Built detached and attached with one write, so a rejected patch leaves nothing behind.
+        JsonReconstructor.defineOwn(current, segment.key, JsonReconstructor.wrapInObjects(segments.slice(i + 1), value));
+        return;
+      }
+      current = JsonReconstructor.childOf(current, segment);
+    }
+    const { parent, key } = JsonReconstructor.slotIn(current, segments[segments.length - 1]);
     JsonReconstructor.defineOwn(parent, key, value);
+  }
+
+  private static wrapInObjects(segments: readonly JsonPathSegment[], value: unknown): unknown {
+    return segments.reduceRight<unknown>((child, segment) => {
+      if (segment.kind === 'index') {
+        throw new Error(`Index out of range: ${segment.index}`);
+      }
+      const object: object = Object.create(null);
+      JsonReconstructor.defineOwn(object, segment.key, child);
+      return object;
+    }, value);
   }
 
   private appendPatchValue(segments: readonly JsonPathSegment[], value: any): void {
@@ -271,31 +303,20 @@ export class JsonReconstructor {
 
   /**
    * Resolves the container and key addressed by a non-empty segment list.
-   * Indices must already exist; only object keys followed by a key are created.
+   * Every parent and every index must already exist; nothing is created.
    */
-  private resolveSlot(segments: readonly JsonPathSegment[]): { parent: any; key: string | number } {
-    let current: any = this.state;
+  private resolveSlot(segments: readonly JsonPathSegment[]): PatchSlot {
+    let current: unknown = this.state;
     const last = segments.length - 1;
 
     for (let i = 0; i < last; i++) {
-      const segment = segments[i];
-      if (segment.kind === 'index') {
-        current = JsonReconstructor.elementAt(current, segment.index);
-        continue;
-      }
-      if (!JsonReconstructor.isPlainObject(current)) {
-        throw new Error(`Path segment is not an object: ${segment.key}`);
-      }
-      if (!Object.prototype.hasOwnProperty.call(current, segment.key)) {
-        if (segments[i + 1].kind === 'index') {
-          throw new Error(`Path segment not found: ${segment.key}`);
-        }
-        JsonReconstructor.defineOwn(current, segment.key, Object.create(null));
-      }
-      current = current[segment.key];
+      current = JsonReconstructor.childOf(current, segments[i]);
     }
 
-    const tail = segments[last];
+    return JsonReconstructor.slotIn(current, segments[last]);
+  }
+
+  private static slotIn(current: unknown, tail: JsonPathSegment): PatchSlot {
     if (tail.kind === 'index') {
       JsonReconstructor.elementAt(current, tail.index);
       return { parent: current, key: tail.index };
@@ -304,6 +325,19 @@ export class JsonReconstructor {
       throw new Error(`Path segment is not an object: ${tail.key}`);
     }
     return { parent: current, key: tail.key };
+  }
+
+  private static childOf(container: unknown, segment: JsonPathSegment): unknown {
+    if (segment.kind === 'index') {
+      return JsonReconstructor.elementAt(container, segment.index);
+    }
+    if (!JsonReconstructor.isPlainObject(container)) {
+      throw new Error(`Path segment is not an object: ${segment.key}`);
+    }
+    if (!Object.prototype.hasOwnProperty.call(container, segment.key)) {
+      throw new Error(`Path segment not found: ${segment.key}`);
+    }
+    return container[segment.key];
   }
 
   private static elementAt(container: unknown, index: number): any {

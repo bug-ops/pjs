@@ -10,13 +10,15 @@
 
 use std::{
     io,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
 use futures::StreamExt;
 use pjson_rs::infrastructure::{
-    ConnectTimeout, CustomRoots, KeyExchange, PjsWebSocketClient, TrustRoots,
+    ConnectTimeout, CustomRoots, KeyExchange, PjsWebSocketClient, SecretToken, TrustRoots,
+    UpgradeCredential,
     websocket::{ConnectError, client::WebSocketClientConfig},
 };
 use rcgen::{
@@ -32,8 +34,8 @@ use rustls::{
 use tokio::{net::TcpListener, time::timeout};
 use tokio_rustls::TlsAcceptor;
 use tokio_tungstenite::tungstenite::{
-    handshake::server::{Request, Response},
-    http::{HeaderValue, header::SEC_WEBSOCKET_PROTOCOL},
+    handshake::server::{ErrorResponse, Request, Response},
+    http::{HeaderValue, StatusCode, header::SEC_WEBSOCKET_PROTOCOL},
 };
 
 struct Ca {
@@ -63,11 +65,34 @@ async fn spawn_server(ca: &Ca) -> String {
     spawn_server_with(ca, vec![aws_lc_rs::kx_group::X25519MLKEM768]).await
 }
 
+/// What the test server does with the upgrade request once TLS is established.
+#[derive(Clone, Copy)]
+enum Upgrade {
+    Accept,
+    Refuse,
+    Stall,
+}
+
 /// A TLS 1.3 server that offers exactly `kx_groups`; its leaf key uses the
 /// algorithm of `ca`.
 async fn spawn_server_with(ca: &Ca, kx_groups: Vec<&'static dyn SupportedKxGroup>) -> String {
+    spawn_server_at(ca, kx_groups, Upgrade::Accept, Ipv4Addr::LOCALHOST.into()).await
+}
+
+/// Listens on `ip`; the URL and the certificate name it as `localhost` for
+/// IPv4 and by the address itself for IPv6.
+async fn spawn_server_at(
+    ca: &Ca,
+    kx_groups: Vec<&'static dyn SupportedKxGroup>,
+    upgrade: Upgrade,
+    ip: IpAddr,
+) -> String {
+    let (name, host) = match ip {
+        IpAddr::V4(_) => ("localhost".to_owned(), "localhost".to_owned()),
+        IpAddr::V6(v6) => (v6.to_string(), format!("[{v6}]")),
+    };
     let key = KeyPair::generate_for(ca.algorithm).expect("key");
-    let cert = CertificateParams::new(vec!["localhost".to_owned()])
+    let cert = CertificateParams::new(vec![name])
         .expect("params")
         .signed_by(&key, &ca.issuer)
         .expect("leaf");
@@ -85,7 +110,7 @@ async fn spawn_server_with(ca: &Ca, kx_groups: Vec<&'static dyn SupportedKxGroup
         )
         .expect("config");
     let acceptor = TlsAcceptor::from(Arc::new(config));
-    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let listener = TcpListener::bind((ip, 0)).await.expect("bind");
     let port = listener.local_addr().expect("addr").port();
     tokio::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
@@ -94,11 +119,21 @@ async fn spawn_server_with(ca: &Ca, kx_groups: Vec<&'static dyn SupportedKxGroup
                 let Ok(tls) = acceptor.accept(tcp).await else {
                     return;
                 };
+                if matches!(upgrade, Upgrade::Stall) {
+                    // Holds the TLS stream open without ever answering.
+                    let _tls = tls;
+                    return std::future::pending().await;
+                }
                 #[expect(
                     clippy::result_large_err,
                     reason = "the signature is fixed by tungstenite's handshake callback"
                 )]
                 let select = |_: &Request, mut response: Response| {
+                    if matches!(upgrade, Upgrade::Refuse) {
+                        let mut refusal = ErrorResponse::new(None);
+                        *refusal.status_mut() = StatusCode::UNAUTHORIZED;
+                        return Err(refusal);
+                    }
                     response
                         .headers_mut()
                         .insert(SEC_WEBSOCKET_PROTOCOL, HeaderValue::from_static("pjs.v1"));
@@ -112,7 +147,7 @@ async fn spawn_server_with(ca: &Ca, kx_groups: Vec<&'static dyn SupportedKxGroup
             });
         }
     });
-    format!("wss://localhost:{port}/ws")
+    format!("wss://{host}:{port}/ws")
 }
 
 #[derive(Clone, Default)]
@@ -219,6 +254,54 @@ async fn test_prefer_mode_still_connects_to_a_classical_only_server() {
     );
 }
 
+/// Connects with a credential to a server that does not complete the upgrade
+/// and returns the captured log.
+async fn log_of_failed_upgrade(
+    kx_groups: Vec<&'static dyn SupportedKxGroup>,
+    upgrade: Upgrade,
+) -> String {
+    let log = LogCapture::default();
+    let _guard = log.install();
+    let ca = ca();
+    let url = spawn_server_at(&ca, kx_groups, upgrade, Ipv4Addr::LOCALHOST.into()).await;
+    let mut config = WebSocketClientConfig::default();
+    config.connect_timeout = ConnectTimeout::new(Duration::from_secs(2)).expect("non-zero");
+    let token = SecretToken::new("s3cret-token".to_owned()).expect("token");
+    let client = trusting(&format!("{url}?ticket=query-secret"), &ca)
+        .with_config(config)
+        .with_credential(UpgradeCredential::Bearer(token));
+
+    timeout(Duration::from_secs(10), client.connect())
+        .await
+        .expect("the attempt ends")
+        .expect_err("the upgrade does not complete");
+    log.contents()
+}
+
+#[tokio::test]
+async fn test_classical_fallback_is_logged_when_the_upgrade_fails() {
+    for upgrade in [Upgrade::Refuse, Upgrade::Stall] {
+        let output = log_of_failed_upgrade(vec![aws_lc_rs::kx_group::X25519], upgrade).await;
+
+        let warnings: Vec<_> = output.lines().filter(|l| l.contains("WARN")).collect();
+        assert_eq!(warnings.len(), 1, "{output}");
+        assert!(warnings[0].ends_with("group=X25519"), "{output}");
+        assert!(!warnings[0].contains("localhost"), "{output}");
+        assert!(!output.contains("s3cret-token"), "{output}");
+        assert!(!output.contains("query-secret"), "{output}");
+    }
+}
+
+#[tokio::test]
+async fn test_failed_upgrade_after_a_hybrid_handshake_logs_no_warning() {
+    for upgrade in [Upgrade::Refuse, Upgrade::Stall] {
+        let output =
+            log_of_failed_upgrade(vec![aws_lc_rs::kx_group::X25519MLKEM768], upgrade).await;
+
+        assert!(!output.contains("WARN"), "{output}");
+    }
+}
+
 #[tokio::test]
 async fn test_require_mode_refuses_a_classical_only_server() {
     let ca = ca();
@@ -263,6 +346,25 @@ async fn test_require_mode_connects_to_a_hybrid_server() {
         .await
         .expect("the server closes the connection")
         .expect("connects with the hybrid group");
+}
+
+#[tokio::test]
+async fn test_wss_by_ipv6_literal_verifies_the_address_in_the_certificate() {
+    let ca = ca();
+    let url = spawn_server_at(
+        &ca,
+        vec![aws_lc_rs::kx_group::X25519MLKEM768],
+        Upgrade::Accept,
+        Ipv6Addr::LOCALHOST.into(),
+    )
+    .await;
+
+    let client = trusting(&url, &ca);
+
+    timeout(Duration::from_secs(5), client.connect())
+        .await
+        .expect("the server closes the connection")
+        .expect("connects by address");
 }
 
 #[tokio::test]

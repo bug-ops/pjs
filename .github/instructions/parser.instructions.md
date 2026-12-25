@@ -55,4 +55,4 @@ Changes to these require benchmarking:
 - `buffer_pool.rs` - Aligned buffer management
 - Token iteration paths
 
-CI also runs a report-only instruction-count benchmark (`gungraun_parser`, Linux) that never gates a merge.
+CI also runs an instruction-count benchmark (`gungraun_parser`, Linux) that fails a pull request above +5% instructions.

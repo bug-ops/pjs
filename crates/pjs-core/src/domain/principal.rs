@@ -18,22 +18,25 @@ pub enum InvalidPrincipalName {
     #[error("principal name exceeds 256 bytes")]
     TooLong,
     /// The name contains a control character (Unicode Cc), a line or paragraph
-    /// separator, or an invisible format character (Unicode Cf) other than
-    /// U+200C and U+200D.
-    #[error("principal name must not contain control or invisible format characters")]
+    /// separator, a format character (Unicode Cf) or a default-ignorable code
+    /// point, other than U+200C and U+200D.
+    #[error("principal name must not contain control or invisible characters")]
     ControlCharacter,
 }
 
 /// Name of an authenticated caller: an API key owner or a token subject.
 ///
 /// 1 to 256 bytes without control characters (Cc), line or paragraph
-/// separators, or invisible format characters (Cf: bidirectional marks, zero-width
-/// space, soft hyphen, BOM, tag characters and the like), so it is safe to log and
-/// two distinct names do not render identically through such characters. The
-/// zero-width joiner and non-joiner (U+200D, U+200C) are the exception: some
-/// scripts and emoji sequences need them and they are accepted in any position, so
-/// names that differ only by those characters can still render alike. Visually
-/// similar printable characters (homoglyphs) are not checked.
+/// separators, format characters (Cf: bidirectional marks, zero-width space,
+/// soft hyphen, BOM, tag characters and the like) or default-ignorable code
+/// points (variation selectors, Hangul fillers, the combining grapheme joiner
+/// and the like), so it is safe to log and two distinct names do not render
+/// identically through such characters. An emoji written with a variation
+/// selector (U+FE0F) is therefore refused. The zero-width joiner and non-joiner
+/// (U+200D, U+200C) are the exception: some scripts and emoji sequences need them
+/// and they are accepted in any position, so names that differ only by those
+/// characters can still render alike. Visually similar printable characters
+/// (homoglyphs) are not checked.
 ///
 /// # Examples
 ///
@@ -54,8 +57,8 @@ impl PrincipalName {
     /// # Errors
     ///
     /// [`InvalidPrincipalName`] when the name is empty, longer than 256 bytes or
-    /// contains a control, line-separator or invisible format character (see the
-    /// type docs).
+    /// contains a control, line-separator or invisible character (see the type
+    /// docs).
     pub fn new(name: &str) -> Result<Self, InvalidPrincipalName> {
         Self::try_from(name.to_owned())
     }
@@ -66,35 +69,40 @@ impl PrincipalName {
     }
 }
 
-/// Rejects `Cc` controls, line and paragraph separators and every `Cf` format
-/// character except ZWNJ (U+200C) and ZWJ (U+200D), which scripts and emoji
-/// sequences need. The `Cf` ranges are those of Unicode 16.0.
+/// Rejects `Cc` controls, line and paragraph separators, and every `Cf` or
+/// `Default_Ignorable_Code_Point` character except ZWNJ (U+200C) and ZWJ
+/// (U+200D), which scripts and emoji sequences need. The ranges are those of
+/// Unicode 18.0.
 fn is_unsafe_for_logs(c: char) -> bool {
     c.is_control()
         || matches!(
             c,
             '\u{00AD}'
+                | '\u{034F}'
                 | '\u{0600}'..='\u{0605}'
                 | '\u{061C}'
                 | '\u{06DD}'
                 | '\u{070F}'
                 | '\u{0890}'..='\u{0891}'
                 | '\u{08E2}'
-                | '\u{180E}'
+                | '\u{115F}'..='\u{1160}'
+                | '\u{17B4}'..='\u{17B5}'
+                | '\u{180B}'..='\u{180F}'
                 | '\u{200B}'
                 | '\u{200E}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{206F}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{3164}'
+                | '\u{FE00}'..='\u{FE0F}'
                 | '\u{FEFF}'
-                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{FFA0}'
+                | '\u{FFF0}'..='\u{FFFB}'
                 | '\u{110BD}'
                 | '\u{110CD}'
                 | '\u{13430}'..='\u{1343F}'
                 | '\u{1BCA0}'..='\u{1BCA3}'
                 | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0001}'
-                | '\u{E0020}'..='\u{E007F}'
+                | '\u{E0000}'..='\u{E0FFF}'
         )
 }
 
@@ -269,67 +277,63 @@ mod tests {
 
     #[test]
     fn accepts_printable_unicode() {
-        for name in ["alice", "Алиса", "愛", "a b", "a\u{200D}b", "\u{2065}x"] {
+        for name in ["alice", "Алиса", "愛", "a b", "a\u{200D}b"] {
             assert!(PrincipalName::new(name).is_ok(), "{name:?}");
         }
     }
 
     #[test]
-    fn rejects_every_format_character_range_at_its_boundaries() {
-        let ranges: [(u32, u32); 23] = [
+    fn rejects_every_invisible_range_at_its_boundaries() {
+        let ranges: [(u32, u32); 26] = [
             (0xAD, 0xAD),
+            (0x34F, 0x34F),
             (0x600, 0x605),
             (0x61C, 0x61C),
             (0x6DD, 0x6DD),
             (0x70F, 0x70F),
             (0x890, 0x891),
             (0x8E2, 0x8E2),
-            (0x180E, 0x180E),
+            (0x115F, 0x1160),
+            (0x17B4, 0x17B5),
+            (0x180B, 0x180F),
             (0x200B, 0x200B),
             (0x200E, 0x200F),
             (0x2028, 0x202E),
-            (0x2060, 0x2064),
-            (0x2066, 0x206F),
+            (0x2060, 0x206F),
+            (0x3164, 0x3164),
+            (0xFE00, 0xFE0F),
             (0xFEFF, 0xFEFF),
-            (0xFFF9, 0xFFFB),
+            (0xFFA0, 0xFFA0),
+            (0xFFF0, 0xFFFB),
             (0x110BD, 0x110BD),
             (0x110CD, 0x110CD),
             (0x13430, 0x1343F),
             (0x1BCA0, 0x1BCA3),
             (0x1D173, 0x1D17A),
-            (0xE0001, 0xE0001),
-            (0xE0020, 0xE007F),
-            (0x2065, 0x2065),
+            (0xE0000, 0xE0FFF),
         ];
         for (first, last) in ranges {
             for code in [first, last] {
                 let c = char::from_u32(code).expect("valid scalar value");
-                let outcome = PrincipalName::new(&format!("admin{c}"));
-                if code == 0x2065 {
-                    assert!(outcome.is_ok(), "U+{code:04X} is unassigned, not Cf");
-                } else {
-                    assert_eq!(
-                        outcome,
-                        Err(InvalidPrincipalName::ControlCharacter),
-                        "U+{code:04X}"
-                    );
-                }
+                assert_eq!(
+                    PrincipalName::new(&format!("admin{c}")),
+                    Err(InvalidPrincipalName::ControlCharacter),
+                    "U+{code:04X}"
+                );
             }
         }
     }
 
     #[test]
-    fn accepts_characters_next_to_format_ranges() {
+    fn accepts_characters_next_to_invisible_ranges() {
         for code in [
-            0xAC, 0xAE, 0x5FF, 0x606, 0x61B, 0x61D, 0x70E, 0x710, 0x88F, 0x892, 0x8E1, 0x8E3,
-            0x180D, 0x180F, 0x200A, 0x2010, 0x2027, 0x202F, 0x205F, 0x2070, 0xFEFE, 0xFF00, 0xFFF8,
-            0xFFFC, 0x110BC, 0x110BE, 0x110CC, 0x110CE, 0x1342F, 0x13440, 0x1BC9F, 0x1BCA4,
-            0x1D172, 0x1D17B, 0xE0000, 0xE0002, 0xE001F, 0xE0080,
+            0xAC, 0xAE, 0x34E, 0x350, 0x5FF, 0x606, 0x61B, 0x61D, 0x6DC, 0x6DE, 0x70E, 0x710,
+            0x88F, 0x892, 0x8E1, 0x8E3, 0x115E, 0x1161, 0x17B3, 0x17B6, 0x180A, 0x1810, 0x200A,
+            0x2010, 0x2027, 0x202F, 0x205F, 0x2070, 0x3163, 0x3165, 0xFDFF, 0xFE10, 0xFEFE, 0xFF00,
+            0xFF9F, 0xFFA1, 0xFFEF, 0xFFFC, 0x110BC, 0x110BE, 0x110CC, 0x110CE, 0x1342F, 0x13440,
+            0x1BC9F, 0x1BCA4, 0x1D172, 0x1D17B, 0xDFFFF, 0xE1000,
         ] {
             let c = char::from_u32(code).expect("valid scalar value");
-            if c.is_control() {
-                continue;
-            }
             assert!(PrincipalName::new(&format!("a{c}")).is_ok(), "U+{code:04X}");
         }
     }

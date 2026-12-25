@@ -1,18 +1,25 @@
 name: Pull Request Labeler
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened]
 
 permissions:
   contents: read
-  pull-requests: write
 
 jobs:
   label:
     name: Auto-label PR
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    # A fork's token is read-only under `pull_request`, so labelling would fail there. Dependabot
+    # sets its own labels, and its bump of the action must not get the write token before review.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]'
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - uses: actions/labeler@bf12e9b00b37c5c0ca2b87b79b2daf7891dbda13 # v7.0.0
         with:

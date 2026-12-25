@@ -13,6 +13,10 @@ inputs:
     description: Extra rustup targets, comma-separated
     required: false
     default: ""
+outputs:
+  toolchain:
+    description: The toolchain that was installed
+    value: ${{ steps.channel.outputs.toolchain }}
 runs:
   using: composite
   steps:

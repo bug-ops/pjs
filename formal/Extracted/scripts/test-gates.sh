@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Negative tests of check-approval.sh and check-axioms.sh: each tampering must be rejected for its
-# own reason, on a throwaway copy of formal/.
-# Usage: test-gates.sh approval | axioms
+# Negative tests of check-approval.sh, check-axioms.sh, fetch-mathlib.sh and fetch-tools.sh: each
+# tampering must be rejected for its own reason, on a throwaway copy of formal/.
+# Usage: test-gates.sh approval | axioms | mathlib | rustup
 #   approval  needs git and python3 with a YAML parser, and no Lean
 #   axioms    needs `lake build` in this checkout, whose Lake dependencies the copy borrows
+#   mathlib   needs git, no Lean and no network: a stub `lake` serves the files
+#   rustup    needs git, no network: stub `curl` and `rustup` serve and record the installation
 # Exit codes: 0 passed, 1 failed, 2 usage.
 set -euo pipefail
 
@@ -12,7 +14,8 @@ formal=$(dirname "$pkg")
 work=$(mktemp -d)
 trap 'rm -rf "${work:?}"' EXIT
 suite=${1:-}
-[[ $suite == approval || $suite == axioms ]] || { echo "usage: test-gates.sh approval | axioms" >&2; exit 2; }
+[[ $suite =~ ^(approval|axioms|mathlib|rustup)$ ]] ||
+  { echo "usage: test-gates.sh approval | axioms | mathlib | rustup" >&2; exit 2; }
 
 # die may run under a redirection into the work directory, which the trap deletes.
 exec 3>&2
@@ -98,6 +101,125 @@ if [[ $suite == approval ]]; then
   sed -e "s/^id: .*/id: $forged/" -e 's/^created: .*/created: "9999-01-01T00:00:00Z"/' \
     -e 's/^previous_approval: .*/previous_approval: does-not-exist/' "$record" >"$ext/approvals/$forged.yaml"
   rejects approval "previous_approval must be"
+elif [[ $suite == mathlib ]]; then
+  mkdir "$work/bin"
+  cat >"$work/bin/lake" <<'STUB'
+#!/usr/bin/env bash
+case $3 in
+  get-) cp "$SERVED"/*.ltar "$MATHLIB_CACHE_DIR/" ;;
+  'unpack!') touch "$UNPACKED" ;;
+  *) exit 1 ;;
+esac
+STUB
+  chmod +x "$work/bin/lake"
+  export SERVED=$work/served UNPACKED=$work/unpacked
+  # `rejects` cleans the work tree; these must survive it.
+  printf '/bin\n/served\n/unpacked\n' >>"$work/.git/info/exclude"
+
+  serve() {
+    rm -rf "${SERVED:?}" "$UNPACKED"
+    mkdir "$SERVED"
+    echo first >"$SERVED/0000000000000001.ltar"
+    echo second >"$SERVED/0000000000000002.ltar"
+  }
+
+  fetch() {
+    PATH=$work/bin:$PATH bash "$ext/scripts/fetch-mathlib.sh"
+  }
+
+  # Pins the digest of the stub files, as fetch-mathlib.sh prints it.
+  serve
+  ! fetch >"$work/out.log" 2>&1 || die "fetch accepted files that tools.toml does not pin"
+  digest=$(sed -n 's/.*files have digest \([0-9a-f]*\),.*/\1/p' "$work/out.log")
+  [[ -n $digest ]] || die "fetch printed no digest: $(cat "$work/out.log")"
+  sed "s/^mathlib_cache_sha256 = .*/mathlib_cache_sha256 = \"$digest\"/" "$pkg/tools.toml" >"$ext/tools.toml"
+  git -C "$work" add -A
+  commit pinned
+  accepts fetch
+  [[ -e $UNPACKED ]] || die "fetch did not unpack the pinned files"
+
+  refuses() {
+    rejects fetch "tools.toml pins"
+    [[ ! -e $UNPACKED ]] || die "fetch unpacked files with $1"
+  }
+  serve
+  echo changed >"$SERVED/0000000000000002.ltar"
+  refuses "a changed byte"
+  serve
+  rm "$SERVED/0000000000000002.ltar"
+  refuses "a missing file"
+  serve
+  echo third >"$SERVED/0000000000000003.ltar"
+  refuses "an extra file"
+elif [[ $suite == rustup ]]; then
+  export SERVED=$work/served INSTALLED=$work/installed STUB_HOME=$work/rustup-home
+  mkdir -p "$work/bin" "$SERVED" "$ext/.lake"
+  printf '/bin\n/served\n/installed\n' >>"$work/.git/info/exclude"
+  cat >"$work/bin/curl" <<'STUB'
+#!/usr/bin/env bash
+while (($# > 1)); do
+  [[ $1 != -o ]] || out=$2
+  shift
+done
+cp "$SERVED/${1##*/}" "$out"
+STUB
+  cat >"$work/bin/rustup" <<'STUB'
+#!/usr/bin/env bash
+case "$1 $2" in
+  'show home') echo "$STUB_HOME" ;;
+  'toolchain install') echo "$RUSTUP_DIST_SERVER" >"$INSTALLED" ;;
+  *) exit 1 ;;
+esac
+STUB
+  chmod +x "$work/bin/curl" "$work/bin/rustup"
+
+  toolchain=$(sed -n 's/^rust_toolchain = "\(.*\)"$/\1/p' "$pkg/tools.toml")
+  date=${toolchain#nightly-}
+  # section PACKAGE TARGET: a manifest entry, and the archive it names.
+  section() {
+    printf '[pkg.%s.target.%s]\nxz_url = "https://static.rust-lang.org/dist/%s/%s.tar.xz"\n' "$1" "$2" "$date" "$1"
+    echo "$1" >"$SERVED/$1.tar.xz"
+  }
+  {
+    for host in x86_64-unknown-linux-gnu aarch64-apple-darwin; do
+      for package in rustc cargo rust-std rustc-dev llvm-tools-preview miri-preview; do
+        section "$package" "$host"
+      done
+    done
+    section rust-src '"*"'
+  } >"$SERVED/channel-rust-nightly.toml"
+
+  # A stand-in for the Aeneas release, already downloaded and pinned.
+  mkdir "$work/served/aeneas"
+  echo "channel = \"$toolchain\"" >"$SERVED/aeneas/rust-toolchain"
+  tag=$(sed -n 's/^aeneas_tag = "\(.*\)"$/\1/p' "$pkg/tools.toml")
+  mkdir -p "$ext/.lake/dl/$tag"
+  for platform in linux-x86_64 macos-aarch64; do
+    tar -czf "$ext/.lake/dl/$tag/aeneas-$platform.tar.gz" -C "$SERVED/aeneas" rust-toolchain
+  done
+
+  if command -v sha256sum >/dev/null; then sha=(sha256sum); else sha=(shasum -a 256); fi
+  digest() {
+    "${sha[@]}" "$1" | cut -d' ' -f1
+  }
+  sed -e "s/^sha256_linux_x86_64 = .*/sha256_linux_x86_64 = \"$(digest "$ext/.lake/dl/$tag/aeneas-linux-x86_64.tar.gz")\"/" \
+    -e "s/^sha256_macos_aarch64 = .*/sha256_macos_aarch64 = \"$(digest "$ext/.lake/dl/$tag/aeneas-macos-aarch64.tar.gz")\"/" \
+    -e "s/^rust_manifest_sha256 = .*/rust_manifest_sha256 = \"$(digest "$SERVED/channel-rust-nightly.toml")\"/" \
+    "$pkg/tools.toml" >"$ext/tools.toml"
+  git -C "$work" add -A
+  commit pinned
+
+  fetch() {
+    PATH=$work/bin:$PATH bash "$ext/scripts/fetch-tools.sh"
+  }
+
+  accepts fetch
+  [[ $(cat "$INSTALLED") == "file://$ext/.lake/dl/$toolchain" ]] || die "rustup did not install from the local mirror"
+  rm "$INSTALLED"
+  # An entry that rustup prefers over the pinned one must not reach it.
+  printf 'zst_url = "https://static.rust-lang.org/dist/%s/evil.tar.zst"\n' "$date" >>"$SERVED/channel-rust-nightly.toml"
+  rejects fetch "which tools.toml does not pin"
+  [[ ! -e $INSTALLED ]] || die "rustup installed before the manifest was checked"
 else
   mkdir "$ext/.lake"
   cp -R "$formal/.lake" "$copy/"

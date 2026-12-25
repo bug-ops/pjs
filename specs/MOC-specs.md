@@ -23,7 +23,7 @@ Counts across 82 spec folders: 60 implemented, 16 partial, 0 draft, 6 obsolete.
 - [[architecture-baseline]] - verified inventory of design patterns and known drift
 - [[testing-strategy]] - test layers, CI gates, regression guards
 - [[decisions/adr-001-allocator-decision|ADR-001 allocator]] - mimalloc opt-in decision
-- [[decisions/adr-002-instruction-count-bench-gate|ADR-002 bench gate]] - accepted gungraun instruction-count regression gate (report-only CI job)
+- [[decisions/adr-002-instruction-count-bench-gate|ADR-002 bench gate]] - accepted gungraun instruction-count regression gate (gating CI job, +5%)
 - [[decisions/adr-003-stable-default-toolchain|ADR-003 stable toolchain]] - stable Rust 1.100 default; nightly only for Miri and fuzz (#813)
 - [[requirements/BRD-pjs-2026-11-15|BRD]] / [[requirements/SRS-pjs-2026-11-15|SRS]] / [[requirements/NFR-pjs-2026-11-15|NFR]] - reverse-engineered requirements
 - [[023-implementation-roadmap/spec|023 Implementation roadmap (retrospective)]]

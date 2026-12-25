@@ -127,7 +127,7 @@ Fixtures are inline: `SMALL_JSON`, `MEDIUM_JSON`, `generate_large_json()` (1000 
 - `profile.sh` help text refers to `.local/performance-profile.md`, which is untracked.
 - SIMD paths (`simd-auto`, `simd-avx512`) and the hybrid parser selection have no dedicated bench (only `sonic_rs` vs `serde_json` directly).
 - No benchmark for WASM, compression, or priority queue ordering, though those are listed as critical paths. `buffer_pool` (acquire plus drop, hit and miss, three size classes) and `priority_streamer` (`analyze`, wide and deep documents) benches exist since #774; `gungraun_parser` is the instruction-count variant of the parser group (#736).
-- No automated gate for the 10% regression rule: [[decisions/adr-002-instruction-count-bench-gate|ADR-002]] (accepted; limit provisional) backs the report-only `bench-instructions` CI job ([[078-ci-pipeline/spec]] FR-018); making it gating needs a variance measurement on hosted runners.
+- The only automated regression gate is `bench-instructions` ([[078-ci-pipeline/spec]] FR-018, [[decisions/adr-002-instruction-count-bench-gate|ADR-002]]): 5% instructions on `gungraun_parser`, which measures `serde_json` and `sonic-rs` parsing. The 10% rule for PJS code is still checked by hand.
 
 ## See Also
 

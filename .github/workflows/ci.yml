@@ -206,7 +206,7 @@ jobs:
           SCCACHE_GHA_ENABLED: "true"
         run: cargo clippy -p pjs-wasm --target wasm32-unknown-unknown --all-targets -- -D warnings
 
-      # The archive in `build` takes `--lib --bins` only, so it skips these.
+      # Of the `build` archives only the macOS and Windows `system` ones hold integration tests.
       - name: Test formal harness conversions
         env:
           RUSTC_WRAPPER: sccache
@@ -343,6 +343,15 @@ jobs:
             extra_features: ""
           - allocator: mimalloc
             extra_features: ",mimalloc"
+          # Integration tests (#908). On Linux `coverage` runs them, except those of pjs-demo; the
+          # Linux archives are downloaded by four partitions per allocator and they would grow
+          # them several times over.
+          - os: macos-latest
+            allocator: system
+            extra_targets: "--tests"
+          - os: windows-latest
+            allocator: system
+            extra_targets: "--tests"
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -387,7 +396,7 @@ jobs:
           --workspace
           --exclude pjs-wasm
           --features "default${{ matrix.extra_features }}"
-          --lib --bins
+          --lib --bins ${{ matrix.extra_targets }}
           --archive-file nextest-archive.tar.zst
 
       - name: Print sccache stats
@@ -645,10 +654,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
 
-      # pjs-demo excluded: 3000+ LOC of demo server binaries with zero tests
-      # (already listed under codecov.yml's ignore:, so this doesn't change
-      # what's reported); skipping its LLVM-instrumented compile here saves
-      # build time. See #318.
+      # pjs-demo excluded: its demo server binaries are listed under
+      # codecov.yml's ignore:, so this doesn't change what's reported, and
+      # skipping its LLVM-instrumented compile saves build time (#318). Its
+      # integration tests run on macOS and Windows only.
       - name: Generate workspace coverage
         env:
           RUSTC_WRAPPER: sccache
@@ -1039,15 +1048,18 @@ jobs:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-ignore-leaks"
         run: cargo miri test -p pjson-rs --lib -- parser::buffer_pool
 
-  # Report-only (#736, ADR-002): deliberately outside `ci-success` until the
-  # run-to-run variance is measured and the limit is final.
+  # Gating (#777, ADR-002): a bench present in base and head may not grow by more than 5%
+  # instructions. Base and head build into separate target dirs and share only the baseline data:
+  # in a shared dir Cargo reuses the base artifacts for the head.
   bench-instructions:
-    name: Instruction counts (gungraun, report-only)
+    name: Instruction counts (gungraun)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    continue-on-error: true
     needs: [changes]
     if: github.event_name == 'pull_request' && needs.changes.outputs.bench == 'true'
+    env:
+      # The head build check and the step summary read plain text.
+      CARGO_TERM_COLOR: never
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1055,6 +1067,7 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-rust
+        id: rust
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
@@ -1062,7 +1075,12 @@ jobs:
           cache-on-failure: true
 
       - name: Install Valgrind
-        run: sudo apt-get update && sudo apt-get install -y valgrind
+        run: |
+          for attempt in 1 2 3; do
+            sudo apt-get update && sudo apt-get install -y valgrind && exit 0
+            sleep $((attempt * 15))
+          done
+          exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1082,11 +1100,17 @@ jobs:
         with:
           tool: gungraun-runner@${{ steps.base-runner.outputs.version }}
 
-      # The baseline lands in the shared target dir.
+      # With the head toolchain, so that a toolchain bump does not show as a change in counts.
+      # Warnings are capped here only: a PR that bumps the toolchain cannot fix new lints in base.
+      # RUSTFLAGS must stay set, or `target-cpu=native` of .cargo/config.toml applies.
       - name: Record base baseline
         working-directory: base-src
         env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/target
+          CARGO_TARGET_DIR: ${{ runner.temp }}/base-target
+          GUNGRAUN_HOME: ${{ runner.temp }}/gungraun
+          RUSTUP_TOOLCHAIN: ${{ steps.rust.outputs.toolchain }}
+          RUSTFLAGS: "-D warnings --cap-lints=warn"
+          CARGO_BUILD_WARNINGS: allow
         run: cargo bench -p pjs-bench --bench gungraun_parser -- --save-baseline=base
 
       - name: Read head gungraun-runner version
@@ -1100,8 +1124,23 @@ jobs:
         with:
           tool: gungraun-runner@${{ steps.head-runner.outputs.version }}
 
+      # `shell: bash` sets pipefail, so `tee` does not hide a failed comparison.
       - name: Compare head against base
-        run: cargo bench -p pjs-bench --bench gungraun_parser -- --baseline=base | tee "$RUNNER_TEMP/gungraun.txt"
+        shell: bash
+        env:
+          GUNGRAUN_HOME: ${{ runner.temp }}/gungraun
+        run: >-
+          cargo bench -p pjs-bench --bench gungraun_parser --
+          --baseline=base --callgrind-limits='ir=5%'
+          2>&1 | tee "$RUNNER_TEMP/gungraun.txt"
+
+      # Gungraun passes when it finds no baseline, so a comparison has to show in the output.
+      - name: Check that the head was built and compared
+        run: |
+          grep -q "Compiling pjs-bench v[^ ]* ($GITHUB_WORKSPACE/crates/pjs-bench)" "$RUNNER_TEMP/gungraun.txt" ||
+            { echo "::error::the head was not built, so the comparison did not measure it"; exit 1; }
+          grep -qE '^ +Instructions: +[0-9]+\|[0-9]+' "$RUNNER_TEMP/gungraun.txt" ||
+            { echo "::error::no benchmark was compared with the base baseline"; exit 1; }
 
       - name: Publish summary
         if: always()
@@ -1172,6 +1211,11 @@ jobs:
 
       - name: Test that the approval check rejects tampering
         run: bash formal/Extracted/scripts/test-gates.sh approval
+
+      - name: Test that the download pins reject tampering
+        run: |
+          bash formal/Extracted/scripts/test-gates.sh mathlib
+          bash formal/Extracted/scripts/test-gates.sh rustup
 
   # Checks the proofs of formal-build on a fresh runner that never builds or elaborates a proof
   # module. The verdict of the whole gate is ci-success, which also needs the other formal jobs.
@@ -1415,6 +1459,7 @@ jobs:
       - feature-matrix
       - msrv
       - miri
+      - bench-instructions
       - security-osv
       - security-deny
       - js-client-test
@@ -1455,6 +1500,7 @@ jobs:
           check feature-matrix            "${{ needs.feature-matrix.result }}"
           check msrv                      "${{ needs.msrv.result }}"
           check miri                      "${{ needs.miri.result }}"
+          check bench-instructions        "${{ needs.bench-instructions.result }}"
           check security-osv              "${{ needs.security-osv.result }}"
           check security-deny             "${{ needs.security-deny.result }}"
           check js-client-test            "${{ needs.js-client-test.result }}"

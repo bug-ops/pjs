@@ -5,14 +5,12 @@
 //! with ML-KEM key exchange. Certificate verification cannot be disabled.
 
 use rustls::{
-    ClientConfig, NamedGroup, RootCertStore,
+    ClientConfig, ClientConnection, NamedGroup, RootCertStore,
     crypto::aws_lc_rs,
     pki_types::{CertificateDer, pem::PemObject},
     version::TLS13,
 };
 use std::sync::Arc;
-use tokio::net::TcpStream;
-use tokio_tungstenite::MaybeTlsStream;
 
 use crate::error::BoxError;
 
@@ -169,23 +167,15 @@ fn is_post_quantum(group: NamedGroup) -> bool {
     )
 }
 
-/// Logs at `warn` level when a connection that completed the upgrade in
+/// Logs at `warn` level when a TLS handshake in
 /// [`KeyExchange::PreferPostQuantum`] mode negotiated a classical key exchange.
 ///
 /// Carries only the group name: no URL, host or credential.
-pub(super) fn warn_on_classical_fallback(
-    stream: &MaybeTlsStream<TcpStream>,
-    key_exchange: KeyExchange,
-) {
-    let MaybeTlsStream::Rustls(tls) = stream else {
-        return;
-    };
+pub(super) fn warn_on_classical_fallback(connection: &ClientConnection, key_exchange: KeyExchange) {
     if key_exchange != KeyExchange::PreferPostQuantum {
         return;
     }
-    let Some(group) = tls
-        .get_ref()
-        .1
+    let Some(group) = connection
         .negotiated_key_exchange_group()
         .map(|group| group.name())
     else {
