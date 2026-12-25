@@ -3,8 +3,8 @@
 
 A build job runs project code, which can upload artifacts and save cache entries. A verify job must
 therefore run on a fresh GitHub-hosted runner, build no proof module, restore no cache, read no
-output of a build job and keep downloaded artifacts out of the checkout. The only `lake` command it
-may spell out is `lake exe cache get`.
+output of a build job and keep downloaded artifacts out of the checkout. Its steps may spell out no
+`lake` command; Mathlib comes from formal/Extracted/scripts/fetch-mathlib.sh, which checks its digest.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BUILD_JOBS = ("formal-build", "formal-test", "formal-extract", "formal-extract-test")
 # A check script without `verify` runs the build half too; the test suites build tampered proofs.
 BUILDS = re.compile(
-    r"(?<![\w.-])lake(?![\w.-])(?![ \t]+exe[ \t]+cache[ \t]+get\b)(?:[ \t]+[\w:+-]+)?"
+    r"(?<![\w.-])lake(?![\w.-])(?:[ \t]+[\w:+-]+)?"
     r"|check-(?:gate|axioms)\.sh(?![ \t]+verify\b)|test-gate\.sh|test-gates\.sh[ \t]+axioms"
 )
 OUTSIDE_CHECKOUT = "${{ runner.temp }}/"
@@ -29,7 +29,7 @@ FORBIDDEN_STEPS = (
     {"run": "bash formal/Extracted/scripts/check-axioms.sh"},
     {"run": "cd formal && lake build"},
     {"run": "lake env lean Proofs.lean"},
-    {"run": "lake exe cache get && lake test"},
+    {"run": "lake exe cache get"},
     {"uses": "actions/cache@v0"},
     {"uses": "actions/setup-python@v0", "with": {"cache": "pip"}},
     {"uses": "actions/download-artifact@v0", "with": {"path": "."}},

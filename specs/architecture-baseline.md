@@ -314,7 +314,7 @@ CI observations: the whole pipeline runs on stable 1.100 except Miri and fuzz, w
 
 ## 15. Testing discipline
 
-See [[testing-strategy]] for the verified test pyramid, CI gates and guard tests. Summary: nextest unit tests (CI runs `--lib --bins` per OS/allocator), integration tests in `crates/*/tests/` (CI runs them in the coverage job and in `release.yml`), doctests per OS, proptest in `pjs-domain`, fuzz targets in `fuzz/`, criterion benches (not in CI), WASM native tests in CI and `wasm_bindgen_test` tests run locally only, Jest tests for `pjs-js-client`.
+See [[testing-strategy]] for the verified test pyramid, CI gates and guard tests. Summary: nextest unit tests (CI runs them per OS/allocator), integration tests in `crates/*/tests/` (CI runs them in the coverage job, except `pjs-demo`, in the macOS and Windows `system` legs and in `release.yml`), doctests per OS, proptest in `pjs-domain`, fuzz targets in `fuzz/`, criterion benches (not in CI), WASM native tests in CI and `wasm_bindgen_test` tests run locally only, Jest tests for `pjs-js-client`.
 
 **Rule:** new public API gets a unit test and a runnable doctest; a new port/adapter gets an integration test wiring the real adapter; a hot-path change records criterion before/after numbers in the PR.
 

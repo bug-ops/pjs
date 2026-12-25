@@ -14,7 +14,9 @@ use pjson_rs::stream::priority::{PriorityStreamFrame, PriorityStreamer};
 use pjson_rs_domain::Stream;
 use pjson_rs_domain::entities::frame::FrameBody;
 use pjson_rs_domain::entities::stream::StreamConfig;
-use pjson_rs_domain::value_objects::{JsonData, SessionId};
+use pjson_rs_domain::services::skeleton;
+use pjson_rs_domain::value_objects::{JsonData, MAX_DESERIALIZE_DEPTH, SessionId};
+use proptest::prelude::*;
 use serde_json::{Value, json};
 
 fn golden_cases() -> Vec<(&'static str, Value, Value)> {
@@ -79,4 +81,64 @@ fn priority_streamer_float_placeholder_is_a_float() {
 
     assert!(skeleton["x"].is_f64(), "{skeleton}");
     assert!(!skeleton["n"].is_f64(), "{skeleton}");
+}
+
+/// `PriorityStreamer` builds objects of more than 11 members another way.
+#[test]
+fn priority_streamer_skeleton_matches_on_objects_around_the_bulk_threshold() {
+    let kinds = [
+        json!("s"),
+        json!(7),
+        json!(u64::MAX),
+        json!(1.5),
+        json!(true),
+        json!(null),
+        json!([1]),
+        json!({"nested": 2.5}),
+    ];
+    for members in [11, 12, 40] {
+        let document = Value::Object(
+            (0..members)
+                .map(|i| (format!("k{i}"), kinds[i % kinds.len()].clone()))
+                .collect(),
+        );
+
+        assert_eq!(
+            streamer_skeleton(&document),
+            stream_skeleton(&document),
+            "{members} members"
+        );
+    }
+}
+
+/// Documents shallower than the depth bound of either walk.
+fn any_document() -> impl Strategy<Value = Value> {
+    let leaf = prop_oneof![
+        Just(Value::Null),
+        any::<bool>().prop_map(Value::from),
+        any::<i64>().prop_map(Value::from),
+        ((1_u64 << 63)..=u64::MAX).prop_map(Value::from),
+        (-1.0e12..1.0e12_f64).prop_map(Value::from),
+        Just(json!(1.0)),
+        ".{0,8}".prop_map(Value::from),
+    ];
+    leaf.prop_recursive(6, 48, 6, |inner| {
+        prop_oneof![
+            prop::collection::vec(inner.clone(), 0..6).prop_map(Value::Array),
+            prop::collection::btree_map(".{0,6}", inner, 0..16)
+                .prop_map(|members| Value::Object(members.into_iter().collect())),
+        ]
+    })
+}
+
+proptest! {
+    #[test]
+    fn priority_streamer_and_shared_skeleton_agree_on_any_document(document in any_document()) {
+        let shared = skeleton(&JsonData::from(document.clone()), MAX_DESERIALIZE_DEPTH);
+
+        prop_assert_eq!(
+            streamer_skeleton(&document),
+            serde_json::to_value(shared).expect("serializes")
+        );
+    }
 }

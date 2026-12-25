@@ -13,10 +13,16 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-use axum::{Router, extract::ConnectInfo, routing::get};
+use axum::{
+    Router,
+    body::{Body, Bytes},
+    extract::ConnectInfo,
+    routing::get,
+};
 use pjson_rs::infrastructure::http::{ConnectionLimits, ShutdownConfig, serve_with_limits};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -203,9 +209,19 @@ async fn max_connection_duration_closes_connection_with_stalled_body_reader() {
     // Large enough that it cannot fit into the client's OS-level receive
     // buffer plus the server's send buffer, so hyper's writer genuinely
     // stalls in `poll_flush` waiting on socket writability rather than the
-    // whole body slipping through before the deadline fires.
-    let big_body_router =
-        Router::new().route("/big", get(|| async { vec![0u8; 64 * 1024 * 1024] }));
+    // whole body slipping through before the deadline fires. Chunked because
+    // Windows accepts a whole send buffer of any size, so one large buffer
+    // never stalls there.
+    static CHUNK: [u8; 64 * 1024] = [0; 64 * 1024];
+    let big_body_router = Router::new().route(
+        "/big",
+        get(|| async {
+            Body::from_stream(futures::stream::iter(std::iter::repeat_n(
+                Ok::<_, Infallible>(Bytes::from_static(&CHUNK)),
+                1024,
+            )))
+        }),
+    );
     let addr = spawn_server(big_body_router, limits).await;
 
     let mut client = TcpStream::connect(addr).await.expect("connect");
@@ -216,8 +232,8 @@ async fn max_connection_duration_closes_connection_with_stalled_body_reader() {
 
     // Never read the response at all until well past the configured
     // deadline: the request is complete (so `ResponseBodyTimeoutLayer`'s
-    // idle-producer case does not apply either — the producer here is an
-    // already-materialized `Vec`, never idle), but the client refuses to
+    // idle-producer case does not apply either — the producer here is always
+    // ready, never idle), but the client refuses to
     // drain the socket, so hyper's writer stalls in `poll_flush` waiting on
     // socket writability.
     tokio::time::sleep(Duration::from_millis(700)).await;

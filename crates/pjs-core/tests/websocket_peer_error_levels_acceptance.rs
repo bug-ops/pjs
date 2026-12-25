@@ -129,11 +129,16 @@ async fn a_connection_reset_is_logged_at_info_as_a_peer_disconnect() {
         Vec::<String>::new(),
         "a reset is not a protocol violation"
     );
+    // The OS words the error; Windows' text for WSAECONNRESET has no "reset" in it.
+    let reset = if cfg!(windows) {
+        "os error 10054"
+    } else {
+        "reset"
+    };
     assert!(
-        levels
-            .info
-            .iter()
-            .any(|line| line.to_lowercase().contains("reset")),
+        levels.info.iter().any(|line| {
+            line.contains("WebSocket peer disconnected") && line.to_lowercase().contains(reset)
+        }),
         "no INFO line reports the reset: {:?}",
         levels.info
     );

@@ -14,7 +14,7 @@ use std::num::NonZeroUsize;
 use pjson_rs_domain::Stream;
 use pjson_rs_domain::entities::frame::FrameBody;
 use pjson_rs_domain::entities::stream::StreamConfig;
-use pjson_rs_domain::services::skeleton;
+use pjson_rs_domain::services::{LeafKind, skeleton};
 use pjson_rs_domain::value_objects::{
     JsonData, MAX_DESERIALIZE_DEPTH, PathSegment, Priority, SessionId,
 };
@@ -60,6 +60,28 @@ fn skeleton_replaces_object_members_with_placeholders() {
     );
     assert!(result["f"].is_f64(), "float placeholder must stay a float");
     assert!(result["i"].is_i64() || result["i"].is_u64());
+}
+
+#[test]
+fn leaf_kind_is_the_same_for_both_document_types() {
+    for (value, kind, placeholder) in [
+        (json!(null), Some(LeafKind::Null), Some(json!(null))),
+        (json!(true), Some(LeafKind::Bool), Some(json!(false))),
+        (json!(i64::MIN), Some(LeafKind::Integer), Some(json!(0))),
+        (json!(u64::MAX), Some(LeafKind::Integer), Some(json!(0))),
+        (json!(1.0), Some(LeafKind::Float), Some(json!(0.0))),
+        (json!("s"), Some(LeafKind::String), Some(json!(null))),
+        (json!([1]), Some(LeafKind::Array), Some(json!([]))),
+        (json!({}), None, None),
+    ] {
+        assert_eq!(LeafKind::from_value(&value), kind, "{value}");
+        assert_eq!(LeafKind::from_data(&data(value.clone())), kind, "{value}");
+        assert_eq!(
+            kind.map(|kind| as_value(&kind.placeholder())),
+            placeholder,
+            "{value}"
+        );
+    }
 }
 
 #[test]

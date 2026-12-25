@@ -132,20 +132,60 @@ impl Walk<'_> {
     }
 }
 
-/// Members of `map` in key byte order; the inline prefix saves dereferences on short keys.
-fn members_by_key(map: &HashMap<String, JsonData>) -> Vec<(u128, &String, &JsonData)> {
+/// Members of `map` in key byte order, each with a scratch sort prefix.
+///
+/// Sorting on an inline prefix saves a key dereference per comparison. Keys that
+/// tie on their first 16 bytes are prefixed again after the bytes their run
+/// shares, so a long shared prefix is compared once instead of on every step.
+fn members_by_key(map: &HashMap<String, JsonData>) -> Vec<Member<'_>> {
     let mut members: Vec<_> = map
         .iter()
-        .map(|(key, value)| {
-            let mut prefix = [0; 16];
-            for (slot, byte) in prefix.iter_mut().zip(key.bytes()) {
-                *slot = byte;
-            }
-            (u128::from_be_bytes(prefix), key, value)
-        })
+        .map(|(key, value)| (key_prefix(key, 0), key, value))
         .collect();
-    members.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    members.sort_unstable_by_key(|member| member.0);
+    for tied in members.chunk_by_mut(|a, b| a.0 == b.0) {
+        if tied.len() > 1 {
+            let shared = shared_prefix_len(tied);
+            for member in &mut *tied {
+                member.0 = key_prefix(member.1, shared);
+            }
+            tied.sort_unstable_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+        }
+    }
     members
+}
+
+/// One object member while its siblings are sorted: sort prefix, key, value.
+type Member<'a> = (u128, &'a String, &'a JsonData);
+
+/// Number of leading bytes that every key of `members` has in common.
+fn shared_prefix_len(members: &[Member<'_>]) -> usize {
+    let Some(((_, first, _), rest)) = members.split_first() else {
+        return 0;
+    };
+    let mut shared = first.as_bytes();
+    for (_, key, _) in rest {
+        // The slice comparison is vectorised; bytes are counted only when it fails.
+        if !key.as_bytes().starts_with(shared) {
+            let len = shared
+                .iter()
+                .zip(key.as_bytes())
+                .take_while(|(a, b)| a == b)
+                .count();
+            shared = shared.split_at(len).0;
+        }
+    }
+    shared.len()
+}
+
+/// The 16 bytes of `key` from `start`, zero-padded, as an integer of the same order.
+fn key_prefix(key: &str, start: usize) -> u128 {
+    let mut prefix = [0; 16];
+    let tail = key.as_bytes().get(start..).unwrap_or_default();
+    for (slot, byte) in prefix.iter_mut().zip(tail) {
+        *slot = *byte;
+    }
+    u128::from_be_bytes(prefix)
 }
 
 /// The skeleton restricted to the paths that `patches` will fill.

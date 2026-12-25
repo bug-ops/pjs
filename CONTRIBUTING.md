@@ -358,7 +358,7 @@ cargo fmt --all
 # 2. Check for clippy warnings
 cargo clippy --workspace --all-features --all-targets -- -D warnings
 
-# 3. Run all tests
+# 3. Run all tests, integration tests under crates/*/tests included (no --lib --bins)
 cargo nextest run --workspace --all-features
 
 # 4. Verify doctests
@@ -382,7 +382,7 @@ cargo llvm-cov nextest --workspace --summary-only
    git rebase origin/main
    ```
 
-2. Run the full CI check locally:
+2. Run the full CI check locally. The test command runs unit and integration tests; do not narrow it with `--lib --bins`:
    ```bash
    cargo fmt --all --check
    cargo clippy --workspace --all-features --all-targets -- -D warnings
@@ -455,7 +455,7 @@ Closes #123
    - Security scanning (OSV, `cargo deny`)
    - WASM builds, bundle size and type drift check (if applicable)
    - JS client tests on Node 22.20.0 and 24 (if applicable)
-   - Instruction-count benchmarks via gungraun (report-only, never gating)
+   - Instruction-count gate via gungraun (fails above +5% on `gungraun_parser`)
 
 2. **Code Review**: At least one maintainer approval required
    - Architecture compliance
@@ -639,7 +639,7 @@ See `crates/pjs-bench/README.md` (Before/After Comparison) for the full A/B proc
 - `http_streaming.rs`, `http_serve_lifecycle.rs` - HTTP adapter
 - `websocket_controller.rs` - WebSocket controller
 - `client_apply_patches.rs` - Client patch application (needs `--cfg pjs_bench`)
-- `gungraun_parser.rs` - Instruction counts (Linux only; CI report-only job)
+- `gungraun_parser.rs` - Instruction counts (Linux only; CI gate at +5%)
 
 ## Documentation
 

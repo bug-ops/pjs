@@ -45,7 +45,7 @@ verified: 2026-12-15
 
 **Covered.** `services::plan_patches` and `services::skeleton` (used by HTTP through `Stream` and by the WASM bindings), HTTP frame framing (`Stream::chunk_patches_for_commit`, `commit_frame_plan`), and `Set` application through `JsonReconstructor`.
 
-**Out of scope.** `PriorityStreamer::analyze` ([[045-priority-stream-planning/spec|045]]), the WebSocket planner, the TypeScript client (its conformance to `Set` is not verified), WASM per-priority-level framing (the planner it uses is covered), the SIMD parser, transports, `Merge`/`Append`/`AppendStr`, and code extraction (L3) of anything but `json_tree::set` (FR-082-004).
+**Out of scope.** `PriorityStreamer::analyze` ([[045-priority-stream-planning/spec|045]]), the WebSocket planner, the TypeScript client (not part of this oracle; its conformance to `Set` is checked by the shared patch cases of [[073-js-client-core/spec|spec 073]]), WASM per-priority-level framing (the planner it uses is covered), the SIMD parser, transports, `Merge`/`Append`/`AppendStr`, and code extraction (L3) of anything but `json_tree::set` (FR-082-004).
 
 **Addressing.** Paths use the custom JSONPath-like text grammar of FR-042-011, not RFC 6901 JSON Pointer.
 
@@ -145,7 +145,7 @@ Not covered: `apply_patch`, the reconstructor's patch loop, `Merge`/`Append`/`Ap
 |---|---|---|
 | `External/TypesExternal.lean`, `External/FunsExternal.lean` | `serde_json::Map` (a `BTreeMap`) as an ordered finite map (`get_mut`, `insert`), `Number` as its token, `String` equality, byte order, clone and hash, `split_last` | human approval of the files; no proof compares them with Rust |
 | Charon, Aeneas and the Aeneas Lean library | translation of MIR to Lean and the library's models of core types | nothing; release archive pinned by SHA-256 in `formal/Extracted/tools.toml` |
-| Prebuilt Mathlib `.olean` files | fetched by `lake exe cache get`, not rechecked by the kernel | nothing: `lean4checker` was not added in Phase 4b; the exposure stays as accepted risk tracked in #947 |
+| Prebuilt Mathlib `.olean` files | downloaded from the Mathlib cache, not rechecked by the kernel | SHA-256 of the downloaded set, pinned on first use in `tools.toml` and checked by `scripts/fetch-mathlib.sh` before unpacking (#947) |
 | No `preserve_order` | otherwise `Map` is an `IndexMap` and the key-order model is false | `scripts/extract.sh` checks the workspace feature graph; a downstream user's feature unification is not covered |
 
 These models are definitions, not axioms, so `#print axioms` does not show them.
@@ -243,7 +243,7 @@ Limits of the L3 extraction:
 
 - `formal/Extracted/lean-toolchain` must equal `formal/lean-toolchain`, so L2 and L3 are tied to the Lean version of an Aeneas nightly. `formal/` leads and `Extracted` follows.
 - `json_tree::{resolve_mut, set}` use nested `match` instead of `?`/`ok_or` because Aeneas cannot model these on `Result<&mut T, E>` (#946).
-- Accepted risk: the prebuilt Mathlib `.olean` files are not re-verified. `lake exe cache get` does not check the downloaded bytes and the kernel does not recheck imported modules, so the L3 build and `#print axioms` trust `cache.mathlib.org`; their integrity rests on TLS with a classical certificate signature only (no post-quantum protection). The job holds no secrets, so the damage is limited to a falsely green L3 check. `lean4checker` or a source build of Mathlib would remove it (#947).
+- The kernel does not recheck the prebuilt Mathlib `.olean` files, and `cache.mathlib.org` is authenticated by a classical certificate signature only (no post-quantum protection). `scripts/fetch-mathlib.sh` therefore unpacks them only if the downloaded set has the SHA-256 pinned in `tools.toml`, a check that does not depend on TLS (#947). The pin is trust on first use: it says that the files did not change since it was taken, not that they were right then. It is renewed only with a new Mathlib revision. A runner whose `curl` is older than 7.84 would make the cache tool download a static `curl` checked by TLS only; the hosted Ubuntu runners have a newer one. The dated extraction nightly is pinned too: `scripts/fetch-tools.sh` compares the whole channel manifest with `rust_manifest_sha256` before anything is installed, replaces an installed toolchain of that name, and lets `rustup` install from a local mirror that serves this manifest, so every archive is checked against it. A check of the installed manifest does not suffice: `rustup` runs the new compiler while installing it. The other Rust toolchains of CI and release are not pinned by digest (#978, `pqc`). `formal-extract` is still exposed through them: it installs the unpinned `1.100` before `fetch-tools.sh` on the same runner.
 - The `sorry_count` of the L2 gate event counts only the files whose module is reachable from the package (`reachable_modules`), so a stray `sorry` under `Extracted/` is not counted (#948). `scripts/test-gate.sh` plants such a file and expects `sorry_count 0`.
 - The `run_cmd` bypass of `check-axioms.sh` (`set_refines : True` passing) is closed by the same isolation: `formal-extract` builds and exports, `formal-extract-verify` replays on a fresh runner. The remaining risks of the L2 list above apply to L3 too.
 
@@ -264,7 +264,7 @@ Limits of the L3 extraction:
 
 ## Open Questions
 
-- Extending the oracle to the TypeScript client (same JSON Lines cases through the WASM build): revisit after Phase 2.
+- Extending the oracle to the TypeScript client (same JSON Lines cases through the WASM build): revisit after Phase 2. `Set` itself is compared between the Rust and TypeScript appliers by the shared cases of [[073-js-client-core/spec|spec 073]].
 - Publishing the theorems in the protocol documentation: revisit after Phase 2.
 
 ## See Also

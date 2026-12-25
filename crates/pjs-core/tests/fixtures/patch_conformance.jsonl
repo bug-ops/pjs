@@ -1,0 +1,51 @@
+{"name":"set replaces the root","start":{"a":1},"patches":[{"op":"set","path":"$","value":[1,2]}],"expected":{"state":[1,2],"skipped":0}}
+{"name":"set replaces a field with another kind","start":{"a":1},"patches":[{"op":"set","path":"$.a","value":{"b":[null,true,"s"]}}],"expected":{"state":{"a":{"b":[null,true,"s"]}},"skipped":0}}
+{"name":"set stores null","start":{"a":1},"patches":[{"op":"set","path":"$.a","value":null}],"expected":{"state":{"a":null},"skipped":0}}
+{"name":"set inserts a key into an existing object","start":{"a":{}},"patches":[{"op":"set","path":"$.a.b","value":2}],"expected":{"state":{"a":{"b":2}},"skipped":0}}
+{"name":"set overwrites an array element","start":{"list":[1,2]},"patches":[{"op":"set","path":"$.list[1]","value":3}],"expected":{"state":{"list":[1,3]},"skipped":0}}
+{"name":"set reaches a field under a root array element","start":[{"a":0}],"patches":[{"op":"set","path":"$[0].a","value":1}],"expected":{"state":[{"a":1}],"skipped":0}}
+{"name":"set addresses a dotted key","start":{"a.b":0,"a":{"b":0}},"patches":[{"op":"set","path":"$[\"a.b\"]","value":1}],"expected":{"state":{"a.b":1,"a":{"b":0}},"skipped":0}}
+{"name":"merge inserts and overwrites root entries","start":{"a":1,"b":2},"patches":[{"op":"merge","path":"$","value":{"b":3,"c":4}}],"expected":{"state":{"a":1,"b":3,"c":4},"skipped":0}}
+{"name":"merge is shallow on a field","start":{"o":{"x":{"y":1},"k":0}},"patches":[{"op":"merge","path":"$.o","value":{"x":{"z":2}}}],"expected":{"state":{"o":{"x":{"z":2},"k":0}},"skipped":0}}
+{"name":"merge reaches an array element","start":{"list":[{"a":1}]},"patches":[{"op":"merge","path":"$.list[0]","value":{"b":2}}],"expected":{"state":{"list":[{"a":1,"b":2}]},"skipped":0}}
+{"name":"append extends the root array","start":[1],"patches":[{"op":"append","path":"$","value":[2,3]}],"expected":{"state":[1,2,3],"skipped":0}}
+{"name":"append extends a field","start":{"list":[1]},"patches":[{"op":"append","path":"$.list","value":[[2],3]}],"expected":{"state":{"list":[1,[2],3]},"skipped":0}}
+{"name":"append extends a nested array element","start":{"m":[[1]]},"patches":[{"op":"append","path":"$.m[0]","value":[2]}],"expected":{"state":{"m":[[1,2]]},"skipped":0}}
+{"name":"append of an empty array changes nothing","start":{"list":[1]},"patches":[{"op":"append","path":"$.list","value":[]}],"expected":{"state":{"list":[1]},"skipped":0}}
+{"name":"append_str extends the root string","start":"ab","patches":[{"op":"append_str","path":"$","value":"cd"}],"expected":{"state":"abcd","skipped":0}}
+{"name":"append_str extends a field","start":{"s":"ab"},"patches":[{"op":"append_str","path":"$.s","value":"cd"}],"expected":{"state":{"s":"abcd"},"skipped":0}}
+{"name":"append_str extends an array element","start":{"list":["ab"]},"patches":[{"op":"append_str","path":"$.list[0]","value":"cd"}],"expected":{"state":{"list":["abcd"]},"skipped":0}}
+{"name":"patches of one frame apply in order","start":{"list":[],"s":""},"patches":[{"op":"set","path":"$.s","value":"a"},{"op":"append_str","path":"$.s","value":"b"},{"op":"append","path":"$.list","value":[{"n":null}]},{"op":"set","path":"$.list[0].n","value":1}],"expected":{"state":{"list":[{"n":1}],"s":"ab"},"skipped":0}}
+{"name":"set past the end of an array is rejected","start":{"list":[1]},"patches":[{"op":"set","path":"$.list[1]","value":2}],"expected":{"state":{"list":[1]},"skipped":1}}
+{"name":"set of an index on an object is rejected","start":{"a":{}},"patches":[{"op":"set","path":"$.a[0]","value":1}],"expected":{"state":{"a":{}},"skipped":1}}
+{"name":"set of a key on an array is rejected","start":{"list":[1]},"patches":[{"op":"set","path":"$.list.a","value":1}],"expected":{"state":{"list":[1]},"skipped":1}}
+{"name":"set below a scalar is rejected","start":{"a":1},"patches":[{"op":"set","path":"$.a.b.c","value":1}],"expected":{"state":{"a":1},"skipped":1}}
+{"name":"set below null is rejected","start":{"a":null},"patches":[{"op":"set","path":"$.a.b","value":1}],"expected":{"state":{"a":null},"skipped":1}}
+{"name":"set of an index under a missing key is rejected","start":{},"patches":[{"op":"set","path":"$.a[0]","value":1}],"expected":{"state":{},"skipped":1}}
+{"name":"set of an index two levels under a missing key is rejected","start":{},"patches":[{"op":"set","path":"$.a.b[0]","value":1}],"expected":{"state":{},"skipped":1}}
+{"name":"set of an index three levels under a missing key is rejected","start":{},"patches":[{"op":"set","path":"$.a.b.c[0]","value":1}],"expected":{"state":{},"skipped":1}}
+{"name":"merge into the root array is rejected","start":[1],"patches":[{"op":"merge","path":"$","value":{"a":1}}],"expected":{"state":[1],"skipped":1}}
+{"name":"merge into an array field is rejected","start":{"list":[1]},"patches":[{"op":"merge","path":"$.list","value":{"a":1}}],"expected":{"state":{"list":[1]},"skipped":1}}
+{"name":"merge of a non-object is rejected","start":{"o":{}},"patches":[{"op":"merge","path":"$.o","value":[1]}],"expected":{"state":{"o":{}},"skipped":1}}
+{"name":"merge into a missing key is rejected","start":{},"patches":[{"op":"merge","path":"$.a","value":{"m":1}}],"expected":{"state":{},"skipped":1}}
+{"name":"merge below a missing parent is rejected","start":{},"patches":[{"op":"merge","path":"$.a.b","value":{"m":1}}],"expected":{"state":{},"skipped":1}}
+{"name":"append to the root object is rejected","start":{"a":1},"patches":[{"op":"append","path":"$","value":[1]}],"expected":{"state":{"a":1},"skipped":1}}
+{"name":"append to a string is rejected","start":{"s":"a"},"patches":[{"op":"append","path":"$.s","value":[1]}],"expected":{"state":{"s":"a"},"skipped":1}}
+{"name":"append to a missing key is rejected","start":{},"patches":[{"op":"append","path":"$.a","value":[1]}],"expected":{"state":{},"skipped":1}}
+{"name":"append below a missing parent is rejected","start":{},"patches":[{"op":"append","path":"$.a.b","value":[1]}],"expected":{"state":{},"skipped":1}}
+{"name":"append_str to a number is rejected","start":{"n":1},"patches":[{"op":"append_str","path":"$.n","value":"x"}],"expected":{"state":{"n":1},"skipped":1}}
+{"name":"append_str of a non-string is rejected","start":{"s":"a"},"patches":[{"op":"append_str","path":"$.s","value":1}],"expected":{"state":{"s":"a"},"skipped":1}}
+{"name":"append_str past the end of an array is rejected","start":{"list":["a"]},"patches":[{"op":"append_str","path":"$.list[1]","value":"x"}],"expected":{"state":{"list":["a"]},"skipped":1}}
+{"name":"append_str below a missing parent is rejected","start":{},"patches":[{"op":"append_str","path":"$.a.b","value":"x"}],"expected":{"state":{},"skipped":1}}
+{"name":"delete below a missing parent is rejected","start":{},"patches":[{"op":"delete","path":"$.a.b"}],"expected":{"state":{},"skipped":1}}
+{"name":"delete of the root is rejected","start":{"a":1},"patches":[{"op":"delete","path":"$"}],"expected":{"state":{"a":1},"skipped":1}}
+{"name":"delete past the end of an array is rejected","start":{"list":[1]},"patches":[{"op":"delete","path":"$.list[1]"}],"expected":{"state":{"list":[1]},"skipped":1}}
+{"name":"a rejected last patch keeps the earlier ones","start":{"a":0,"num":1},"patches":[{"op":"set","path":"$.a","value":5},{"op":"append","path":"$.num","value":[1]}],"expected":{"state":{"a":5,"num":1},"skipped":1}}
+{"name":"a rejected patch and the ones after it","start":{"a":0,"num":1},"patches":[{"op":"set","path":"$.a","value":5},{"op":"append","path":"$.num","value":[1]},{"op":"set","path":"$.a","value":7}],"difference":"failing-patch","rust":{"state":{"a":5,"num":1},"error":"expected-array"},"client":{"state":{"a":7,"num":1},"skipped":1}}
+{"name":"set creates one missing parent","start":{},"patches":[{"op":"set","path":"$.a.b","value":1}],"difference":"set-creates-parents","rust":{"state":{},"error":"key-not-found"},"client":{"state":{"a":{"b":1}},"skipped":0}}
+{"name":"set creates several missing parents under an array element","start":{"list":[{}]},"patches":[{"op":"set","path":"$.list[0].a.b.c","value":[1]}],"difference":"set-creates-parents","rust":{"state":{"list":[{}]},"error":"key-not-found"},"client":{"state":{"list":[{"a":{"b":{"c":[1]}}}]},"skipped":0}}
+{"name":"append of a scalar to a field","start":{"list":[1]},"patches":[{"op":"append","path":"$.list","value":2}],"difference":"scalar-append","rust":{"state":{"list":[1]},"error":"not-a-wire-patch"},"client":{"state":{"list":[1,2]},"skipped":0}}
+{"name":"append of an object to the root array","start":[],"patches":[{"op":"append","path":"$","value":{"a":1}}],"difference":"scalar-append","rust":{"state":[],"error":"not-a-wire-patch"},"client":{"state":[{"a":1}],"skipped":0}}
+{"name":"delete removes a field","start":{"a":1,"b":2},"patches":[{"op":"delete","path":"$.a"}],"difference":"delete","rust":{"state":{"a":1,"b":2},"error":"not-a-wire-patch"},"client":{"state":{"b":2},"skipped":0}}
+{"name":"delete splices an array element","start":{"list":[1,2,3]},"patches":[{"op":"delete","path":"$.list[1]"}],"difference":"delete","rust":{"state":{"list":[1,2,3]},"error":"not-a-wire-patch"},"client":{"state":{"list":[1,3]},"skipped":0}}
+{"name":"delete of a missing last key is an applied no-op","start":{"a":{}},"patches":[{"op":"delete","path":"$.a.b"}],"difference":"delete","rust":{"state":{"a":{}},"error":"not-a-wire-patch"},"client":{"state":{"a":{}},"skipped":0}}

@@ -9,7 +9,10 @@ use pjson_rs_domain::entities::frame::FramePatch;
 use pjson_rs_domain::entities::stream::StreamConfig;
 use pjson_rs_domain::services::{PriorityHeuristicConfig, plan_patches};
 use pjson_rs_domain::value_objects::{JsonData, PathSegment, Priority, SessionId};
+use proptest::prelude::*;
 use serde_json::{Value, json};
+use std::cmp::Reverse;
+use std::collections::BTreeSet;
 
 /// Keys of equal priority, in UTF-8 byte order: digits, upper case, `_`,
 /// lower case, non-ASCII.
@@ -185,4 +188,37 @@ fn extract_prioritized_patches_orders_equal_priorities_by_path() {
 
     let want: Vec<Vec<String>> = SORTED_KEYS.iter().map(|k| vec![(*k).to_owned()]).collect();
     assert_eq!(paths(&patches), want);
+}
+
+/// Keys that tie on the first 16 or 32 bytes, are prefixes of one another, or
+/// split a multibyte character at byte 16.
+fn colliding_key() -> impl Strategy<Value = String> {
+    let prefix = prop::sample::select(vec![
+        "",
+        "customer_address",
+        "customer_address_line_",
+        "fifteen_bytes__\u{e9}",
+        "https://example.com/api/v1/resources/",
+    ]);
+    (prefix, "[ab\0\u{e9}\u{20ac}]{0,20}").prop_map(|(prefix, tail)| format!("{prefix}{tail}"))
+}
+
+proptest! {
+    #[test]
+    fn plan_patches_order_equals_a_plain_byte_sort_of_the_keys(
+        keys in prop::collection::btree_set(colliding_key(), 1..64),
+    ) {
+        let data = Value::Object(keys.iter().map(|k| (k.clone(), json!(1))).collect());
+
+        let got: Vec<(Priority, String)> = planned(&data, &PriorityHeuristicConfig::default())
+            .iter()
+            .map(|(patch, priority)| (*priority, key_path(patch).concat()))
+            .collect();
+
+        let mut want = got.clone();
+        want.sort_by(|a, b| (Reverse(a.0), a.1.as_bytes()).cmp(&(Reverse(b.0), b.1.as_bytes())));
+        prop_assert_eq!(&got, &want);
+        let delivered: BTreeSet<String> = got.into_iter().map(|(_, key)| key).collect();
+        prop_assert_eq!(delivered, keys);
+    }
 }

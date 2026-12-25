@@ -11,4 +11,4 @@ pub use patch_plan::{PatchPlan, plan_patches};
 pub use priority::{
     PriorityHeuristicConfig, ValueShape, compute_priority, compute_root_member_priority,
 };
-pub use skeleton::skeleton;
+pub use skeleton::{LeafKind, skeleton};

@@ -44,7 +44,7 @@ flowchart TD
 | Gate | Passes when |
 |------|-------------|
 | `quality` | rustfmt clean, clippy clean with `-D warnings` on all targets and features |
-| `test` | all `--lib --bins` tests pass on 3 OS x 2 allocators |
+| `test` | all `--lib --bins` tests pass on 3 OS x 2 allocators; integration tests pass on macOS and Windows (`system`) |
 | `ci-success` | no required job is failed or cancelled |
 | `security-deny` | no denied advisory, banned crate, unlicensed or yanked dependency |
 
@@ -54,4 +54,4 @@ CI is itself the verification layer; local equivalents are the commands in `CLAU
 
 ## Security notes
 
-Least privilege is incomplete (#588). `pull_request_target` workflows run only trusted base-branch code. Dependabot auto-merge limited to patch/minor after all checks pass.
+Least privilege is incomplete (#588). Labeler and auto-merge run on `pull_request` with job-level write permissions (#928). Dependabot auto-merge limited to patch/minor after all checks pass.

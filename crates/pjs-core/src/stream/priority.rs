@@ -10,7 +10,7 @@ use crate::Result;
 use crate::domain::value_objects::{JsonPath, PathSegment, Priority};
 use crate::error::PlanError;
 use crate::stream::patch::{MAX_PATCH_PATH_DEPTH, WirePatch};
-use pjson_rs_domain::services::{PriorityHeuristicConfig, ValueShape, compute_priority};
+use pjson_rs_domain::services::{LeafKind, PriorityHeuristicConfig, ValueShape, compute_priority};
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -56,6 +56,9 @@ pub enum PriorityStreamFrame {
         checksum: Option<u64>,
     },
 }
+
+/// Most entries in one node of the `BTreeMap` behind `serde_json::Map`.
+const BTREE_NODE_CAPACITY: usize = 11;
 
 /// Priority-based JSON streamer
 ///
@@ -128,7 +131,7 @@ impl PriorityStreamer {
         let mut plan = StreamingPlan::new();
 
         // Generate skeleton
-        let skeleton = self.generate_skeleton(json);
+        let skeleton = self.generate_skeleton(json)?;
         plan.frames.push_back(PriorityStreamFrame::Skeleton {
             data: skeleton,
             priority: Priority::CRITICAL,
@@ -226,29 +229,35 @@ impl PriorityStreamer {
         !matches!(json, JsonValue::Object(_) | JsonValue::Array(_))
     }
 
-    /// Generate skeleton structure with null/empty values
-    fn generate_skeleton(&self, json: &JsonValue) -> JsonValue {
-        match json {
+    /// The `serde_json` counterpart of `services::skeleton`: the same [`LeafKind`]
+    /// placeholders, with depth bounded by `check_depth` in [`Self::analyze`].
+    fn generate_skeleton(&self, json: &JsonValue) -> Result<JsonValue> {
+        Ok(match json {
+            // Above one `BTreeMap` node, bulk building beats insertion; below it, the
+            // temporary buffer costs more than it saves (#924).
+            JsonValue::Object(map) if map.len() > BTREE_NODE_CAPACITY => {
+                let mut members = Vec::with_capacity(map.len());
+                for (key, value) in map {
+                    members.push((key.clone(), self.member_skeleton(value)?));
+                }
+                JsonValue::Object(members.into_iter().collect())
+            }
             JsonValue::Object(map) => {
                 let mut skeleton = JsonMap::new();
                 for (key, value) in map {
-                    skeleton.insert(
-                        key.clone(),
-                        match value {
-                            JsonValue::Array(_) => JsonValue::Array(vec![]),
-                            JsonValue::Object(_) => self.generate_skeleton(value),
-                            JsonValue::String(_) => JsonValue::Null,
-                            JsonValue::Number(n) if n.is_f64() => JsonValue::from(0.0),
-                            JsonValue::Number(_) => JsonValue::Number(0.into()),
-                            JsonValue::Bool(_) => JsonValue::Bool(false),
-                            JsonValue::Null => JsonValue::Null,
-                        },
-                    );
+                    skeleton.insert(key.clone(), self.member_skeleton(value)?);
                 }
                 JsonValue::Object(skeleton)
             }
             JsonValue::Array(_) => JsonValue::Array(vec![]),
             _ => JsonValue::Null,
+        })
+    }
+
+    fn member_skeleton(&self, value: &JsonValue) -> Result<JsonValue> {
+        match LeafKind::from_value(value) {
+            Some(kind) => Ok(serde_json::to_value(kind.placeholder())?),
+            None => self.generate_skeleton(value),
         }
     }
 
@@ -542,7 +551,7 @@ mod tests {
             "posts": ["post1", "post2"]
         });
 
-        let skeleton = streamer.generate_skeleton(&json);
+        let skeleton = streamer.generate_skeleton(&json).unwrap();
         let expected = json!({
             "name": null,
             "age": 0,

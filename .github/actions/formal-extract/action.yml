@@ -17,12 +17,14 @@ runs:
       run: bash formal/Extracted/scripts/extract.sh --emit-dir "$RUNNER_TEMP/formal-extract-events"
 
     # Mathlib is downloaded on every run: at about 7 GB it must stay out of actions/cache.
+    - name: Fetch the Mathlib cache
+      shell: bash
+      run: bash formal/Extracted/scripts/fetch-mathlib.sh
+
     - name: Build the L3 package
       shell: bash
       working-directory: formal/Extracted
-      run: |
-        lake exe cache get
-        lake build
+      run: lake build
 
     # Nothing here is a verdict: that is ci-success, which needs formal-extract-verify.
     - name: Export the proofs

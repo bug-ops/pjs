@@ -30,13 +30,13 @@ This document describes the test pyramid as it exists, the CI gates that enforce
 
 | Layer | Tool and location | Scope | Runs in CI |
 |---|---|---|---|
-| Unit | inline `#[cfg(test)]`/`#[test]`/`#[tokio::test]` in `crates/*/src` (about 1100 test fns in `pjs-core` and `pjs-domain`); `cargo nextest` | modules, aggregates, parsers, codecs, handlers with mock ports | yes: `test` job, `--lib --bins`, 3 OS x 2 allocators x 4 partitions |
-| Integration | `crates/pjs-core/tests/*.rs` (26 files), `crates/pjs-domain/tests/*.rs` (8), `crates/pjs-wasm/tests/*.rs` (2), `crates/pjs-demo/tests/*.rs` (2); shared helpers in `pjs-core/tests/common/mod.rs` | cross-module flows: HTTP router + auth + rate limit, WebSocket wire level, GAT repositories, compression pipeline, schema validation, bounded iteration | partially: see "Gate gaps" |
+| Unit | inline `#[cfg(test)]`/`#[test]`/`#[tokio::test]` in `crates/*/src` (about 1100 test fns in `pjs-core` and `pjs-domain`); `cargo nextest` | modules, aggregates, parsers, codecs, handlers with mock ports | yes: `test` job, 3 OS x 2 allocators x 4 partitions |
+| Integration | `crates/pjs-core/tests/*.rs` (26 files), `crates/pjs-domain/tests/*.rs` (8), `crates/pjs-wasm/tests/*.rs` (2), `crates/pjs-demo/tests/*.rs` (2); shared helpers in `pjs-core/tests/common/mod.rs` | cross-module flows: HTTP router + auth + rate limit, WebSocket wire level, GAT repositories, compression pipeline, schema validation, bounded iteration | yes: `coverage` (Linux, without `pjs-demo`) and the macOS and Windows `system` legs of `test`; see "Gate gaps" |
 | Property | `proptest` in `crates/pjs-domain/tests/property_tests.rs` and `src/value_objects/json_path.rs` | domain invariants (priority, ids, paths, frames) | yes (part of domain tests) |
 | Golden / wire format | `pjs-domain/tests/serde_golden.rs`, `pjs-core/tests/serde_wire_format.rs` | byte-identical re-encoding of `Priority` (bare `u8`), ids (UUID strings), `StreamSession::streams` map keys | yes |
 | Doctests | `cargo test --workspace --exclude pjs-wasm --doc` | every `# Examples` block on public API | yes: `doctest` job, 3 OS |
 | Fuzz | `fuzz/` (separate workspace, `cargo-fuzz`): `parser_zero_copy`, `parser_partial`, `secure_decompress`, `streaming_decompressor`, `ws_message_decode`, `zstd_dict_codec`, `client_apply_patches`, `planner_round_trip`; committed seeds in `fuzz/seeds/<target>/` | untrusted-input boundaries | build + seed replay (`-runs=0`) gate; exploration is non-gating |
-| Benchmarks | `crates/pjs-bench` (`criterion`): `simple_throughput`, `zero_copy_bench`, `serde_overhead_bench`, `gat_query_benchmarks`, `http_streaming` | perf-critical paths | **no** (manual / continuous-improvement cycle) |
+| Benchmarks | `crates/pjs-bench` (`criterion`): `simple_throughput`, `zero_copy_bench`, `serde_overhead_bench`, `gat_query_benchmarks`, `http_streaming` | perf-critical paths | only `gungraun_parser`, in `bench-instructions`; the Criterion benches are manual (continuous-improvement cycle) |
 | WASM native | `crates/pjs-wasm/tests/priority_parity.rs`, `streaming_comprehensive.rs` (plain `#[test]`) | WASM crate logic on the host | yes: `wasm-native-tests` job |
 | WASM in-runtime | `#[wasm_bindgen_test]` modules and `pjs-wasm/tests` | Node runtime behaviour | yes (`wasm-bindgen-tests`; locally `wasm-pack test --node crates/pjs-wasm`) |
 | WASM artefact | `wasm-build` (web, nodejs, bundler), `wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation` | published package shape | yes |
@@ -59,12 +59,13 @@ Triggers: push and pull request on `main`/`develop`, `merge_group`, weekly sched
 |---|---|---|
 | 1 | `quality` | `cargo fmt --all --check`; `cargo clippy --workspace --all-features --all-targets -- -D warnings` |
 | 1 | `fuzz` | fmt and clippy of `fuzz/`; `cargo fuzz build`; replay every committed seed with `-runs=0` |
-| 2a | `build` | per OS (ubuntu, macos, windows) x allocator (`system`, `mimalloc`): `cargo nextest archive --workspace --exclude pjs-wasm --features "default[,mimalloc]" --lib --bins` ([[decisions/adr-001-allocator-decision]]) |
+| 2a | `build` | per OS (ubuntu, macos, windows) x allocator (`system`, `mimalloc`): `cargo nextest archive --workspace --exclude pjs-wasm --features "default[,mimalloc]" --lib --bins`, plus `--tests` on the macOS and Windows `system` legs ([[decisions/adr-001-allocator-decision]]) |
 | 2b | `test` | runs the archive in 4 partitions per leg (24 jobs), `--no-fail-fast` |
 | 2 | `doctest` | `cargo test --workspace --exclude pjs-wasm --doc`, 3 OS |
 | 2 | `docs` | `cargo doc --no-deps --all-features -p pjson-rs -p pjson-rs-domain` with `--deny rustdoc::broken_intra_doc_links --deny rustdoc::private_intra_doc_links --deny rustdoc::redundant_explicit_links` |
 | 2 | `wasm-native-tests` | `cargo nextest run -p pjs-wasm --tests --no-fail-fast` |
 | 2 | `coverage` | `cargo llvm-cov nextest --all-features --all-targets --workspace --exclude pjs-demo`, uploads `lcov.info` to Codecov (`fail_ci_if_error: false`); the test run itself must pass |
+| 2 | `bench-instructions` | pull requests: `gungraun_parser` instruction counts against the base commit, limit +5% ([[decisions/adr-002-instruction-count-bench-gate]]) |
 | 3 | `wasm-build` | `wasm-pack build --release` for `web`, `nodejs`, `bundler` |
 | 4 | `wasm-bundle-size` | reports raw/gzipped `.wasm` size per target and marks WARNING above 200 KB raw or 80 KB gzipped (report and PR comment only; never fails the job) |
 | 4 | `wasm-node-example` | runs `crates/pjs-js-client/examples/browser-wasm/example.js` against the built package, grep-checks output |
@@ -82,7 +83,7 @@ Triggers: push and pull request on `main`/`develop`, `merge_group`, weekly sched
 ```bash
 cargo fmt --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo nextest run --workspace --all-features --lib --bins
+cargo nextest run --workspace --all-features
 cargo test --workspace --doc --all-features
 RUSTDOCFLAGS="--deny rustdoc::broken_intra_doc_links --deny rustdoc::private_intra_doc_links --deny rustdoc::redundant_explicit_links" cargo doc --no-deps -p pjson-rs -p pjson-rs-domain
 # if crates/pjs-wasm changed:
@@ -101,10 +102,10 @@ Allocator variants are tested separately (`--features mimalloc`); `jemalloc` no 
 
 ## 4. Gate gaps (verified)
 
-1. Integration tests (`crates/*/tests/`) are **not** run by the `test` job (`--lib --bins`). They run in the `coverage` job (`--all-targets`, ubuntu, all features, system allocator), in `wasm-native-tests` (for `pjs-wasm`) and in `release.yml`. Windows and macOS therefore only execute unit tests and doctests.
+1. Integration tests (`crates/*/tests/`) run on Linux in the `coverage` job (`--all-targets`, all features, system allocator; `pjs-demo` excluded, so no Linux PR job runs its tests), on macOS and Windows in the `system` legs of `test` (workspace-unified default features), in `wasm-native-tests` (for `pjs-wasm`) and in `release.yml`. No leg runs them with `mimalloc` outside Linux or with pure default features.
 2. `wasm_bindgen_test` tests (28) are not executed anywhere in CI; the `wasm-build` job only builds.
 3. Per-feature build matrix: the `feature-matrix` job runs `cargo hack check --each-feature --keep-going` on `pjson-rs` and `pjson-rs-domain` (#615), and the `msrv` job checks `pjson-rs-domain` and `pjs-wasm` on 1.89 (#608).
-4. Benchmarks are never run or compared in CI; the quiet-machine A/B procedure with explicit `--bench <name>` flags is documented in `crates/pjs-bench/README.md` (#619).
+4. Criterion benchmarks are never run or compared in CI (only the `gungraun_parser` instruction counts are); the quiet-machine A/B procedure with explicit `--bench <name>` flags is documented in `crates/pjs-bench/README.md` (#619).
 5. `cargo audit` is not run in CI (deny advisories and OSV cover advisories); `security-*` jobs do not run on plain pushes.
 6. Fuzz targets do not cover `ByteCodec::ZstdDict` (TODO in `fuzz/fuzz_targets/secure_decompress.rs`).
 7. Windows leg compiles the `mimalloc` variant like the others, but the CI comment says Windows skips it (stale comment, no exclusion in the matrix).
@@ -149,7 +150,6 @@ Tests that pin a previously fixed defect or a cross-crate invariant. Names are r
 |---|---|
 | WebSocket transport never prioritizes (real planner) | #624 |
 | Run `wasm_bindgen_test` suite in CI | [NEEDS CLARIFICATION: no issue found] |
-| Run integration tests on all OSes (switch `test` job to include `--tests`, or add a job) | [NEEDS CLARIFICATION: no issue found] |
 
 ## See also
 

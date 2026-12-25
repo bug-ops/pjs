@@ -216,7 +216,7 @@ Two things stay global across owners:
 
 `JwtAuthLayer` accepts any `TokenVerifier`; the verifier returns a `TokenSubject` (an optional issuer and a subject), which owns the caller's sessions.
 
-- The bundled verifiers require a `sub` claim and read `iss` when the token has one. An `iss` that is present but not a valid principal name rejects the token. A principal name must not contain control characters (C0 and C1), U+2028/U+2029, bidirectional formatting characters or other invisible format characters (Unicode Cf, except ZWNJ and ZWJ), so it is safe to write to logs.
+- The bundled verifiers require a `sub` claim and read `iss` when the token has one. An `iss` that is present but not a valid principal name rejects the token. A principal name must not contain control characters (C0 and C1), U+2028/U+2029, format characters (Unicode Cf, including the bidirectional ones) or default-ignorable code points, except ZWNJ and ZWJ, so it is safe to write to logs. The latter include the emoji selector U+FE0F, the selectors of ideographic variation sequences, the Mongolian variation selectors and the Hangul fillers. The rule applies to token `sub` and `iss`, to API key owner names and to the owner of a stored session that a custom repository reloads: a name that breaks it rejects the token, fails the key configuration or fails to decode the session.
 - `MlDsaVerifier` (feature `http-auth-ml-dsa`) is the post-quantum choice for asymmetric keys.
 - `JsonWebTokenVerifier` (feature `http-auth-jwt`) accepts HS256/384/512. It always refuses RS\*, PS\*, ES\* and EdDSA (`ClassicalAlgorithm`) and has no opt-in, because a cryptographically relevant quantum computer can forge those signatures. Use `MlDsaVerifier` for asymmetric keys.
 - Both verifiers can select a key by the token's `kid` from a `KeySet` (at most 32 keys, one algorithm family) and replace the set at runtime through `KeyRotation`.
@@ -298,7 +298,7 @@ A refusal in strict mode is a failed connection whose source is `ConnectError::T
 
 Accepted risks:
 
-- In the default `PreferPostQuantum` mode, a server without ML-KEM support negotiates a classical key exchange. The client logs this at `warn` level but still connects, and only for connections that complete the upgrade (credentials may already have crossed a classical exchange when the upgrade fails), so recorded traffic is exposed to a future quantum computer. Use `RequirePostQuantum` for endpoints you control.
+- In the default `PreferPostQuantum` mode, a server without ML-KEM support negotiates a classical key exchange. The client logs this at `warn` level as soon as the TLS handshake ends, also when the WebSocket upgrade then fails, but still sends the upgrade request with its credential, so recorded traffic is exposed to a future quantum computer. Use `RequirePostQuantum` for endpoints you control.
 - Certificate signatures on the public web PKI are classical. Server authentication under `TrustRoots::Platform` is therefore quantum-forgeable in both modes. A private CA with ML-DSA certificates works through `TrustRoots::Custom`. This is a known risk the client cannot remove; it is tracked in #967.
 
 **WASM Security Limits:**

@@ -57,6 +57,7 @@ tokio = { workspace = true, features = [
     "macros",
     "net",
 ] }
+tokio-rustls = { workspace = true, optional = true }
 tokio-tungstenite = { workspace = true, optional = true }
 tokio-util = { workspace = true, optional = true }
 tower = { workspace = true, optional = true, features = ["limit"] }
@@ -129,6 +130,7 @@ websocket-client = [
     "dep:futures",
     "dep:rustls",
     "dep:rustls-native-certs",
+    "dep:tokio-rustls",
     "dep:tokio-tungstenite",
     "dep:url",
     "dep:zeroize",

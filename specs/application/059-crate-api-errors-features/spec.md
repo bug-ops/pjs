@@ -97,7 +97,7 @@ Three error types coexist: `DomainError` (`pjs-domain`, `#[non_exhaustive]`), `A
 | `http-auth-ml-dsa` | `http-server`, `aws-lc-rs`, `base64`, `zeroize` | `MlDsaVerifier`, `MlDsaSigningKey`, `MlDsaPublicKey` and AKP JWK import for RFC 9964 ML-DSA tokens ([[007-http-auth-middleware/spec|007]] FR-008, #811); no `ring` in the tree |
 | `metrics` | `http-server`, `metrics`, `metrics-exporter-prometheus` | `pjs_frames_total` counter ([[009-realtime-metrics-observability/spec|009]]) |
 | `websocket-server` | `http-server` | gates the server module and `SecureWebSocketHandler` (#598) |
-| `websocket-client` | `tokio-tungstenite`, `url` | builds on its own (#598) |
+| `websocket-client` | `tokio-tungstenite`, `tokio-rustls`, `rustls`, `rustls-native-certs`, `url`, `futures`, `zeroize` | builds on its own (#598); the client runs the TLS handshake itself (#969) |
 | `float-roundtrip` (off) | `serde_json/float_roundtrip` | exact f64 round-trip for serde_json parsing (~2x float-token cost, unifies to every serde_json in the build); off = best-effort, some floats differ by 1 ULP (#575) |
 
 The `jemalloc` feature was removed (CHANGELOG, #160; README says v0.6.0); `CLAUDE.md` still lists it.

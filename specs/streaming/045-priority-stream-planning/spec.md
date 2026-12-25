@@ -53,7 +53,7 @@ Status: done.
 Code: `PriorityStreamer::analyze`.
 
 ### FR-002 Skeleton content
-The Skeleton frame shall carry priority `Priority::CRITICAL` and `complete: false`. For an object root, `generate_skeleton` maps strings to `null`, integers to `0`, floats to `0.0`, booleans to `false`, nulls to `null`, arrays to `[]`, and recurses into objects. An array root yields `[]`; any other root yields `null`. When the root is a scalar, `analyze` shall additionally emit a root `Set` patch (`JsonPath::root()`, value is `skeletonize_arrays` of the input) at `Priority::CRITICAL`, ordered before every other CRITICAL patch, so the root round-trips (#626). An object root needs no root `Set`: every key is addressable (FR-003).
+The Skeleton frame shall carry priority `Priority::CRITICAL` and `complete: false`. For an object root, `generate_skeleton` replaces every non-object member by `services::LeafKind::placeholder`, the rule shared with `services::skeleton` (#924; strings and nulls to `null`, integers to `0`, floats to `0.0`, booleans to `false`, arrays to `[]`), and recurses into objects. An array root yields `[]`; any other root yields `null`. When the root is a scalar, `analyze` shall additionally emit a root `Set` patch (`JsonPath::root()`, value is `skeletonize_arrays` of the input) at `Priority::CRITICAL`, ordered before every other CRITICAL patch, so the root round-trips (#626). An object root needs no root `Set`: every key is addressable (FR-003).
 Status: done. `complete` is never set to `true`.
 Code: `PriorityStreamer::generate_skeleton`.
 

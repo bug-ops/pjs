@@ -743,6 +743,30 @@ async fn test_wire_low_resource_preset_enforces_smaller_frame_cap() {
     }
 }
 
+/// A `StreamInit` answered by six frames of 4 MiB each.
+///
+/// One large frame is not enough to stall a write everywhere: Windows accepts
+/// a whole send buffer of any size. Later frames block once the peer's
+/// receive window is full.
+fn stalling_stream_init() -> String {
+    let data: serde_json::Map<_, _> = (0..6)
+        .map(|i| (format!("k{i}"), "x".repeat(4 * 1024 * 1024).into()))
+        .collect();
+    json!({
+        "type": "StreamInit",
+        "data": {
+            "session_id": SessionId::new().as_uuid().to_string(),
+            "data": data,
+            "options": {
+                "max_frame_size": 64 * 1024,
+                "client_fps": null,
+                "priority_mapping": null
+            }
+        }
+    })
+    .to_string()
+}
+
 /// Verify that a real stalled outbound write (not a mocked one) times out
 /// and the connection is torn down, instead of wedging the connection's
 /// task — and the `Arc<RateLimitGuard>` it holds — forever.
@@ -751,7 +775,7 @@ async fn test_wire_low_resource_preset_enforces_smaller_frame_cap() {
 /// alongside this fix) to keep the test fast: a short deadline lets it
 /// observe a real stall without waiting out the 10s production default.
 /// The client requests one large stream and then never reads again, so
-/// the server's single ~15 MiB outbound frame cannot be delivered —
+/// the server's ~24 MiB of outbound frames cannot be delivered —
 /// cumulative undelivered bytes exceed any realistic OS socket-buffer
 /// size, so the write genuinely blocks rather than merely simulating a
 /// stall the way the unit tests in `websocket::mod`'s `write_timeout_tests`
@@ -770,30 +794,15 @@ async fn test_wire_stalled_write_times_out_and_closes_connection() {
         .await
         .expect("WebSocket handshake failed");
 
-    let big_data = "x".repeat(15 * 1024 * 1024);
-    let init = json!({
-        "type": "StreamInit",
-        "data": {
-            "session_id": SessionId::new().as_uuid().to_string(),
-            "data": big_data,
-            "options": {
-                "max_frame_size": 64 * 1024,
-                "client_fps": null,
-                "priority_mapping": null
-            }
-        }
-    });
-
-    ws.send(Message::Text(init.to_string().into()))
+    ws.send(Message::Text(stalling_stream_init().into()))
         .await
         .expect("send StreamInit");
 
     // Never read from `ws` again, and keep it alive (not dropped): a
     // dropped/closed socket would make the server's next write fail fast
     // with a connection error, which isn't the scenario under test. Held
-    // open but undrained, the server's ~15 MiB outbound frame cannot be
-    // delivered, so the write genuinely blocks rather than completing
-    // instantly into a generously-sized OS buffer.
+    // open but undrained, the server's outbound frames cannot be
+    // delivered, so a write genuinely blocks.
     let _ws = ws;
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
@@ -812,7 +821,7 @@ async fn test_wire_stalled_write_times_out_and_closes_connection() {
 
 /// Negative control for [`test_wire_stalled_write_times_out_and_closes_connection`].
 ///
-/// Reuses that test's exact stall setup (large frame, non-reading client)
+/// Reuses that test's exact stall setup (large frames, non-reading client)
 /// but with a `write_timeout` far longer than the 150ms one the sibling
 /// test uses. Asserts both halves of the causal claim: the connection
 /// stays open through an 800ms observation window (proving a closure
@@ -837,22 +846,9 @@ async fn test_wire_stalled_write_stays_open_before_write_timeout() {
         .await
         .expect("WebSocket handshake failed");
 
-    let big_data = "x".repeat(15 * 1024 * 1024);
-    let init = json!({
-        "type": "StreamInit",
-        "data": {
-            "session_id": SessionId::new().as_uuid().to_string(),
-            "data": big_data,
-            "options": {
-                "max_frame_size": 64 * 1024,
-                "client_fps": null,
-                "priority_mapping": null
-            }
-        }
-    });
-
+    let init = stalling_stream_init();
     let write_start = tokio::time::Instant::now();
-    ws.send(Message::Text(init.to_string().into()))
+    ws.send(Message::Text(init.into()))
         .await
         .expect("send StreamInit");
 

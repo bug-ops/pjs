@@ -68,8 +68,8 @@ Job `quality` shall run `cargo fmt --all --check` (pinned toolchain) and `cargo 
 Status: done.
 
 ### FR-004 Build and test matrix
-Job `build` shall build a nextest archive (`--workspace --exclude pjs-wasm --features default[,mimalloc] --lib --bins`) on ubuntu, macos and windows for allocators `system` and `mimalloc`; job `test` (needs `build`, `quality`) shall run each archive in 4 partitions (`--partition count:N/4 --no-fail-fast`). Integration tests under `tests/` are not part of the archive.
-Status: done. See Open Questions.
+Job `build` shall build a nextest archive (`--workspace --exclude pjs-wasm --features default[,mimalloc] --lib --bins`) on ubuntu, macos and windows for allocators `system` and `mimalloc`; job `test` (needs `build`, `quality`) shall run each archive in 4 partitions (`--partition count:N/4 --no-fail-fast`). The macOS and Windows `system` legs add `--tests`, so the integration tests under `tests/` run on those platforms; on Linux they run in `coverage` (FR-009), except those of `pjs-demo`, which that job excludes and no Linux PR job runs (#908). `--workspace` unifies features, so no leg tests pure default features. The `mimalloc` legs run no integration tests outside Linux.
+Status: done. Windows had not run the integration tests before #908.
 
 ### FR-005 Doctests and docs
 Job `doctest` shall run `cargo test --workspace --exclude pjs-wasm --doc` on three OSes; job `docs` shall run `cargo doc --no-deps --all-features -p pjson-rs -p pjson-rs-domain` with `--deny rustdoc::broken_intra_doc_links --deny rustdoc::private_intra_doc_links --deny rustdoc::redundant_explicit_links`.
@@ -83,9 +83,17 @@ Status: done.
 Job `js-client-test` (matrix Node `22.20.0` and `24` (the `engines.node` floor and its newest line, #812), `fail-fast: false`; `npm ci --ignore-scripts`, downloads `wasm-build-web` into `crates/pjs-wasm/pkg`) shall run `npm run typecheck`, `npm run lint` and `npm test` in `crates/pjs-js-client`. It also runs `npm run build`, builds the `js_client_ws_fixture` example, and runs `npx jest --config jest.cross-stack.config.js` against `dist` with `PJS_WS_FIXTURE_BIN` (#731). It also runs for JS-only changes because `wasm-build` runs when `js` changed.
 Status: done ([[022-ci-js-client-enforcement/spec]]; #180).
 
-### FR-018 Instruction-count job (report-only)
-Job `bench-instructions` (pull_request only, `needs.changes.outputs.bench`, `continue-on-error: true`, 30 min) shall install Valgrind and `gungraun-runner` at the version locked for it in `Cargo.lock` (read in a step, not duplicated in `env`), record a `base` baseline from a clean checkout of the base commit (in `base-src`; the head `gungraun_parser` bench and the `gungraun` dev-dependency are added there only when the base lacks them) into the shared target dir, then run `cargo bench -p pjs-bench --bench gungraun_parser -- --baseline=base` and publish the output to the step summary. The `gungraun` dev-dependency is Linux-only and `gungraun_parser` has an empty `main` elsewhere. The job is not part of `ci-success` and sets no failure limit yet ([[decisions/adr-002-instruction-count-bench-gate|ADR-002]]).
-Status: done as reporting (#736).
+### FR-018 Instruction-count gate
+Job `bench-instructions` (pull_request only, `needs.changes.outputs.bench`, 30 min, part of `ci-success`) shall compare `gungraun_parser` between the base commit and the head and fail when a benchmark present in both grew by more than 5% instructions ([[decisions/adr-002-instruction-count-bench-gate|ADR-002]], #777):
+
+- It installs Valgrind (up to three attempts) and, for each tree, `gungraun-runner` at the version locked in that tree's `Cargo.lock`.
+- The base (a clean checkout of the base commit in `base-src`) builds into a target directory of its own under the runner temp directory and records the `base` baseline with the head toolchain. The head builds into the workspace `target`. The two share only `GUNGRAUN_HOME`, the baseline data: with a shared target directory Cargo reused the base artifacts for the head.
+- The head run passes `--baseline=base --callgrind-limits='ir=5%'` under `pipefail`, with stderr captured. Then the job requires a `Compiling pjs-bench` line that names the head checkout and at least one `Instructions` line with both counts, and fails otherwise: Gungraun passes when it finds no baseline.
+- The output goes to the step summary.
+- Exception to "Never add `RUSTFLAGS` that differ from local checks", approved by the user for the base build step only: it sets `RUSTFLAGS="-D warnings --cap-lints=warn"` and `CARGO_BUILD_WARNINGS=allow`, because a PR that bumps the toolchain cannot fix new lints in base code. The flags do not change instruction counts (measured on Linux, see the PR of #777). The head build and every other check keep denying warnings.
+
+A benchmark that the baseline lacks is reported without a comparison and does not fail the job. An intended increase above 5% needs a limit change in the same PR. The `gungraun` dev-dependency is Linux-only and `gungraun_parser` has an empty `main` elsewhere.
+Status: done; the gate runs on hosted runners from the pull request of #777 on.
 
 ### FR-008 Fuzz jobs
 Jobs `fuzz` and `fuzz-explore` as specified in [[076-fuzz-targets/spec]].
@@ -104,7 +112,7 @@ Job `feature-matrix` (default stable toolchain, `cargo-hack`) shall run `cargo h
 Status: done.
 
 ### FR-011 Required-status aggregator
-Job `ci-success` (`if: always()`) shall fail when any of quality, feature-matrix, msrv, miri, fuzz, build, test, doctest, docs, wasm-native-tests, wasm-bindgen-tests, coverage, wasm-build, wasm-bundle-size, wasm-node-example, wasm-types-drift, wasm-package-validation, security-osv, security-deny, js-client-test, changes, formal-build, formal-test, formal-verify, formal-diff, formal-extract, formal-extract-test, formal-extract-verify finished `failure` or `cancelled`; skipped counts as pass. It also fails when `formal-build` succeeded and `formal-verify` did not, or `formal-extract` succeeded and `formal-extract-verify` did not. The verdict of the formal gate is `ci-success`. `fuzz-explore` is not part of it.
+Job `ci-success` (`if: always()`) shall fail when any of quality, feature-matrix, msrv, miri, bench-instructions, fuzz, build, test, doctest, docs, wasm-native-tests, wasm-bindgen-tests, coverage, wasm-build, wasm-bundle-size, wasm-node-example, wasm-types-drift, wasm-package-validation, security-osv, security-deny, js-client-test, changes, formal-build, formal-test, formal-verify, formal-diff, formal-extract, formal-extract-test, formal-extract-verify finished `failure` or `cancelled`; skipped counts as pass. It also fails when `formal-build` succeeded and `formal-verify` did not, or `formal-extract` succeeded and `formal-extract-verify` did not. The verdict of the formal gate is `ci-success`. `fuzz-explore` is not part of it.
 Status: done.
 
 ### FR-012 Toolchain and compile flags
@@ -117,7 +125,7 @@ All actions shall be pinned to full commit SHAs with a trailing version comment 
 Status: done.
 
 ### FR-014 Dependency automation
-`dependabot.yml` shall schedule weekly (Monday 09:00 GMT) updates for cargo (`/`), cargo (`/fuzz`), npm (`/crates/pjs-js-client`, minor and patch grouped, commit prefix `chore` with scope, labels `dependencies` + `pjs-js-client`, #693) and github-actions, each with a 7-day `cooldown` for cargo, cargo `/fuzz` and github-actions (npm already had it; security updates are not delayed, #723), grouping minor and patch updates, also proposing semver-major updates (#616), commit prefix `chore` (cargo) / `ci` (actions), labels `dependencies` + ecosystem. `dependabot-automerge.yml` (pull_request_target, only when the PR author is `dependabot[bot]`) shall wait for all other checks (`wait-on-check-action`, allowed `success,skipped,neutral`) then `gh pr merge --auto --squash` only when every updated dependency is a patch update or a minor update from a version already >= 1.0.0 (a 0.x minor is breaking), and label other updates `major-update`. `labeler.yml` applies path labels from `.github/labeler.yml` (core, domain, benchmarks, application, infrastructure, rust, documentation, ci/cd, dependencies, security, performance, testing, wasm, pjs-demo, pjs-js-client).
+`dependabot.yml` shall schedule weekly (Monday 09:00 GMT) updates for cargo (`/`), cargo (`/fuzz`), npm (`/crates/pjs-js-client`, minor and patch grouped, commit prefix `chore` with scope, labels `dependencies` + `pjs-js-client`, #693) and github-actions, each with a 7-day `cooldown` for cargo, cargo `/fuzz` and github-actions (npm already had it; security updates are not delayed, #723), grouping minor and patch updates, also proposing semver-major updates (#616), commit prefix `chore` (cargo) / `ci` (actions), labels `dependencies` + ecosystem. `dependabot-automerge.yml` (pull_request, only when the PR author is `dependabot[bot]`) has two jobs. `guard` (`pull-requests: read`, no third-party action) lists the files of the PR through the API, all pages, and allows the second job only when `dependabot-automerge.yml` is not among them: the actions that run with a write token are pinned only there, so a PR that bumps one is merged by hand (#928). The second job (`checks: read`, `contents: write`, `pull-requests: write`) shall wait for all other checks (`wait-on-check-action`, allowed `success,skipped,neutral`) then `gh pr merge --auto --squash` only when every updated dependency is a patch update or a minor update from a version already >= 1.0.0 (a 0.x minor is breaking), and label other updates `major-update`. `labeler.yml` (pull_request, only when the head repository is this one, because a fork's token is read-only, and not for Dependabot PRs, which carry their own labels and could bump the action itself) applies path labels from `.github/labeler.yml` (core, domain, benchmarks, application, infrastructure, rust, documentation, ci/cd, dependencies, security, performance, testing, wasm, pjs-demo, pjs-js-client).
 Status: done.
 
 ### FR-016 Miri job
@@ -132,25 +140,27 @@ Status: done.
 The Lean proof gate is split by trust, so project proof code never runs in a job that decides the verdict (when `formal` changed on pull_request, merge_group or push, and on manual dispatch; not on the weekly schedule). Job `formal-diff` shall run the differential tests of [[082-protocol-core-formal-model/spec|spec 082]] with 2048 cases when `formal` changed on pull_request or merge_group, and on manual dispatch.
 
 - `formal-build` (untrusted: it elaborates project proof code, so nothing it reports is a verdict): `check-gate.sh build` runs `lake build` and `formal/scripts/Export.lean`, which writes the proofs as one `leanexport` NDJSON file (artifact `formal-proofs`, 1 day).
-- `formal-test`: `lake build`, `formal/scripts/test-gate.sh` (the gate rejects cheating proof modules) and `test-gates.sh approval`.
+- `formal-test`: `lake build`, `formal/scripts/test-gate.sh` (the gate rejects cheating proof modules), `test-gates.sh approval`, `test-gates.sh mathlib` and `test-gates.sh rustup` (the Mathlib and nightly manifest pins reject tampering).
 - `formal-verify` (verdict job, fresh runner, no cache, `needs: formal-build`, also runs after a failed build, where the missing export ends in a `proof_failed` event): checks that the path filter covers the trace, runs `formal/scripts/check-isolation.py` (the verify jobs run on `ubuntu-*`, use no `actions/cache` and no output of a build job), then `check-gate.sh verify` on the downloaded export, then `check-approval.sh` against the base of the event.
 - `formal-extract` (untrusted): as before, up to `lake build` of L3, then exports the L3 proofs.
 - `formal-extract-test`: the L3 regression tests (`test-gates.sh axioms`). It repeats the L3 setup, including the Mathlib download (about 7 GB, no `actions/cache`).
 - `formal-extract-verify` (verdict job, fresh runner, no cache, `needs: formal-extract`, `fetch-depth: 0`, `base` input): `check-axioms.sh verify` on the export plus the approval check of both levels.
 
+The three L3 jobs get Mathlib only through `formal/Extracted/scripts/fetch-mathlib.sh`: it downloads the cache files (`lake exe cache get-`) into a new empty directory, compares the SHA-256 of their `sha256sum` list with `mathlib_cache_sha256` of `tools.toml`, and unpacks them only on a match (#947). The pin is renewed only together with a new Mathlib revision. `check-isolation.py` rejects any `lake` command spelled out in a verify job.
+
 The verify jobs build only the statement modules from a sealed copy (`seal.sh`; no `Proofs/`), parse the export with the Lean `leanexport` parser and replay only the constants absent from their own environment with the kernel; the type, axiom and scan rules run on that result. `formal.yml` runs `formal-diff`, `formal-extract`, `formal-extract-test` and `formal-extract-verify` nightly and on manual dispatch.
-Status: implemented locally (`test-gate.sh` 17 cases, `test-gates.sh axioms` and `approval`, `check-isolation.py`). The Linux run of the new job graph is pending; a throwaway pull request whose `formal-verify` must fail is still to be run once.
+Status: implemented locally (`test-gate.sh` 17 cases, `test-gates.sh axioms`, `approval`, `mathlib` and `rustup`, `check-isolation.py`). The Linux run of the new job graph is pending; a throwaway pull request whose `formal-verify` must fail is still to be run once.
 
 ## Non-Functional Requirements
 
-- NFR-PERF-001: `quality` 20 min, `build` 45 min, `test` 30 min, `coverage` 30 min, `fuzz` 30 min, `formal-build`, `formal-test`, `formal-verify` 30 min, `formal-extract`, `formal-extract-test`, `formal-extract-verify` 60 min timeouts.
-- NFR-SEC-001: untrusted-PR safety: `pull_request_target` workflows do not check out PR code (`dependabot-automerge`, `labeler`); `fuzz` jobs use `persist-credentials: false`.
+- NFR-PERF-001: `bench-instructions` 30 min, `quality` 20 min, `build` 45 min, `test` 30 min, `coverage` 30 min, `fuzz` 30 min, `formal-build`, `formal-test`, `formal-verify` 30 min, `formal-extract`, `formal-extract-test`, `formal-extract-verify` 60 min timeouts.
+- NFR-SEC-001: untrusted-PR safety: no workflow uses `pull_request_target`. `dependabot-automerge` and `labeler` use `pull_request` and check out no PR code; code bumped by a Dependabot PR does not get the write token before the merge (FR-014); `fuzz` jobs use `persist-credentials: false`.
 - NFR-SEC-002: workflow-level `permissions` are `contents: read`; each job that needs more (`pull-requests: write`, `security-events: write`, publish `id-token: write`, release `contents: write`) declares it itself (#588).
 - NFR-REL-001: a path-skipped job must not block merge (`ci-success` logic).
 
 ## Data Model
 
-Job graph: `changes` -> {`quality`, `feature-matrix`, `fuzz`, `build`, `doctest`, `docs`, `wasm-native-tests`, `wasm-bindgen-tests`, `coverage`, `wasm-build`}; `build`+`quality` -> `test`; `wasm-build` -> {`wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation`, `js-client-test`}; `changes` -> {`miri`, `formal-build`, `formal-test`, `formal-diff`, `formal-extract`, `formal-extract-test`}; `formal-build` -> `formal-verify`; `formal-extract` -> `formal-extract-verify`; independent: `msrv`, `security-osv`, `security-deny`, `fuzz-explore`; all required -> `ci-success`.
+Job graph: `changes` -> {`quality`, `feature-matrix`, `fuzz`, `build`, `doctest`, `docs`, `wasm-native-tests`, `wasm-bindgen-tests`, `coverage`, `wasm-build`}; `build`+`quality` -> `test`; `wasm-build` -> {`wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation`, `js-client-test`}; `changes` -> {`miri`, `bench-instructions`, `formal-build`, `formal-test`, `formal-diff`, `formal-extract`, `formal-extract-test`}; `formal-build` -> `formal-verify`; `formal-extract` -> `formal-extract-verify`; independent: `msrv`, `security-osv`, `security-deny`, `fuzz-explore`; all required -> `ci-success`.
 
 ## Edge Cases and Errors
 
@@ -170,16 +180,15 @@ Job graph: `changes` -> {`quality`, `feature-matrix`, `fuzz`, `build`, `doctest`
 ## Agent Boundaries
 
 - Always: pin new actions to SHAs; extend `ci-success` when adding a job; keep the `ci.yml` path filter in sync with workspace layout.
-- Exception (user-approved, #736): the `bench-instructions` job is report-only and is not in `ci-success`; making it gating is a follow-up once variance is measured.
+- Approved by the user for #928: `dependabot-automerge` and `labeler` run on `pull_request` and raise the token permissions in their jobs.
 - Ask first: adding required jobs that run on every PR (cost), raising permissions.
-- Never: use `pull_request_target` with PR code checkout; add `RUSTFLAGS` that differ from local checks.
+- Never: use `pull_request_target` with PR code checkout; add `RUSTFLAGS` that differ from local checks (one exception, FR-018).
 
 ## Open Questions
 
 - Root `CLAUDE.md` says "Coverage threshold is enforced in CI"; `codecov.yml` is informational and uploads never fail.
 - No benchmark job (see [[075-bench-suite/spec]]); the quiet-machine A/B procedure is documented in `crates/pjs-bench/README.md` (#619); `CLAUDE.md` and `.claude/rules` mention a `jemalloc` feature, but no `Cargo.toml` defines it (the matrix covers `system` and `mimalloc`).
 - Demo integration tests are not exercised in PR CI ([[077-demo-servers/spec]]); the comment near `coverage` ("zero tests") is stale.
-- Integration tests under `crates/*/tests` run only in the Ubuntu `coverage` job (#908).
 - CI tool pins (`CARGO_FUZZ_VERSION`, `CARGO_HACK_VERSION`, `CARGO_LLVM_COV_VERSION`, `CARGO_NEXTEST_VERSION`, `SCCACHE_VERSION`, `WASM_PACK_VERSION`) live in the workflow `env:` block; Dependabot cannot track them, so refresh them with the Actions bump (#744). Node inputs are not tracked by Dependabot either: review the Node matrix each April and October (#743; Node 26 once `actions/setup-node` supports it).
 - `ci.yml` mentions `main, develop`; there is no `develop` branch convention elsewhere in the repo docs. [NEEDS CLARIFICATION]
 
