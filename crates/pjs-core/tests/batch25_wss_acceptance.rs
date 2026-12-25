@@ -265,7 +265,8 @@ async fn log_of_failed_upgrade(
     let ca = ca();
     let url = spawn_server_at(&ca, kx_groups, upgrade, Ipv4Addr::LOCALHOST.into()).await;
     let mut config = WebSocketClientConfig::default();
-    config.connect_timeout = ConnectTimeout::new(Duration::from_secs(2)).expect("non-zero");
+    // Windows takes about 2 s to get a refusal from `::1`, which `localhost` tries first.
+    config.connect_timeout = ConnectTimeout::new(Duration::from_secs(5)).expect("non-zero");
     let token = SecretToken::new("s3cret-token".to_owned()).expect("token");
     let client = trusting(&format!("{url}?ticket=query-secret"), &ca)
         .with_config(config)
