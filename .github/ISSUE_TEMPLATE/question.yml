@@ -33,7 +33,7 @@ body:
     attributes:
       label: PJS Version
       description: What version of PJS are you using or planning to use?
-      placeholder: "e.g., 0.9.0, latest"
+      placeholder: "e.g., 0.10.0, latest"
     validations:
       required: false
 

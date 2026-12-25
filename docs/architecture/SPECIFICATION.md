@@ -1,15 +1,15 @@
 # Priority JSON Streaming Protocol (PJS)
 
-Version: 0.9 (describes `pjson-rs` 0.9.0 as shipped)  
+Version: 0.10 (describes `pjson-rs` 0.10.0 as shipped)  
 Status: Informative architecture document; the code and the per-capability documents under `specs/` are authoritative
 
 ## Implementation Status
 
-Sections 3 to 8 and 11 describe the protocol as `pjson-rs` 0.9 ships it. The original draft design (`@type` envelopes, JSON Pointer paths, `op: replace`) was never implemented and is no longer described here; it survives in the git history of this file. Sections 1, 2, 9 and 10 are design background. Where this document and the code differ, the code and the documents under `specs/` win (WebSocket: `specs/websocket/067-websocket-wire-protocol/spec.md`; HTTP streaming: `specs/http/063-http-streaming-negotiation/spec.md`).
+Sections 3 to 8 and 11 describe the protocol as `pjson-rs` 0.10 ships it. The original draft design (`@type` envelopes, JSON Pointer paths, `op: replace`) was never implemented and is no longer described here; it survives in the git history of this file. Sections 1, 2, 9 and 10 are design background. Where this document and the code differ, the code and the documents under `specs/` win (WebSocket: `specs/websocket/067-websocket-wire-protocol/spec.md`; HTTP streaming: `specs/http/063-http-streaming-negotiation/spec.md`).
 
 Shipped behavior at a glance:
 
-| Topic | Shipped in 0.9 |
+| Topic | Shipped in 0.10 |
 |-------|----------------|
 | Priority range | 1-255; zero is rejected by the `Priority` type. Named levels: `CRITICAL` 100, `HIGH` 80, `MEDIUM` 50, `LOW` 25, `BACKGROUND` 10 |
 | HTTP generation | `generate-frames` produces a `Skeleton`, `Patch` frames and a `Complete`, and completes the stream (section 6.4) |
@@ -592,7 +592,7 @@ Reference implementations are available at:
 
 ### Appendix A: Media Types
 
-`pjson-rs` 0.9 registers no PJS-specific media type. HTTP responses use `application/x-ndjson` and `text/event-stream`; WebSocket messages are JSON text frames. A dedicated `application/pjs+json` type was part of the original draft and is not implemented.
+`pjson-rs` 0.10 registers no PJS-specific media type. HTTP responses use `application/x-ndjson` and `text/event-stream`; WebSocket messages are JSON text frames. A dedicated `application/pjs+json` type was part of the original draft and is not implemented.
 
 ### Appendix B: Related Standards
 
@@ -607,3 +607,4 @@ Reference implementations are available at:
 - 2026-12: Rewrote sections 3 to 8 and 11 to the shipped protocol (`WsMessage`, `WirePatch`, `JsonPath`, HTTP NDJSON and SSE framing); the draft design is no longer described (#794)
 - 2026-12: Added the HTTP stream lifecycle (skeleton and completion frames, retention, expiry, status codes) and the shared priority heuristic
 - 2026-12: Updated for 0.9.0: WebSocket upgrade (`pjs.v1`, authentication), HTTP routes and session ownership
+- 2026-12: Updated for 0.10.0: HTTP session retention, byte budget and the `503` status

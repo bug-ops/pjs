@@ -39,15 +39,15 @@ flowchart LR
 | Function | Precondition | Postcondition |
 |----------|--------------|---------------|
 | `PJSClient.stream(endpoint, opts)` | `baseUrl` set | resolves once with final state after `Complete`, or rejects once (settled guard); frame listener removed in both cases |
-| `JsonReconstructor.applyPatch(frame)` | skeleton processed | returns counts; never throws on bad patches; never mutates prototypes |
+| `JsonReconstructor.applyPatch(frame)` | skeleton processed | returns counts; never throws on bad patches; a skipped patch leaves the state unchanged; never mutates prototypes |
 | `JsonReconstructor.getCurrentState()` | - | deep copy, safe to mutate |
 | `FrameProcessor.validateFrame(x)` | any | `{isValid, errors}`; never throws |
 | `Transport.startStream` | connected | frames delivered via `'frame'` events |
 
 ## Testing strategy
 
-`tests/core/{client,frame-processor,json-reconstructor}.test.ts`, `tests/utils/utils.test.ts`, `tests/integration/full-stream.test.ts` (mock transport). Transports themselves (`http.ts`, `sse.ts`, `websocket.ts`) have no dedicated test files. [NEEDS CLARIFICATION: coverage of transports via client tests]
+`tests/core/{client,frame-processor,json-reconstructor}.test.ts`, `tests/utils/utils.test.ts`, `tests/integration/full-stream.test.ts` (mock transport). Transports are covered under `tests/transport/`; reconstruction conformance with the Rust `Set` is checked by `tests/core/patch-conformance-acceptance.test.ts`.
 
 ## Security notes
 
-Untrusted frames reach `JsonReconstructor`; prototype-pollution guard FR-010. No size limit on accumulated state or on NDJSON line buffer (`HttpTransport` accumulates until newline).
+Untrusted frames reach `JsonReconstructor`; prototype-pollution guard FR-010. The cumulative bytes of one stream are capped by `maxStreamBytes` on all three transports (spec 073).

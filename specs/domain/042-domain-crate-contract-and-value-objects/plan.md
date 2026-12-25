@@ -68,7 +68,8 @@ Root re-exports: `Frame`, `Stream`, `DomainEvent`, `SessionState`, `PriorityHeur
 | `JsonPath::new(s)` | none | `Ok(p)` implies `p.to_string() == s` and reparses to `p` | any key is representable (quoted when not plain) |
 | `JsonPath::append_key(k)` | none (any key, infallible) | new path, depth + 1 | original unchanged (clones segments, O(depth)) |
 | `JsonPath::is_prefix_of(o)` | none | strict prefix only; a path is not its own prefix | |
-| `JsonData::float(f)` | none | `Ok` iff finite | direct `JsonData::Float(NAN)` bypasses it (`Eq`/`Hash` stay consistent, #921) |
+| `JsonData::float(f)` | none | `Ok` iff finite | `JsonData::Float` holds `FiniteF64`, so no variant can carry a non-finite value (#960) |
+| `JsonData::memory_size` | none | estimated heap footprint, not encoded length | an estimate used for retention accounting (#985) |
 | `JsonData::set_path(p, v)` | none | `true` iff stored | `false` if traversal hits a non-object |
 | `JsonData::deserialize` | any serde `Deserializer` | `Err` beyond depth 64 or on non-finite float | |
 | `BackpressureSignal::suggested_delay_ms` | none | 0 / 100 / `u64::MAX` | `u64::MAX` means "until resumed" |

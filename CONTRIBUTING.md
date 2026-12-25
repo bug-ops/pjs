@@ -22,7 +22,7 @@ This project adheres to the Rust Project Code of Conduct. By participating, you 
 
 ### Prerequisites
 
-`pjson-rs` builds on stable Rust 1.100 or newer (its `rust-version`); `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. The `MSRV (1.89)` job checks the 1.89 crates; `pjson-rs` is checked by the regular jobs on stable 1.100. `rust-toolchain.toml` selects stable Rust 1.100 for development, formatting and CI; rustup installs and selects it automatically in this repository. Nightly is needed only for Miri and fuzzing, see [Fuzzing](#fuzzing).
+`pjson-rs` builds on stable Rust 1.100 or newer (its `rust-version`); `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. The `MSRV (1.89)` job checks the 1.89 crates; `pjson-rs` is checked by the regular jobs on stable 1.100. `rust-toolchain.toml` selects stable Rust 1.100 for development, formatting and CI; rustup installs and selects it automatically in this repository. Nightly is used only by the Miri and fuzz jobs (see [Fuzzing](#fuzzing)) and by the formal extraction, which installs its own dated nightly (see [Formal Gates](#formal-gates)).
 
 ```bash
 # Verify the pinned toolchain is active
@@ -39,7 +39,7 @@ rustc --version  # Shows stable 1.100
 
 #### Bumping the Miri and fuzz nightly
 
-The Miri and fuzz jobs install one dated nightly explicitly; it is defined once at workflow level in `.github/workflows/ci.yml`. To bump, change that single value to the new `nightly-YYYY-MM-DD`, confirm the Miri and fuzz jobs pass, and open one PR.
+The Miri and fuzz jobs install one dated nightly explicitly (the formal extraction pins a separate one in `formal/Extracted/tools.toml`); it is defined once at workflow level in `.github/workflows/ci.yml`. To bump, change that single value to the new `nightly-YYYY-MM-DD`, confirm the Miri and fuzz jobs pass, and open one PR.
 
 ### Clone and Build
 
@@ -181,6 +181,21 @@ cargo test -p pjs-formal-tests -- --ignored    # comparison with the oracle
 ```
 
 Rebuild the oracle after changing anything in `formal/`. `FORMAL_ORACLE` overrides the oracle binary path, and `PROPTEST_CASES` sets the number of cases.
+
+### Formal Gates
+
+CI also checks the Lean proofs. `formal/trace.yaml` lists the requirements, their theorems and the Rust modules they model. The `formal-*` jobs run when `formal/` or one of the traced sources changes; see the path filters in `.github/workflows/ci.yml`.
+
+```bash
+bash formal/scripts/check-gate.sh    # build the proofs and check them against the statements
+```
+
+The script needs `lake` on `PATH` and `python3` with a YAML parser (`fast_yaml`, PyYAML or the `fy` tool).
+
+- The statements are approved by a human, and the approval is bound to a digest of the files it covers. A change to them fails the gate until a maintainer records a new approval. While drafting, pass `--allow-unapproved`.
+- If you add a traced Rust module, add it to the `formal` path filter in `ci.yml`; `formal-verify` checks this.
+- `formal/Extracted` holds a refinement proof for code extracted from `json_tree::set`. On pull requests that touch the extraction sources, the `formal-extract` jobs compare a fresh extraction with `Generated/`. To update it, run `formal/Extracted/scripts/fetch-tools.sh` and then `formal/Extracted/scripts/extract.sh --update` (Linux x86_64 or macOS aarch64).
+- The `formal` workflow repeats the differential tests with more cases and the extraction every night.
 
 ### JavaScript Client
 
@@ -446,7 +461,7 @@ Closes #123
 1. **Automated Checks**: CI must pass before review
    - Code quality (formatting, clippy on the host and on `wasm32` for `pjs-wasm`)
    - Doc links and doctests
-   - Tests (Linux, macOS, Windows; system allocator and `mimalloc`)
+   - Tests (Linux, macOS, Windows; system allocator and `mimalloc`); integration tests run on macOS and Windows, and on Linux through the coverage job
    - Feature matrix (`cargo hack --each-feature`)
    - MSRV check (1.89) for `pjson-rs-domain` and `pjs-wasm`; `pjson-rs` 1.100 is covered by the regular jobs on stable 1.100
    - Miri on the `unsafe` code in `parser::buffer_pool`
@@ -456,6 +471,7 @@ Closes #123
    - WASM builds, bundle size and type drift check (if applicable)
    - JS client tests on Node 22.20.0 and 24 (if applicable)
    - Instruction-count gate via gungraun (fails above +5% on `gungraun_parser`)
+   - Formal gates: Lean proofs, differential tests and extraction drift (if applicable, see [Formal Gates](#formal-gates))
 
 2. **Code Review**: At least one maintainer approval required
    - Architecture compliance

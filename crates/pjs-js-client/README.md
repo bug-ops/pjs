@@ -346,6 +346,7 @@ Server requirements (Rust side):
 
 **Breaking changes (client):**
 
+- `Priority.High` is `80` instead of `75`, matching Rust and WASM. Replace literal `75` thresholds with `Priority.High`.
 - `ProgressInfo.bytesReceived` is removed (it was always `0`).
 - `append` and `merge` patches need an existing array or object at the target;
   otherwise they are skipped and the state is unchanged (previously the target

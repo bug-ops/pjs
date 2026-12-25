@@ -68,7 +68,7 @@ Same bytes, same bandwidth — only the *order* changes. Layout appears with the
 
 ```toml
 [dependencies]
-pjson-rs = "0.9"
+pjson-rs = "0.10"
 ```
 
 ```rust
@@ -257,13 +257,13 @@ fn client(api_key: String) -> Result<PjsWebSocketClient, Box<dyn std::error::Err
 
 ## Status
 
-`0.9.x` — the core protocol works end to end (Rust server, WASM browser client, Node.js), CI on Linux/macOS/Windows.
+`0.10.x` — the core protocol works end to end (Rust server, WASM browser client, Node.js), CI on Linux/macOS/Windows.
 
 > [!IMPORTANT]
-> `pjson-rs` builds on stable Rust 1.100 or newer (MSRV, checked in CI); `pjson-rs-domain` and `pjs-wasm` build on stable Rust 1.89+. `rust-toolchain.toml` selects stable Rust 1.100, so contributors get it automatically. Only the Miri and fuzz jobs in CI install a dated nightly, and users of the crates do not need it.
+> `pjson-rs` builds on stable Rust 1.100 or newer (MSRV, checked in CI); `pjson-rs-domain` and `pjs-wasm` build on stable Rust 1.89+. `rust-toolchain.toml` selects stable Rust 1.100, so contributors get it automatically. Some CI jobs (Miri, fuzzing, formal extraction) install a dated nightly; users of the crates do not need it.
 
 > [!NOTE]
-> Pre-`1.0`: the wire format and the API may still change. 0.9 has breaking changes, listed in the [changelog](CHANGELOG.md). The [specification](docs/architecture/SPECIFICATION.md) describes the shipped protocol (`WsMessage` over WebSocket, NDJSON and SSE over HTTP). Feedback on the frame format is the most valuable contribution right now.
+> Pre-`1.0`: the wire format and the API may still change. 0.10 has breaking changes, listed in the [changelog](CHANGELOG.md). The [specification](docs/architecture/SPECIFICATION.md) describes the shipped protocol (`WsMessage` over WebSocket, NDJSON and SSE over HTTP). Feedback on the frame format is the most valuable contribution right now.
 
 ## Architecture
 

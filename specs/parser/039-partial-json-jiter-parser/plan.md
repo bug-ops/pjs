@@ -60,7 +60,7 @@ Helpers: `walk_string`, `walk_number`, `walk_array`, `walk_object`, `walk_with_p
 |---|---|---|---|
 | `parse_partial(input)` | none (any bytes) | `Ok(r)` implies `r.consumed <= input.len()`; `r.is_complete` implies `consumed == input.len()` | `Err(LimitExceeded{InputSize})` above `max_input_size`; `Err(InvalidJson)` for hard syntax errors and depth overflow |
 | `parse_partial` on prefix `P` of a valid document `D` | `P` is a prefix of `D` | no error except truncated numbers `1.`/`1e` | the unparsed tail is `&input[consumed..]` |
-| `JiterConfig::default()` | none | 100 MiB, depth 64, hints on, partial strings on, inf/nan off | |
+| `JiterConfig::default()` | none | 100 MiB, depth 64, hints on, partial strings on; `NaN`, `Infinity` and out-of-range numbers are always refused (#966) | |
 | `streaming_hint` | `emit_streaming_hint` and container root | every leaf path in exactly one of the two vectors | tentative choice is hash-order dependent when objects have several keys |
 
 ## Testing strategy

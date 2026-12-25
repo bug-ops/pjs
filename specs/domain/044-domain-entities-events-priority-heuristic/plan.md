@@ -35,7 +35,8 @@ stateDiagram-v2
 
 ```mermaid
 flowchart LR
-  SRC["Stream.source_data (JsonData)"] -->|services::skeleton| SK["Skeleton frame (CRITICAL)"]
+  DOC["SourceDocument (data and size estimates)"] --> SRC
+  SRC["Stream.source_data (JsonData)"] -->|"services::skeleton, LeafKind placeholders"| SK["Skeleton frame (CRITICAL)"]
   SRC -->|collect_patches over objects| P["(FramePatch, Priority) list"]
   P -->|compute_priority + priority_rules overrides| CP["services::compute_priority"]
   P -->|"sort by priority desc then path asc, chunk_patches_for_commit(max_frames)"| CH["chunks"]
@@ -59,7 +60,7 @@ Split of work inside `Stream`: `create_patch_frames` = `extract_prioritized_patc
 
 ## Public API surface
 
-`pjson_rs_domain::{Frame, Stream, DomainEvent, SessionState, PriorityHeuristicConfig, ValueShape, compute_priority}`; modules `entities::{frame::{Frame, FrameType, FrameBody, FramePatch}, stream::{Stream, StreamConfig, StreamState, StreamStats}, StreamMap}`, `events::*`, `services::*`. In `pjs-core`, `pjson_rs::DomainFrame` is the re-export of `Frame`.
+`pjson_rs_domain::{Frame, Stream, DomainEvent, SessionState, PriorityHeuristicConfig, ValueShape, compute_priority}`; modules `entities::{SourceDocument, frame::{Frame, FrameType, FrameBody, FramePatch}, stream::{Stream, StreamConfig, StreamState, StreamStats}, StreamMap}`, `events::*`, `services::*` (including `LeafKind`, the placeholder rule shared with `PriorityStreamer`). In `pjs-core`, `pjson_rs::DomainFrame` is the re-export of `Frame`.
 
 ## Contracts
 
@@ -88,5 +89,5 @@ Split of work inside `Stream`: `create_patch_frames` = `extract_prioritized_patc
 ## Security notes
 
 - No I/O, `unsafe` forbidden, errors are values.
-- Frame/stream sizes are not bounded inside the domain crate; limits belong to `pjs-core` configs ([[051-security-limits-and-validated-config/spec|051]]).
+- The domain only estimates retained memory (`SourceDocument`, `Stream::retained_bytes`); the limits belong to `pjs-core` ([[053-stream-session-aggregate/spec|053]], [[051-security-limits-and-validated-config/spec|051]]).
 - The `Stream` walkers (`services::skeleton` and the patch walk) are bounded at `MAX_DESERIALIZE_DEPTH` (64): the skeleton nulls an object at that depth and the patch walk emits it whole as one `Set`.

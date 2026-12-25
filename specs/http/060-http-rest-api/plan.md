@@ -54,6 +54,7 @@ flowchart LR
 | `create_pjs_router_with_auth(cfg, auth)` | as above | health and metrics unauthenticated, all else behind `auth` | Auth is only `ApiKeyAuthLayer`; JWT layer is not accepted by constructors |
 | `create_pjs_router_with_rate_limit*` | served with `into_make_service_with_connect_info::<SocketAddr>()` or `serve_with_limits` | per-IP quota applied | Without `ConnectInfo`, all clients share one bucket (127.0.0.1) and a one-time warning is logged |
 | `PjsAppState::new(repo, pub, store)` | none | dictionary store is `NoopDictionaryStore`, frame store `InMemoryFrameStore` | Records process start time for uptime stats |
+| session sweep (spawned by `PjsAppState::with_stores`) | Tokio runtime | every 60 s evicts sessions ended for 5 minutes; stops when the state is dropped | without a runtime only a `warn`; sessions are then evicted only to make room |
 | `PjsError::into_response` | none | JSON `{"error": msg}` plus status per FR-007 | - |
 
 ## Testing strategy

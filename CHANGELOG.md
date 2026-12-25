@@ -9,67 +9,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-25
+
 ### Added
 
-- Session and byte limits of the in-memory repository (`with_limits`), and eviction of closed and expired sessions (#985)
-- Lean 4 model of JSON values and paths with an oracle, and the `pjs-formal-tests` differential harness (#934)
-- Lean models of the `Set` patch, patch planner, ordering and reconstruction, with differential tests against the Rust code (#936)
-- CI jobs for the Lean proof gate and the differential tests against the Lean oracle, on pull requests and nightly (#937)
-- Lean theorem statements for path addressing, patch planning, patch order and reconstruction, approved and checked by the proof gate (not yet proved) (#940)
-- Lean proofs of those statements: path addressing, patch planning, patch order and reconstruction are now proved for the model (#944)
-- Aeneas extraction of `json_tree::set` into `formal/Extracted` with a stated (not yet proved) statement that it refines the Lean model (#951)
-- Lean proof that the extracted `json_tree::set` refines the model (#959)
-- `KeyExchange::RequirePostQuantum` and `PjsWebSocketClient::with_key_exchange` refuse a `wss://` server without `X25519MLKEM768`; ML-DSA certificate chains are tested with `TrustRoots::Custom` (#904) (#966)
-- `FiniteF64` and `NonFiniteFloat` in `pjson-rs-domain`, re-exported in `pjson-rs` (#960) (#966)
-- `services::LeafKind` in `pjson-rs-domain`, the skeleton placeholder rule now shared with `PriorityStreamer` (#924) (#984)
+- `KeyExchange::RequirePostQuantum` and `PjsWebSocketClient::with_key_exchange` refuse a `wss://` server without `X25519MLKEM768`; the default mode logs a `warn` on a classical fallback (#966, #970, #984)
+- `services::LeafKind` in `pjson-rs-domain`, the skeleton placeholder rule shared with `PriorityStreamer` (#984)
+- `with_limits` on the in-memory repository to cap sessions and retained bytes (#985)
+- Lean 4 model of JSON paths, patching, planning and reconstruction with proofs, differential tests against the Rust code, a refinement proof for `json_tree::set`, and CI proof gates (#926, #934, #936, #937, #940, #944, #951, #956, #959, #966)
 
 ### Changed
 
-- **Breaking:** `remove_session` is replaced by `evict_ended_sessions`; `force_close_expired` is removed (#985)
-- **Breaking:** `ResourceExhausted` answers `503` instead of `500` (#985)
-- **Breaking:** evicted sessions answer `404` and leave `/pjs/stats` (#985)
-- **Breaking:** a session retains at most 256 MiB; larger documents answer `400` (#985)
-- **Breaking:** `create_stream_atomic` and `create_stream_with_config` take a `SourceDocument` (#985)
+- **Breaking:** the in-memory repository evicts ended sessions and bounds retained data: at most 256 MiB per session (larger documents answer `400`), `ResourceExhausted` answers `503` instead of `500`, evicted sessions answer `404` and leave `/pjs/stats` (#985)
+- **Breaking:** `evict_ended_sessions` replaces `remove_session`, `force_close_expired` is removed, and `create_stream_atomic` and `create_stream_with_config` take a `SourceDocument` (#985)
+- **Breaking:** `JsonData::Float` holds the new `FiniteF64`, so floats cannot be non-finite; build them with `JsonData::float` or `FiniteF64::try_from`, read them with `get()` (#966)
+- **Breaking:** `JsonData` equality treats `0.0` and `-0.0` as equal, with a matching hash (#962)
 - **Breaking:** `JsonData::memory_size` estimates memory use, not encoded size (#985)
-- **Breaking:** `Priority.High` in `pjs-js-client` is 80 instead of 75, matching Rust `Priority::HIGH` and WASM (#962)
-- **Breaking:** `Stream::create_patch_frames`, `commit_patch_frames` (also on `StreamMut`) and `chunk_patches_for_commit` take `NonZeroUsize`, so a zero frame limit cannot drop patches (#962)
-- **Breaking:** `JsonData` equality treats `0.0` and `-0.0` as equal and `NaN` as equal to itself, with a hash that agrees (#962)
-- **Breaking:** `AlgorithmPolicy`, `JsonWebTokenVerifier::new_with_policy` and `with_rotating_keys_and_policy` are removed; RS*, PS*, ES* and EdDSA tokens are always refused (#903) (#966)
-- **Breaking:** `WsTicketStore::with_clock` is removed; ticket expiry uses monotonic `Instant` deadlines (#909) (#966)
-- **Breaking:** `JsonData::Float` holds `FiniteF64`, so non-finite floats are unrepresentable; build floats with `JsonData::float` or `FiniteF64::try_from` and read them with `get()` (#960) (#966)
-- **Breaking:** `JiterConfig::allow_inf_nan` is removed; the partial parser never accepts `NaN`, `Infinity` or numbers beyond the `f64` range (#960) (#966)
-- `PrincipalName` rejects C1 controls, U+2028/U+2029 and bidirectional formatting characters, also when deserialized (#907) (#966)
-- CI: the feature matrix denies Cargo warnings and no longer passes `--no-dev-deps` (#906) (#966)
-- **Breaking:** `PrincipalName` rejects invisible Unicode `Cf` format characters except U+200C and U+200D (#964) (#970)
-- `PjsWebSocketClient` logs a `warn` when the default `PreferPostQuantum` mode ends up on a classical key exchange group (#963) (#970)
-- Specs: formal-verification requirements for JSON paths, patch planning, application and reconstruction (#926)
-- Lockfiles use `serde` 1.0.230; 1.0.229 was yanked (#926)
-- **Breaking:** `PrincipalName` rejects every default-ignorable code point except U+200C and U+200D, including the emoji selector U+FE0F and other variation selectors (#968) (#984)
-- **Breaking:** `pjs-js-client` patches counted in `skippedPatches` no longer change the state; only `set` creates missing parents, and `delete` below a missing parent is skipped (#925) (#984)
-- Faster patch planning for objects whose keys share a long prefix (#930) (#984)
-- CI: integration tests also run on macOS and Windows (#908) (#984)
-- CI: the instruction-count job fails a pull request on a regression above 5% (#777) (#984)
-- CI: the Mathlib cache and the extraction nightly manifest are checked against pinned SHA-256 digests (#947) (#984)
+- **Breaking:** `create_patch_frames`, `commit_patch_frames` and `chunk_patches_for_commit` take `NonZeroUsize`, so a zero frame limit cannot drop patches (#962)
+- **Breaking:** `PrincipalName` rejects C1 controls, U+2028/U+2029, bidirectional formatting, `Cf` format and default-ignorable code points, except U+200C and U+200D (#966, #970, #984)
 - **Breaking:** the `Delta`, `RunLength` and `Hybrid` wire form prefixes marker-like and `U+007F`-led object keys with `U+007F`; decoders must remove one prefix from every key (#989)
-- **Breaking:** the decompression byte budget uses fixed node sizes, so every build accepts the same frames; 32-bit decoders accept up to about a quarter less and `serde_json/preserve_order` builds more (#989)
+- **Breaking:** the decompression byte budget uses fixed node sizes, so every build accepts the same frames; 32-bit and `serde_json/preserve_order` builds see different limits than before (#989)
+- **Breaking:** `pjs-js-client` `Priority.High` is 80 instead of 75, matching Rust and WASM (#962)
+- **Breaking:** `pjs-js-client` skipped patches no longer change the state; only `set` creates missing parents, and `delete` below a missing parent is skipped (#984)
+- Faster patch planning for objects whose keys share a long prefix (#984)
+- CI: integration tests on macOS and Windows, a 5% instruction-count regression gate, checksum-pinned Lean downloads and a stricter feature matrix (#966, #984)
+
+### Removed
+
+- **Breaking:** `AlgorithmPolicy`, `JsonWebTokenVerifier::new_with_policy` and `with_rotating_keys_and_policy`; RS*, PS*, ES* and EdDSA tokens are always refused (#966)
+- **Breaking:** `WsTicketStore::with_clock`; ticket expiry uses monotonic deadlines and no longer follows wall-clock steps (#966)
+- **Breaking:** `JiterConfig::allow_inf_nan`; the partial parser never accepts `NaN`, `Infinity` or out-of-range numbers (#966)
 
 ### Fixed
 
-- `JsonData` `Display` escapes strings and object keys, so its output is valid JSON (#962)
-- `JsonData` `Display` of floats equals the `Serialize` output, so it re-parses as a float (#961) (#966)
-- Ticket lifetime no longer follows wall-clock steps (#909) (#966)
-- The formal gate verifier no longer accepts an `allow-sorry` request key, and the L2 `sorry_count` counts only modules reachable from the package root (#958, #948) (#966)
-- CI: `actionlint` passes on the WASM jobs (#949) (#966)
+- `JsonData` `Display` produces valid JSON: strings and keys are escaped, and floats match the `Serialize` output (#962, #966)
 - `plan_patches` orders equal-priority patches by path, so equal inputs give identical plans (#931)
-- The Lean proof gate in CI no longer trusts code in proof modules: the proofs are exported by an untrusted job and replayed in the kernel by a separate one (#956)
-- The classical key exchange `warn` of `PjsWebSocketClient` is logged also when the upgrade is refused or times out (#969) (#984)
-- CI: Pull Request Labeler and Dependabot Auto-merge no longer fail with `startup_failure`; both run on `pull_request` (#928) (#984)
-- Schema compression round-trips payloads that contain run-length or delta marker shapes instead of rewriting them on decompression (#989)
-- Schema compression leaves values literal when a marker would exceed the decompressor byte budget or the parser nesting limit, or not resolve, instead of producing frames that fail or decode to other values (#989)
+- Schema compression round-trips payloads that resemble run-length or delta markers, and keeps values literal when the decompressor could not accept a marker (#989)
+- CI: WASM job `actionlint` findings and `startup_failure` of the labeler and auto-merge workflows (#966, #984)
 
 ### Security
 
-- `pjs-js-client` dev dependency `parse5` is overridden to 8.1.1 (GHSA-wp8c-jm64-5g84) (#977)
+- `pjs-js-client` dev dependencies: `semver` bumped (GHSA-rfgr-cjwv-66j6) and `parse5` overridden to 8.1.1 (GHSA-wp8c-jm64-5g84) (#976, #977)
 
 ## [0.9.0] - 2026-12-07
 
@@ -1532,7 +1512,8 @@ Licensed under either of
 
 at your option.
 
-[Unreleased]: https://github.com/bug-ops/pjs/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/bug-ops/pjs/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/bug-ops/pjs/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/bug-ops/pjs/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/bug-ops/pjs/compare/v0.7.0...v0.8.0
 [0.7.0]: https://github.com/bug-ops/pjs/compare/v0.6.3...v0.7.0
