@@ -22,7 +22,7 @@ related:
 # Architecture Baseline
 
 > [!info] Verification (2026-11-15)
-> Migrated from an earlier untracked draft (originally verified 2026-05-01 at HEAD e996ad9, v0.5.2). Every pattern claim, drift item and file reference was re-checked against HEAD dcf9b11 (workspace v0.7.0 at verification; since bumped to 0.8.0, see the 2026-11-18 deltas, and to 0.9.0 for the 2026-12-07 release). Statuses below are current; file references are by path and symbol, not line number.
+> Migrated from an earlier untracked draft (originally verified 2026-05-01 at HEAD e996ad9, v0.5.2). Every pattern claim, drift item and file reference was re-checked against HEAD dcf9b11 (workspace v0.7.0 at verification; since bumped to 0.8.0, see the 2026-11-18 deltas, to 0.9.0 for the 2026-12-07 release and to 0.10.0 for the 2026-12-25 release). Statuses below are current; file references are by path and symbol, not line number.
 >
 > **Drift of the original baseline from the code (what changed since 2026-05-01):**
 > - Resolved: D1 (`tokio` in domain, `ConnectionManager` deleted, #254), D2/D3 (`get_stream_mut` removed, #259; `streams()` now returns the invariant-keeping `StreamMap`, #577), D5 (`Parser { use_sonic }` and `hybrid.rs` gone, #126/#495), D6 (single `JsonPath`), D9 (doc-link CI gate exists), D14 (`cargo deny` + OSV run in CI).
@@ -277,7 +277,7 @@ Other enforced patterns: sealed `PartialJsonParser` (`parser/partial.rs`, featur
 
 **Status:** Partial. `PjsConfig` (security and compression sections) exposes `validate() -> Result<(), ConfigError>` (`config.rs`); `SecurityConfig` and `CompressionConfig` implement the sealed `Validate` trait and can be wrapped in `Validated<T>`. `HttpServerConfig` has **no** `validate()`; its CORS origins are checked when the router is built. `SecurityConfig::validate` is too permissive (#614).
 
-Features of `pjson-rs` (`crates/pjs-core/Cargo.toml`): default = `simd-auto`, `schema-validation`, `compression`, `http-server`, `websocket-server`, `websocket-client`. Optional: `simd-avx512` (enables `sonic-rs/avx512`), `mimalloc`, `partial-parse` (`jiter`), `http-auth-jwt`, `metrics`. `jemalloc` was removed ([[decisions/adr-001-allocator-decision]]). `mimalloc` and the system allocator are not mutually exclusive features: `mimalloc` is opt-in. The `websocket-client` feature does not compile alone (open #598); there is no per-feature CI matrix (open #615).
+Features of `pjson-rs` (`crates/pjs-core/Cargo.toml`): default = `simd-auto`, `schema-validation`, `compression`, `http-server`, `websocket-server`, `websocket-client`. Optional: `simd-avx512` (enables `sonic-rs/avx512`), `mimalloc`, `partial-parse` (`jiter`), `http-auth-jwt`, `metrics`. `jemalloc` was removed ([[decisions/adr-001-allocator-decision]]). `mimalloc` and the system allocator are not mutually exclusive features: `mimalloc` is opt-in. The CI `feature-matrix` job checks each feature of `pjson-rs` and `pjson-rs-domain` on its own (#615).
 
 Gating idiom: `#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]` for items that pull non-WASM dependencies (for example `ByteCodec::ZstdDict`).
 
@@ -302,8 +302,8 @@ Gating idiom: `#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
 
 **Status:** Compliant.
 
-- Single version source `[workspace.package].version` (0.9.0); crates inherit it.
-- Workspace: `members = ["crates/*"]`, `default-members = [pjs-core, pjs-domain, pjs-wasm]`, `exclude = ["crates/pjs-js-client", "fuzz"]`. `pjs-demo` and `pjs-bench` are members (not default); `fuzz/` is its own workspace.
+- Single version source `[workspace.package].version` (0.10.0); crates inherit it.
+- Workspace: `members = ["crates/*"]`, `default-members = [pjs-core, pjs-domain, pjs-wasm]`, `exclude = ["crates/pjs-js-client", "fuzz"]`. `pjs-demo`, `pjs-bench` and `pjs-formal-tests` (differential tests against the Lean model, [[082-protocol-core-formal-model/spec|082]]) are members (not default); `fuzz/` is its own workspace.
 - Published to crates.io: `pjson-rs`, `pjson-rs-domain` (`publish = true`, trusted publishing). `pjs-wasm` is `publish = false` on crates.io and ships to npm as `@pjson/wasm`; `pjs-js-client` ships as `@pjson/node` (`.github/workflows/release.yml`).
 - `CHANGELOG.md` is Keep-a-Changelog; pre-1.0 breaking changes are allowed without deprecation but must be marked BREAKING and carry `!`/`BREAKING CHANGE:` in the commit.
 - Conventional Commits per `.claude/rules/commits-and-issues.md`.

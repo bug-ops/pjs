@@ -10,6 +10,8 @@ Pure business logic with zero external dependencies. Entities, value objects and
 
 - NEVER import from `application/` or `infrastructure/` modules
 - NEVER use `serde_json::Value` - use `JsonData` value object instead
+- Floats in `JsonData` are `FiniteF64`; never introduce a path that admits NaN or infinity
+- JSON paths, patch planning, skeletons and reconstruction are modeled in `formal/`; a behavior change must keep the Lean model and `pjs-formal-tests` in step (see CONTRIBUTING.md, Formal Gates)
 - NEVER use external I/O (network, filesystem, database)
 - NEVER use `tokio::spawn` or runtime-specific async primitives
 

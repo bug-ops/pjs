@@ -38,14 +38,14 @@ flowchart TD
 - Session limit is checked by `stats.active_streams`; finished streams do not count.
 
 ## Public API surface
-`pjson_rs::StreamSession`, `pjson_rs::domain::aggregates::stream_session::{SessionConfig, SessionStats, SessionHealth, StreamSession}`. Methods: `new`, `with_time_provider`, accessors (`id`, `state`, `config`, `stats`, `created_at`, `updated_at`, `expires_at`, `completed_at`, `client`, `duration`, `is_expired`, `is_active`, `streams`, `stream`), mutators listed in spec FR-002..FR-007, FR-011 and FR-012, `health_check`, `pending_events`, `take_events`.
+`pjson_rs::StreamSession`, `pjson_rs::domain::aggregates::stream_session::{SessionConfig, SessionStats, SessionHealth, StreamSession}`. Methods: `new`, `with_time_provider`, accessors (`id`, `state`, `config`, `stats`, `created_at`, `updated_at`, `expires_at`, `completed_at`, `client`, `duration`, `is_expired`, `is_active`, `streams`, `stream`), mutators listed in spec FR-002..FR-007, FR-011 and FR-012, `is_evictable`, `retained_bytes`, `health_check`, `pending_events`, `take_events`.
 
 ## Contracts
 
 | Function | Preconditions | Postconditions | Undefined or caller-risk |
 |---|---|---|---|
 | `activate` | state `Initializing` | state `Active`, `SessionActivated` queued | error otherwise |
-| `create_stream` | `is_active()`, below limit | `stats.total_streams` and `active_streams` +1, `StreamCreated` queued | none |
+| `create_stream` | `is_active()`, below limit, byte room | `stats.total_streams` and `active_streams` +1, `StreamCreated` queued; oldest finished streams evicted to fit `MAX_SESSION_RETAINED_BYTES` | `TooManyStreams`, `InvalidInput` for a document above the bound |
 | `complete_stream` | stream `Streaming` | `completed_streams` +1, duration means updated, `StreamCompleted` queued | `duration_ms` uses `as_millis() as f64` (`jiff::SignedDuration`) |
 | `commit_stream_frames` | `is_active()`, stream `Streaming`, plan of the same stream | Skeleton, at most `max_patch_frames` patches and Complete emitted; stream completed | `InvariantViolation` for a plan of another stream |
 | `claim_delivery` / `complete_delivery` | `is_active()`, stream `Streaming`, no unexpired claim | one committed delivery per stream (spec FR-005) | `ConcurrencyConflict`, `CompleteRejected` |
@@ -60,4 +60,4 @@ flowchart TD
 - Property/fuzz: none for the aggregate.
 
 ## Security notes
-Frame generation is bounded by `max_patch_frames`. Session timeouts are bounded by the `SessionTimeout` type.
+Frame generation is bounded by `max_patch_frames`; retained data by `MAX_SESSION_RETAINED_BYTES` (256 MiB, #985). Session timeouts are bounded by the `SessionTimeout` type.

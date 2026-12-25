@@ -23,6 +23,7 @@ Pure, synchronous, allocation-based transformation in `pjs-core::stream`. No I/O
 flowchart LR
   J[serde_json::Value] --> A[PriorityStreamer::analyze]
   A --> S[generate_skeleton]
+  S --> LK["services::LeafKind (pjs-domain)"]
   A --> E[extract_patches]
   E --> P[compute_priority (pjs-domain)]
   E --> K[skeletonize_arrays]

@@ -44,7 +44,7 @@ flowchart LR
 
 ## Public API surface
 
-`PjsWebSocketClient` (`new`, `with_config`, `with_write_timeout`, `connect`, `request_stream`, `get_current_data`, `is_stream_complete`, `get_stream_stats`, `close_session`), `WebSocketClientConfig`, `SessionIdleTtl`, `StreamStats`, `ClosedSession`. Crate-level re-exports require `http-server` + `websocket-client`.
+`PjsWebSocketClient` (`new`, `with_config`, `with_write_timeout`, `with_credential`, `with_credential_transport`, `with_trust_roots`, `with_key_exchange`, `connect`, `request_stream`, `get_current_data`, `is_stream_complete`, `get_stream_stats`, `close_session`), `WebSocketClientConfig`, `SessionIdleTtl`, `StreamStats`, `ClosedSession`. Crate-level re-exports require `http-server` + `websocket-client`.
 
 ## Contracts
 
@@ -61,4 +61,4 @@ Unit tests in `client.rs` (30) including TTL and eviction via injected `Instant`
 
 ## Security notes
 
-Untrusted server input is bounded in message size, frame size, session count, per-session bytes and idle time. The workspace declares `tokio-tungstenite = "0.30"` with default features and no TLS feature, so `wss://` support is [NEEDS CLARIFICATION: not enabled by any listed feature].
+Untrusted server input is bounded in message size, frame size, session count, per-session bytes and idle time. `wss://` runs over the client's own rustls TLS 1.3 session ([[080-websocket-wss-client/spec|080]]).

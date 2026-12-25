@@ -13,7 +13,7 @@ related:
 
 ## Architecture
 
-`websocket/tls.rs` builds the rustls configuration; `websocket/upgrade.rs` holds `ConnectTimeout` and `ConnectError`; `client.rs` passes an explicit `Connector::Rustls`. Dependencies: `rustls` >= 0.23.48 (`aws_lc_rs`, `prefer-post-quantum`, `std`), `rustls-native-certs`.
+`websocket/tls.rs` builds the rustls configuration; `websocket/upgrade.rs` holds `ConnectTimeout` and `ConnectError`; `client.rs` opens TCP and runs the TLS handshake itself with `tokio_rustls::TlsConnector`, reports a classical key exchange (`tls::warn_on_classical_fallback`), then upgrades with `client_async_with_config` (#984). Dependencies: `rustls` >= 0.23.48 (`aws_lc_rs`, `prefer-post-quantum`, `std`), `rustls-native-certs`.
 
 ## Testing Strategy
 

@@ -35,6 +35,7 @@ This document describes the test pyramid as it exists, the CI gates that enforce
 | Property | `proptest` in `crates/pjs-domain/tests/property_tests.rs` and `src/value_objects/json_path.rs` | domain invariants (priority, ids, paths, frames) | yes (part of domain tests) |
 | Golden / wire format | `pjs-domain/tests/serde_golden.rs`, `pjs-core/tests/serde_wire_format.rs` | byte-identical re-encoding of `Priority` (bare `u8`), ids (UUID strings), `StreamSession::streams` map keys | yes |
 | Doctests | `cargo test --workspace --exclude pjs-wasm --doc` | every `# Examples` block on public API | yes: `doctest` job, 3 OS |
+| Formal | `formal/` (Lean 4 model, statements, proofs), `formal/Extracted/` (Aeneas refinement of `json_tree::set`), `crates/pjs-formal-tests` (differential tests of the Rust code against the model) | protocol core ([[082-protocol-core-formal-model/spec\|082]]) | yes: `formal-*` jobs on changes to the formal paths; nightly run in `formal.yml` |
 | Fuzz | `fuzz/` (separate workspace, `cargo-fuzz`): `parser_zero_copy`, `parser_partial`, `secure_decompress`, `streaming_decompressor`, `ws_message_decode`, `zstd_dict_codec`, `client_apply_patches`, `planner_round_trip`; committed seeds in `fuzz/seeds/<target>/` | untrusted-input boundaries | build + seed replay (`-runs=0`) gate; exploration is non-gating |
 | Benchmarks | `crates/pjs-bench` (`criterion`): `simple_throughput`, `zero_copy_bench`, `serde_overhead_bench`, `gat_query_benchmarks`, `http_streaming` | perf-critical paths | only `gungraun_parser`, in `bench-instructions`; the Criterion benches are manual (continuous-improvement cycle) |
 | WASM native | `crates/pjs-wasm/tests/priority_parity.rs`, `streaming_comprehensive.rs` (plain `#[test]`) | WASM crate logic on the host | yes: `wasm-native-tests` job |
@@ -66,6 +67,8 @@ Triggers: push and pull request on `main`/`develop`, `merge_group`, weekly sched
 | 2 | `wasm-native-tests` | `cargo nextest run -p pjs-wasm --tests --no-fail-fast` |
 | 2 | `coverage` | `cargo llvm-cov nextest --all-features --all-targets --workspace --exclude pjs-demo`, uploads `lcov.info` to Codecov (`fail_ci_if_error: false`); the test run itself must pass |
 | 2 | `bench-instructions` | pull requests: `gungraun_parser` instruction counts against the base commit, limit +5% ([[decisions/adr-002-instruction-count-bench-gate]]) |
+| formal | `formal-build`, `formal-test`, `formal-verify`, `formal-diff` | proof gate and its tamper tests; 2048 differential cases on pull requests and merge queue ([[078-ci-pipeline/spec]]) |
+| formal | `formal-extract`, `formal-extract-test`, `formal-extract-verify` | extraction of `json_tree::set` and verification of its refinement proof |
 | 3 | `wasm-build` | `wasm-pack build --release` for `web`, `nodejs`, `bundler` |
 | 4 | `wasm-bundle-size` | reports raw/gzipped `.wasm` size per target and marks WARNING above 200 KB raw or 80 KB gzipped (report and PR comment only; never fails the job) |
 | 4 | `wasm-node-example` | runs `crates/pjs-js-client/examples/browser-wasm/example.js` against the built package, grep-checks output |

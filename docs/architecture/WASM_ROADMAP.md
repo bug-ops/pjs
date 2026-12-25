@@ -4,12 +4,12 @@
 **Version**: 0.1.0-draft
 **Last Updated**: 2026-12
 
-## Current State (0.9)
+## Current State (0.10)
 
 The plan below has been carried out. Where it differs from the plan, the code is authoritative:
 
 - `crates/pjs-domain` is published as `pjson-rs-domain`. It depends on `serde`, `serde_json`, `jiff`, `smallvec`, `uuid` and `thiserror`, requires `std`, and forbids `unsafe`. There is no `no_std` mode.
-- `crates/pjs-wasm` is a workspace crate named `pjs-wasm`; the release workflow publishes the built package to npm as `@pjson/wasm`. The bindings are `wasm-bindgen` with `tsify` (which uses `serde-wasm-bindgen` internally). Release builds use the workspace profile (`opt-level = 3`, fat LTO, not the `opt-level = "s"` of Decision 4) followed by `wasm-opt -Os`; the 0.9.0 `web` binary is about 120 KB gzipped.
+- `crates/pjs-wasm` is a workspace crate named `pjs-wasm`; the release workflow publishes the built package to npm as `@pjson/wasm`. The bindings are `wasm-bindgen` with `tsify` (which uses `serde-wasm-bindgen` internally). Release builds use the workspace profile (`opt-level = 3`, fat LTO, not the `opt-level = "s"` of Decision 4) followed by `wasm-opt -Os`; the 0.10.0 `web` binary is about 125 KB gzipped.
 - `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89, checked in CI on the native and `wasm32-unknown-unknown` targets. `pjson-rs` builds on stable Rust 1.100 or newer (async ports use return-position `impl Trait`); a dated nightly is used only by the Miri and fuzz jobs.
 - CI builds the WASM package for the `web`, `nodejs` and `bundler` targets, reports bundle sizes, runs a Node.js example, validates the npm package, and type-checks the JS client declarations against the real bindings (`wasm-types-drift`).
 - `crates/pjs-js-client` (published to npm as `@pjson/node`) loads the `pjs-wasm` bindings through `src/utils/wasm-loader.ts` and `src/parser/wasm-parser.ts`; its HTTP, SSE and WebSocket transports are experimental. It requires Node `^22.20.0 || >=24.5.0` and is tested on Node 22.20.0 and 24, including a cross-stack suite against a Rust WebSocket fixture (`crates/pjs-core/examples/js_client_ws_fixture.rs`).

@@ -4,7 +4,7 @@ High-performance Rust library for priority-based JSON streaming with SIMD accele
 
 ## Rust Toolchain
 
-`pjson-rs` builds on stable Rust (MSRV 1.100); async ports use return-position `impl Trait` in traits, so no nightly feature is required. `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. `rust-toolchain.toml` selects stable Rust 1.100 (formatting and CI); rustup selects it automatically. Only the Miri and fuzz jobs install a dated nightly explicitly.
+`pjson-rs` builds on stable Rust (MSRV 1.100); async ports use return-position `impl Trait` in traits, so no nightly feature is required. `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. `rust-toolchain.toml` selects stable Rust 1.100 (formatting and CI); rustup selects it automatically. Only the Miri, fuzz and formal extraction jobs install a dated nightly.
 
 ```bash
 rustc --version  # shows stable 1.100
@@ -42,7 +42,9 @@ crates/
 ├── pjs-bench/      # Criterion benchmarks
 ├── pjs-demo/       # Interactive demo servers
 ├── pjs-wasm/       # WebAssembly bindings
-└── pjs-js-client/  # JavaScript client
+├── pjs-js-client/  # JavaScript client
+└── pjs-formal-tests/  # Differential tests against the Lean model
+formal/             # Lean 4 reference model and proofs (see CONTRIBUTING.md, Formal Gates)
 ```
 
 ## Code Quality Standards

@@ -179,7 +179,7 @@ Get the parser version.
 
 ```javascript
 const v = PjsParser.version();
-console.log(v); // e.g. "0.9.0"
+console.log(v); // e.g. "0.10.0"
 ```
 
 ##### `generateFrames(jsonStr: string, minPriority: number): Frame[]`
@@ -241,7 +241,7 @@ Get the WASM module version.
 
 ```javascript
 import { version } from '@pjson/wasm';
-console.log(version()); // e.g. "0.9.0"
+console.log(version()); // e.g. "0.10.0"
 ```
 
 ## Security Limits
@@ -312,11 +312,11 @@ wasm-pack test --node crates/pjs-wasm
 
 A release build uses the workspace release profile (`opt-level = 3`, fat LTO) and then shrinks the binary with `wasm-opt -Os`.
 
-The `.wasm` file of a 0.9.0 `web` release build measures:
+The `.wasm` file of a 0.10.0 `web` release build measures:
 
-- **Uncompressed**: about 310 KB
-- **Gzip compressed**: about 120 KB
-- **Brotli compressed**: about 97 KB
+- **Uncompressed**: about 330 KB
+- **Gzip compressed**: about 125 KB
+- **Brotli compressed**: about 100 KB
 
 ### Parser Selection
 

@@ -53,7 +53,8 @@ sequenceDiagram
 | Function | Preconditions | Postconditions | Undefined or caller-risk |
 |---|---|---|---|
 | `handle(CreateSessionCommand)` | limits valid | active session saved, events published once | save OK but publish error leaves the session stored |
-| `handle(CreateStreamCommand)` | non-null data, active session below limit | `StreamId`, events published | errors from domain pass through as `Domain` |
+| `handle(CreateStreamCommand)` | non-null data, active session below limit | `StreamId`, events published; `SourceDocument` built outside repository locks | errors from domain pass through as `Domain`; byte limits per [[055-application-commands/spec\|spec]] |
+| `evict_ended_sessions(grace)` | none | ended sessions removed, their frames and dictionary state purged; finishes even if the caller drops the future | returns the number evicted |
 | `handle(GenerateFramesCommand)` | `1..=1000` frames, stream `Streaming`, no unexpired claim | frames stored, delivery committed, stream completed | see [[055-application-commands/spec\|spec]] for claim and rejection cases |
 | `handle(CloseSessionCommand)` | session `Active` | session `Completed`, streams cancelled | `Domain(InvalidStateTransition)` otherwise |
 | `CommandValidator::validate_*` | none | `Ok` or all violations | pure |

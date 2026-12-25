@@ -15,7 +15,7 @@ body:
     attributes:
       label: PJS Version
       description: What version of PJS are you using?
-      placeholder: "e.g., 0.9.0"
+      placeholder: "e.g., 0.10.0"
     validations:
       required: true
 
