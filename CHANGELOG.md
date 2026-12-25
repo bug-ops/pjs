@@ -49,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- `pjs-js-client` dev dependency `parse5` is overridden to 8.1.1 (GHSA-wp8c-jm64-5g84)
+- `pjs-js-client` dev dependency `parse5` is overridden to 8.1.1 (GHSA-wp8c-jm64-5g84) (#977)
 
 ## [0.9.0] - 2026-12-07
 
