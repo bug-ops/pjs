@@ -5,71 +5,16 @@
 
 use crate::{
     compression::{
-        CompressedData, CompressionStrategy, DICT_SENTINEL, MAX_DELTA_ARRAY_SIZE, MAX_RLE_COUNT,
-        SchemaCompressor, as_integer, signed_difference,
+        CompressedData, CompressionStrategy, DELTA_KEYS, MAX_DELTA_ARRAY_SIZE, MAX_RLE_COUNT,
+        RLE_KEYS, SENTINEL, SchemaCompressor, as_integer,
+        budget::{ByteBudget, MAX_DECOMPRESSED_SIZE, heap_estimate, string_heap_estimate},
+        signed_difference, unescape_key,
     },
     domain::{DomainError, DomainResult},
     stream::{Priority, StreamFrame},
 };
 use serde_json::Value as JsonValue;
 use std::collections::HashMap;
-
-// Byte limit on expanded output of one decompression call
-const MAX_DECOMPRESSED_SIZE: usize = 10_485_760; // 10MB
-
-/// Remaining allowance, in estimated heap bytes, for expanded output of one decompression call
-#[derive(Debug)]
-struct ByteBudget {
-    remaining: usize,
-    limit: usize,
-}
-
-impl ByteBudget {
-    fn new(limit: usize) -> Self {
-        Self {
-            remaining: limit,
-            limit,
-        }
-    }
-
-    /// Reserves `unit_bytes * count` bytes, failing before any allocation happens.
-    fn charge(&mut self, unit_bytes: usize, count: usize) -> DomainResult<()> {
-        unit_bytes
-            .checked_mul(count)
-            .and_then(|total| self.remaining.checked_sub(total))
-            .map(|left| self.remaining = left)
-            .ok_or_else(|| {
-                DomainError::CompressionError(format!(
-                    "Decompressed size exceeds maximum {}",
-                    self.limit
-                ))
-            })
-    }
-}
-
-const VALUE_NODE_BYTES: usize = std::mem::size_of::<JsonValue>();
-// Estimated heap size of one BTreeMap leaf node.
-const OBJECT_NODE_BYTES: usize = 640;
-const OBJECT_ENTRY_BYTES: usize = std::mem::size_of::<String>();
-
-/// Conservative estimate of the heap memory one clone of `value` occupies
-fn heap_estimate(value: &JsonValue) -> usize {
-    let own = match value {
-        JsonValue::String(s) => s.len(),
-        JsonValue::Array(arr) => arr.iter().map(heap_estimate).fold(0, usize::saturating_add),
-        JsonValue::Object(obj) if obj.is_empty() => 0,
-        JsonValue::Object(obj) => obj
-            .iter()
-            .map(|(key, child)| {
-                key.len()
-                    .saturating_add(OBJECT_ENTRY_BYTES)
-                    .saturating_add(heap_estimate(child))
-            })
-            .fold(OBJECT_NODE_BYTES, usize::saturating_add),
-        _ => 0,
-    };
-    own.saturating_add(VALUE_NODE_BYTES)
-}
 
 /// Streaming compressor that maintains compression state across frames
 #[derive(Debug, Clone)]
@@ -414,10 +359,10 @@ impl StreamingDecompressor {
         dictionary: &[String],
         budget: &mut ByteBudget,
     ) -> DomainResult<String> {
-        let Some(rest) = s.strip_prefix(DICT_SENTINEL) else {
+        let Some(rest) = s.strip_prefix(SENTINEL) else {
             return Ok(s.to_string());
         };
-        if rest.starts_with(DICT_SENTINEL) {
+        if rest.starts_with(SENTINEL) {
             return Ok(rest.to_string());
         }
         let index: u16 = rest.parse().map_err(|_| {
@@ -428,17 +373,20 @@ impl StreamingDecompressor {
                 "dictionary marker index {index} not found in active dictionary"
             ))
         })?;
-        budget.charge(entry.len().saturating_add(VALUE_NODE_BYTES), 1)?;
+        budget.charge(string_heap_estimate(entry), 1)?;
         Ok(entry.clone())
     }
 
     /// Decompress delta-encoded values
+    ///
+    /// Object keys lose the one escaping `U+007F` the encoder adds to keys that are reserved for
+    /// markers or already start with it.
     pub fn decompress_delta(&self, data: &JsonValue) -> DomainResult<JsonValue> {
         match data {
             JsonValue::Object(obj) => {
                 let mut decompressed_obj = serde_json::Map::new();
                 for (key, value) in obj {
-                    decompressed_obj.insert(key.clone(), self.decompress_delta(value)?);
+                    decompressed_obj.insert(unescape_key(key), self.decompress_delta(value)?);
                 }
                 Ok(JsonValue::Object(decompressed_obj))
             }
@@ -450,8 +398,7 @@ impl StreamingDecompressor {
                 // Check if this is a delta-compressed array
                 if let Some(first) = arr.first()
                     && let Some(obj) = first.as_object()
-                    && obj.contains_key("delta_base")
-                    && obj.contains_key("delta_type")
+                    && DELTA_KEYS.iter().all(|key| obj.contains_key(*key))
                 {
                     // This is a delta-compressed numeric sequence
                     return self.decompress_delta_array(arr);
@@ -525,6 +472,7 @@ impl StreamingDecompressor {
     ///
     /// Estimated heap size of all expanded runs in one call is bounded by
     /// `MAX_DECOMPRESSED_SIZE` bytes.
+    /// Object keys are unescaped as in [`Self::decompress_delta`]; `rle_value` is taken literally.
     pub fn decompress_run_length(&self, data: &JsonValue) -> DomainResult<JsonValue> {
         Self::expand_run_length(data, &mut ByteBudget::new(MAX_DECOMPRESSED_SIZE))
     }
@@ -534,7 +482,8 @@ impl StreamingDecompressor {
             JsonValue::Object(obj) => {
                 let mut decompressed_obj = serde_json::Map::new();
                 for (key, value) in obj {
-                    decompressed_obj.insert(key.clone(), Self::expand_run_length(value, budget)?);
+                    decompressed_obj
+                        .insert(unescape_key(key), Self::expand_run_length(value, budget)?);
                 }
                 Ok(JsonValue::Object(decompressed_obj))
             }
@@ -544,8 +493,8 @@ impl StreamingDecompressor {
                 for item in arr {
                     if let Some(obj) = item.as_object() {
                         // Validate RLE object integrity: both keys must be present or both absent
-                        let has_rle_value = obj.contains_key("rle_value");
-                        let has_rle_count = obj.contains_key("rle_count");
+                        let [has_rle_value, has_rle_count] =
+                            RLE_KEYS.map(|key| obj.contains_key(key));
 
                         if has_rle_value && !has_rle_count {
                             return Err(DomainError::CompressionError(
@@ -639,6 +588,7 @@ impl Default for StreamingDecompressor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compression::budget::OBJECT_NODE_BYTES;
     use core::assert_matches;
     use serde_json::json;
 
@@ -1361,7 +1311,7 @@ mod tests {
     fn test_decompress_dictionary_expansion_bounded() {
         let decompressor = StreamingDecompressor::new();
         let dictionary = vec!["y".repeat(1024 * 1024)];
-        let marker = format!("{DICT_SENTINEL}0");
+        let marker = format!("{SENTINEL}0");
         let data = JsonValue::Array(vec![json!(marker); 500]);
 
         assert!(
@@ -1375,7 +1325,7 @@ mod tests {
     fn test_decompress_dictionary_expansion_within_budget() {
         let decompressor = StreamingDecompressor::new();
         let dictionary = vec!["y".repeat(1024)];
-        let marker = format!("{DICT_SENTINEL}0");
+        let marker = format!("{SENTINEL}0");
         let data = JsonValue::Array(vec![json!(marker); 100]);
 
         let result = decompressor

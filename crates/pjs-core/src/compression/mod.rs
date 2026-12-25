@@ -3,6 +3,7 @@
 //! Implements intelligent compression strategies based on JSON schema analysis
 //! to optimize bandwidth usage while maintaining streaming capabilities.
 
+pub(crate) mod budget;
 mod savings;
 pub mod secure;
 
@@ -12,6 +13,7 @@ pub mod zstd;
 use crate::config::{ConfigError, ValidatedCompressionConfig};
 use crate::domain::{DomainError, DomainResult};
 use crate::serialized_len::decimal_digits;
+use budget::{ByteBudget, MAX_DECOMPRESSED_SIZE, heap_estimate, string_heap_estimate};
 use savings::{delta_plan, rle_net_saving, rle_runs, run_saving};
 use serde_json::{Value as JsonValue, json};
 use std::collections::HashMap;
@@ -23,6 +25,19 @@ pub(crate) const MAX_DELTA_ARRAY_SIZE: usize = 1_000_000;
 /// Maximum number of elements one run-length decoded array may expand to.
 pub(crate) const MAX_DECOMPRESSED_ELEMENTS: usize = 10_485_760;
 
+/// Most nested containers `serde_json` parses with its default recursion limit.
+const MAX_WIRE_DEPTH: usize = 127;
+
+/// Containers on the longest path into `value`, 0 for a scalar.
+fn nesting_depth(value: &JsonValue) -> usize {
+    let deepest_child = match value {
+        JsonValue::Array(arr) => arr.iter().map(nesting_depth).max(),
+        JsonValue::Object(obj) => obj.values().map(nesting_depth).max(),
+        _ => return 0,
+    };
+    1 + deepest_child.unwrap_or(0)
+}
+
 /// Exact integer value of a JSON number, `None` for floats and non-numbers.
 pub(crate) fn as_integer(value: &JsonValue) -> Option<i128> {
     let n = value.as_number()?;
@@ -31,14 +46,50 @@ pub(crate) fn as_integer(value: &JsonValue) -> Option<i128> {
         .or_else(|| n.as_u64().map(i128::from))
 }
 
-/// Sentinel byte (ASCII DEL, `\u{7F}`) marking a dictionary-substituted string.
+/// Sentinel byte (ASCII DEL, `\u{7F}`) marking a dictionary-substituted string and escaped
+/// strings and object keys.
 ///
 /// Serializes as exactly one raw byte in JSON text (no escaping required per
 /// RFC 8259) and effectively never leads real-world text data, which is why
 /// it was chosen over a structural wrapper: it keeps a substitution
 /// self-describing in the string itself, with no positional metadata needed
 /// to reverse it (see issue #333).
-pub(crate) const DICT_SENTINEL: char = '\u{7F}';
+pub(crate) const SENTINEL: char = '\u{7F}';
+
+/// Object keys the run-length decoder reads as a run marker.
+pub(crate) const RLE_KEYS: [&str; 2] = ["rle_value", "rle_count"];
+/// Object keys the delta decoder reads as a sequence header.
+pub(crate) const DELTA_KEYS: [&str; 2] = ["delta_base", "delta_type"];
+
+/// Wire form of a payload object key: a reserved or sentinel-led key gets one more sentinel, so
+/// no payload key can be read as a marker.
+fn escape_key(key: &str, reserved: &[&str]) -> String {
+    if key.starts_with(SENTINEL) || reserved.contains(&key) {
+        format!("{SENTINEL}{key}")
+    } else {
+        key.to_string()
+    }
+}
+
+/// Payload key of a wire object key, the inverse of `escape_key`.
+pub(crate) fn unescape_key(key: &str) -> String {
+    key.trim_prefix(SENTINEL).to_string()
+}
+
+/// Escapes every object key of a subtree that is emitted without further encoding.
+fn escape_keys(data: &JsonValue, reserved: &[&str]) -> JsonValue {
+    match data {
+        JsonValue::Object(obj) => JsonValue::Object(
+            obj.iter()
+                .map(|(key, value)| (escape_key(key, reserved), escape_keys(value, reserved)))
+                .collect(),
+        ),
+        JsonValue::Array(arr) => {
+            JsonValue::Array(arr.iter().map(|v| escape_keys(v, reserved)).collect())
+        }
+        _ => data.clone(),
+    }
+}
 
 /// Shortest numeric array delta encoding can handle.
 pub(crate) const MIN_DELTA_SEQUENCE_SIZE: usize = 3;
@@ -75,16 +126,21 @@ pub struct CompressionConfig {
     /// `L >= 27` to reach the default `min_net_savings` of `10` after the
     /// envelope.
     ///
-    /// Known imprecisions, both of which shift the modelled net toward being
+    /// Known imprecisions, all of which shift the modelled net toward being
     /// optimistic (a real payload can save fewer bytes than modelled, never
     /// more): this accounting does not model JSON string escaping inside
     /// dictionary strings (e.g. embedded quotes or backslashes), and it does
     /// not model the 1-byte-per-instance cost of escaping a payload string
     /// that legitimately starts with the sentinel byte (see
-    /// `substitute_dictionary_strings`). Both are symmetric across ordinary
-    /// payloads and shift the byte count only slightly, but a payload
-    /// engineered to maximize sentinel-led strings can make a selected
-    /// `Dictionary` strategy net-negative in the real, measured report.
+    /// `substitute_dictionary_strings`), or a marker-like or sentinel-led
+    /// object key under `Delta`, `RunLength` or `Hybrid`. These shift the byte
+    /// count only slightly for ordinary payloads, but a payload engineered to
+    /// maximize such strings or keys can make a selected strategy net-negative
+    /// in the real, measured report. It also ignores the decompressor byte
+    /// budget and the nesting limit (see [`SchemaCompressor::compress`]): where
+    /// they apply, part or all of the modelled saving is not realized. The
+    /// wire can then grow: the whole dictionary is still sent even if few or no
+    /// strings were replaced.
     pub min_net_savings: usize,
     /// Minimum array length for delta encoding (validation requires at least 3)
     pub min_numeric_sequence_size: usize,
@@ -138,10 +194,19 @@ pub enum CompressionStrategy {
         dictionary: HashMap<String, u16>,
     },
     /// Lossless delta encoding of integer arrays against their per-array minimum
+    ///
+    /// On the wire, an object key that is `delta_base`, `delta_type` or starts with `U+007F`
+    /// carries one extra leading `U+007F`, so payload data is never read as a sequence header.
     Delta,
     /// Run-length encoding for repeated values
+    ///
+    /// On the wire, an object key that is `rle_value`, `rle_count` or starts with `U+007F`
+    /// carries one extra leading `U+007F`, so payload data is never read as a run marker. The
+    /// content of `rle_value` is literal and is not escaped.
     RunLength,
     /// Hybrid approach combining multiple strategies
+    ///
+    /// Object keys are escaped on the wire as under [`Self::Delta`].
     Hybrid {
         /// Dictionary used for the string-replacement pass.
         string_dict: HashMap<String, u16>,
@@ -363,35 +428,44 @@ fn dictionary_entries(dictionary: &HashMap<String, u16>) -> Vec<String> {
 /// Encode dictionary substitutions as sentinel-escaped string markers.
 ///
 /// Per string value `s`:
-/// - if `s` is a dictionary key, emit `\u{7F}<index>` (a marker)
+/// - if `s` is a dictionary key and the decoder would resolve its marker back to `s` within
+///   `budget`, emit `\u{7F}<index>` (a marker); `entries` is the transmitted dictionary
 /// - else if `s` already starts with `\u{7F}`, emit `\u{7F}` + `s` (escape)
 /// - else emit `s` unchanged
 ///
 /// This makes a substitution self-describing in the string itself, so decoding needs no
 /// positional metadata — closing both the number/index collision (issue #333 C1) and the
 /// path-string collision (issue #333 C2) by construction rather than by narrowing.
-fn substitute_dictionary_strings(data: &JsonValue, dictionary: &HashMap<String, u16>) -> JsonValue {
+fn substitute_dictionary_strings(
+    data: &JsonValue,
+    dictionary: &HashMap<String, u16>,
+    entries: &[String],
+    budget: &mut ByteBudget,
+) -> JsonValue {
     match data {
         JsonValue::Object(obj) => {
             let mut out = serde_json::Map::with_capacity(obj.len());
             for (key, value) in obj {
                 out.insert(
                     key.clone(),
-                    substitute_dictionary_strings(value, dictionary),
+                    substitute_dictionary_strings(value, dictionary, entries, budget),
                 );
             }
             JsonValue::Object(out)
         }
         JsonValue::Array(arr) => JsonValue::Array(
             arr.iter()
-                .map(|v| substitute_dictionary_strings(v, dictionary))
+                .map(|v| substitute_dictionary_strings(v, dictionary, entries, budget))
                 .collect(),
         ),
         JsonValue::String(s) => {
-            if let Some(&index) = dictionary.get(s) {
-                JsonValue::String(format!("{DICT_SENTINEL}{index}"))
-            } else if s.starts_with(DICT_SENTINEL) {
-                JsonValue::String(format!("{DICT_SENTINEL}{s}"))
+            if let Some(&index) = dictionary.get(s)
+                && entries.get(usize::from(index)) == Some(s)
+                && budget.try_reserve(string_heap_estimate(s), 1)
+            {
+                JsonValue::String(format!("{SENTINEL}{index}"))
+            } else if s.starts_with(SENTINEL) {
+                JsonValue::String(format!("{SENTINEL}{s}"))
             } else {
                 data.clone()
             }
@@ -438,6 +512,12 @@ impl SchemaCompressor {
     }
 
     /// Compress JSON data according to current strategy
+    ///
+    /// Run and dictionary markers are emitted only while their expansion fits the decompressor's
+    /// 10 MB budget, and a dictionary marker only if it resolves to the original string. A run
+    /// marker or delta header is also omitted where it would nest the wire text deeper than the
+    /// 127 containers `serde_json` parses by default. Anything else stays literal, so the result
+    /// of a payload that itself parses can always be parsed and decompressed.
     pub fn compress(&self, data: &JsonValue) -> DomainResult<CompressedData> {
         match &self.strategy {
             CompressionStrategy::None => Ok(CompressedData {
@@ -466,7 +546,12 @@ impl SchemaCompressor {
         dictionary: &HashMap<String, u16>,
     ) -> DomainResult<CompressedData> {
         let entries = dictionary_entries(dictionary);
-        let compressed = substitute_dictionary_strings(data, dictionary);
+        let compressed = substitute_dictionary_strings(
+            data,
+            dictionary,
+            &entries,
+            &mut ByteBudget::new(MAX_DECOMPRESSED_SIZE),
+        );
         let compressed_size = wire_size(&compressed, Some(&entries))?;
 
         Ok(CompressedData {
@@ -479,7 +564,7 @@ impl SchemaCompressor {
 
     /// Delta compression for integer arrays
     fn compress_with_delta(&self, data: &JsonValue) -> DomainResult<CompressedData> {
-        let compressed = self.apply_delta_compression(data);
+        let compressed = self.apply_delta_compression(data, 0);
         let compressed_size = wire_size(&compressed, None)?;
 
         Ok(CompressedData {
@@ -492,7 +577,8 @@ impl SchemaCompressor {
 
     /// Run-length encoding compression
     fn compress_with_run_length(&self, data: &JsonValue) -> DomainResult<CompressedData> {
-        let compressed = self.apply_run_length_encoding(data);
+        let compressed =
+            self.apply_run_length_encoding(data, 0, &mut ByteBudget::new(MAX_DECOMPRESSED_SIZE));
         let compressed_size = wire_size(&compressed, None)?;
 
         Ok(CompressedData {
@@ -503,31 +589,48 @@ impl SchemaCompressor {
         })
     }
 
-    /// Apply run-length encoding to arrays, emitting only runs that shrink the wire size
-    fn apply_run_length_encoding(&self, data: &JsonValue) -> JsonValue {
+    /// Apply run-length encoding to arrays, emitting only runs that shrink the wire size and
+    /// whose expansion fits `budget`
+    ///
+    /// The decoder takes `rle_value` literally and reads every other element, so only the
+    /// latter have their keys escaped. `parents` counts the containers around `data`.
+    fn apply_run_length_encoding(
+        &self,
+        data: &JsonValue,
+        parents: usize,
+        budget: &mut ByteBudget,
+    ) -> JsonValue {
+        let depth = parents + 1;
         match data {
             JsonValue::Object(obj) => JsonValue::Object(
                 obj.iter()
-                    .map(|(key, value)| (key.clone(), self.apply_run_length_encoding(value)))
+                    .map(|(key, value)| {
+                        let value = self.apply_run_length_encoding(value, depth, budget);
+                        (escape_key(key, &RLE_KEYS), value)
+                    })
                     .collect(),
             ),
             JsonValue::Array(arr) if arr.len() > 2 => {
                 let Some(runs) = rle_runs(arr) else {
-                    return data.clone();
+                    return escape_keys(data, &RLE_KEYS);
                 };
                 let mut encoded = Vec::new();
                 for (value, count) in runs {
-                    if run_saving(value, count).is_some() {
+                    // The marker puts one more object between the array and `value`.
+                    if run_saving(value, count).is_some()
+                        && depth + 1 + nesting_depth(value) <= MAX_WIRE_DEPTH
+                        && budget.try_reserve(heap_estimate(value), count)
+                    {
                         encoded.push(json!({ "rle_value": value, "rle_count": count }));
                     } else {
-                        encoded.extend(std::iter::repeat_n(value.clone(), count));
+                        encoded.extend(std::iter::repeat_n(escape_keys(value, &RLE_KEYS), count));
                     }
                 }
                 JsonValue::Array(encoded)
             }
             JsonValue::Array(arr) => JsonValue::Array(
                 arr.iter()
-                    .map(|item| self.apply_run_length_encoding(item))
+                    .map(|item| self.apply_run_length_encoding(item, depth, budget))
                     .collect(),
             ),
             _ => data.clone(),
@@ -543,8 +646,13 @@ impl SchemaCompressor {
         let entries = dictionary_entries(string_dict);
 
         // Dictionary substitution first, then delta; the decoder reverses the order.
-        let dict_compressed = substitute_dictionary_strings(data, string_dict);
-        let final_compressed = self.apply_delta_compression(&dict_compressed);
+        let dict_compressed = substitute_dictionary_strings(
+            data,
+            string_dict,
+            &entries,
+            &mut ByteBudget::new(MAX_DECOMPRESSED_SIZE),
+        );
+        let final_compressed = self.apply_delta_compression(&dict_compressed, 0);
 
         let compressed_size = wire_size(&final_compressed, Some(&entries))?;
 
@@ -557,15 +665,23 @@ impl SchemaCompressor {
     }
 
     /// Recursively delta-encode every profitable integer array
-    fn apply_delta_compression(&self, data: &JsonValue) -> JsonValue {
+    ///
+    /// `parents` counts the containers around `data`.
+    fn apply_delta_compression(&self, data: &JsonValue, parents: usize) -> JsonValue {
+        let depth = parents + 1;
         match data {
             JsonValue::Object(obj) => JsonValue::Object(
                 obj.iter()
-                    .map(|(key, value)| (key.clone(), self.apply_delta_compression(value)))
+                    .map(|(key, value)| {
+                        let value = self.apply_delta_compression(value, depth);
+                        (escape_key(key, &DELTA_KEYS), value)
+                    })
                     .collect(),
             ),
             JsonValue::Array(arr) => {
-                if let Some(plan) = delta_plan(arr, &self.config)
+                // The header is an object inside the array.
+                if depth < MAX_WIRE_DEPTH
+                    && let Some(plan) = delta_plan(arr, &self.config)
                     && let Some(deltas) = arr
                         .iter()
                         .map(|value| plan.delta_of(value).map(JsonValue::from))
@@ -582,7 +698,7 @@ impl SchemaCompressor {
                 }
                 JsonValue::Array(
                     arr.iter()
-                        .map(|item| self.apply_delta_compression(item))
+                        .map(|item| self.apply_delta_compression(item, depth))
                         .collect(),
                 )
             }
@@ -896,7 +1012,12 @@ mod tests {
             "d": "greeting"
         });
 
-        let substituted = substitute_dictionary_strings(&data, &dictionary);
+        let substituted = substitute_dictionary_strings(
+            &data,
+            &dictionary,
+            &dictionary_entries(&dictionary),
+            &mut ByteBudget::new(MAX_DECOMPRESSED_SIZE),
+        );
         assert_eq!(
             substituted,
             json!({

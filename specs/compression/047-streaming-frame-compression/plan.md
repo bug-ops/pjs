@@ -35,6 +35,7 @@ Unconditionally compiled (no feature gate); depends only on `compression::{Schem
 ## Design decisions
 
 - Self-describing dictionary markers (`\u{7F}<index>`) so decoding needs no positional metadata (#333).
+- Delta and RLE markers are plain JSON shapes; payload keys that would match them are escaped with `\u{7F}`, so no envelope is needed.
 - Decoder-side budget measured in estimated heap bytes rather than element counts, charged before allocation.
 - Per-frame dictionary; no cross-frame decoder state (`StreamingDecompressor` keeps statistics only).
 
