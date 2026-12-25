@@ -43,8 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CI: integration tests also run on macOS and Windows (#908) (#984)
 - CI: the instruction-count job fails a pull request on a regression above 5% (#777) (#984)
 - CI: the Mathlib cache and the extraction nightly manifest are checked against pinned SHA-256 digests (#947) (#984)
-- **Breaking:** the `Delta`, `RunLength` and `Hybrid` wire form prefixes marker-like and `U+007F`-led object keys with `U+007F`; decoders must remove one prefix from every key
-- **Breaking:** the decompression byte budget uses fixed node sizes, so every build accepts the same frames; 32-bit decoders accept up to about a quarter less and `serde_json/preserve_order` builds more
+- **Breaking:** the `Delta`, `RunLength` and `Hybrid` wire form prefixes marker-like and `U+007F`-led object keys with `U+007F`; decoders must remove one prefix from every key (#989)
+- **Breaking:** the decompression byte budget uses fixed node sizes, so every build accepts the same frames; 32-bit decoders accept up to about a quarter less and `serde_json/preserve_order` builds more (#989)
 
 ### Fixed
 
@@ -57,8 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Lean proof gate in CI no longer trusts code in proof modules: the proofs are exported by an untrusted job and replayed in the kernel by a separate one (#956)
 - The classical key exchange `warn` of `PjsWebSocketClient` is logged also when the upgrade is refused or times out (#969) (#984)
 - CI: Pull Request Labeler and Dependabot Auto-merge no longer fail with `startup_failure`; both run on `pull_request` (#928) (#984)
-- Schema compression round-trips payloads that contain run-length or delta marker shapes instead of rewriting them on decompression
-- Schema compression leaves values literal when a marker would exceed the decompressor byte budget or the parser nesting limit, or not resolve, instead of producing frames that fail or decode to other values
+- Schema compression round-trips payloads that contain run-length or delta marker shapes instead of rewriting them on decompression (#989)
+- Schema compression leaves values literal when a marker would exceed the decompressor byte budget or the parser nesting limit, or not resolve, instead of producing frames that fail or decode to other values (#989)
 
 ### Security
 
