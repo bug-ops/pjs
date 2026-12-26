@@ -14,7 +14,7 @@
 
 </div>
 
-![Plain JSON vs PJS: the same response, but the page is usable from the first frames](docs/assets/01-why-pjs.svg)
+![Animation: plain JSON shows a spinner until the last byte of a 1.7 MB response, PJS shows 7 of 8 values after 2 KB](docs/assets/01-why-pjs.svg)
 
 A large JSON response is all-or-nothing: the client renders only after the last byte arrives. PJS splits one document into a **skeleton** plus prioritized **patches**, so the UI shows meaningful content after the first frames while the heavy tail streams in the background.
 
@@ -24,9 +24,9 @@ It is the same breadth-first idea behind the React Server Components wire format
 
 ### 1 · Encode
 
-The server derives a skeleton (full structure, empty values), assigns each subtree a priority (`0–255`), and splits the document into frames.
+The server derives a skeleton (full structure, empty values), assigns each value a priority (`1–255`), and splits the document into frames.
 
-![Encoding: one document becomes a skeleton and prioritized patch frames](docs/assets/02-encoding.svg)
+![Animation: each value of a document gets a priority, then leaves as a skeleton and patch frames in priority order](docs/assets/02-encoding.svg)
 
 ### 2 · Stream
 
@@ -48,19 +48,19 @@ Frames go out in priority order over HTTP (SSE or NDJSON) or WebSocket. Every fr
 }
 ```
 
-Large arrays are chunked and streamed at low priority so they never block critical data.
+Large arrays rank lower, so they never block critical data. With WebSocket patch framing they are also split into `append` batches.
 
 ### 3 · Reassemble
 
 The client applies each patch to its local tree and re-renders immediately. Apply, render, repeat — no custom parser required on the consuming side.
 
-![Reassembly: each frame patches the tree at a path, the UI updates instantly](docs/assets/03-reassembly.svg)
+![Animation: each frame sets one path in the client document and the matching part of the UI renders](docs/assets/03-reassembly.svg)
 
 ## Why bother
 
-![Share of the interface that is usable over time: PJS vs plain JSON](docs/assets/04-perceived-latency.svg)
+![Step chart of values on screen against bytes received: PJS reaches 7 of 8 at 1,985 bytes, plain JSON stays at 0 until 1.74 MB](docs/assets/04-perceived-latency.svg)
 
-Same bytes, same bandwidth — only the *order* changes. Layout appears with the skeleton, critical fields right after, heavy tails last. On slow links that is the difference between staring at a spinner and using the page. The protocol's design target is a 5–10× reduction in *perceived* latency for large payloads (see the [specification](docs/architecture/SPECIFICATION.md)); bytes-on-wire stay roughly the same.
+Nearly the same bytes (+0.13% in this capture), same bandwidth — only the *order* changes. Layout appears with the skeleton, critical fields right after, heavy tails last. On slow links that is the difference between staring at a spinner and using the page. The protocol's design target is a 5–10× reduction in *perceived* latency for large payloads (see the [specification](docs/architecture/SPECIFICATION.md)); bytes-on-wire stay roughly the same.
 
 ## Quick start
 
@@ -138,14 +138,14 @@ stream.start(json);
 | Stack | any | React | GraphQL | any |
 | Transport | HTTP (SSE, NDJSON), WS | HTTP | HTTP multipart | HTTP |
 | Unit of delivery | path-addressed patches | component props | fragments / list items | independent lines |
-| Explicit priorities | ✅ `0–255` per subtree | implicit (`Suspense`) | per directive | — |
+| Explicit priorities | ✅ `1–255` per value | implicit (`Suspense`) | per directive | — |
 | Falls back to plain JSON | ✅ content negotiation | — | — | n/a |
 
 ## Performance
 
 Two different questions, two different numbers:
 
-- **Protocol value — time to first usable render.** This is what PJS exists for; the chart above shows the mechanism. An end-to-end TTFR benchmark (throttled network, plain JSON vs PJS) is the headline number we are building next — until it lands, treat the chart as illustrative.
+- **Protocol value — time to first usable render.** This is what PJS exists for; the chart above counts bytes in frames captured from the HTTP transport, not time. An end-to-end TTFR benchmark (throttled network, plain JSON vs PJS) is the headline number we are building next.
 - **Implementation cost — parsing and dispatch.** SIMD-accelerated parsing (`sonic-rs`, runtime dispatch to AVX-512/AVX2/SSE4.2/NEON) and static dispatch through return-position `impl Trait` in traits, measured at **1.82× faster** than `async_trait` virtual calls. Reproduce: `cargo bench -p pjs-bench`.
 
 ## Security
