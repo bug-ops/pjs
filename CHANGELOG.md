@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- README diagrams are animated SVGs drawn from captured protocol frames instead of the unimplemented draft format (#992)
+
 ## [0.10.0] - 2026-12-25
 
 ### Added
