@@ -22,6 +22,7 @@ code:
   - crates/pjs-js-client/src/utils/wasm-loader.ts
   - crates/pjs-js-client/src/transport/wasm-backend.ts
   - crates/pjs-js-client/src/parser/wasm-parser.ts
+  - crates/pjs-js-client/src/core/wasm-frame.ts
   - crates/pjs-js-client/src/types/pjs-wasm.d.ts
   - crates/pjs-js-client/tests/integration/wasm-backend.test.ts
   - crates/pjs-js-client/tests/integration/wasm-parser.test.ts
@@ -62,15 +63,15 @@ Code: `wasm-backend.ts`.
 Status: done.
 
 ### FR-004 Frame conversion
-`convertWasmFrame` shall map `FrameData` to the client `Frame`: type via case-insensitive `skeleton|patch|complete` (anything else, including `error`, throws `ValidationError`), `payload` JSON-parsed (failure -> `ParseError`), `sequence` coerced with `Number`, skeleton `complete:false`, patch `payload: { patches: payload.patches || [] }`, `metadata.source = 'wasm'`.
+`convertWasmFrame(frameData, source)` (`core/wasm-frame.ts`, shared by `WasmBackend` and `WasmParser`) shall map `FrameData` to the client `Frame`: type via case-insensitive `skeleton|patch|complete` (anything else, including `error`, throws `ValidationError`), `payload` JSON-parsed (failure -> `ParseError`), `sequence` coerced with `Number`, skeleton `complete:false`, patch `payload: { patches: payload.patches || [] }`, `metadata.source` `'wasm'` or `'wasm-parser'`.
 Status: done.
 
 ### FR-005 Completion
-On `onComplete(stats)` the backend shall emit an additional `Complete` frame with `priority: Priority.Background` and `total_frames: stats.totalFrames`; on `onError(msg)` it shall emit `PJSError(StreamError)`.
-Status: done. See Open Questions (duplicate Complete frame).
+The backend shall end a stream with exactly one `Complete` frame (#1002): it holds back the module's `complete` frame and on `onComplete` emits it with `total_frames` set to the number of frames emitted, itself included; on `onError(msg)` it shall emit `PJSError(StreamError)`. An exception from a frame listener stops delivery and `startStream` rejects with `PJSError(StreamError)` whose `originalError` is that exception, or an `Error` with a non-`Error` value as `cause` (#994).
+Status: done.
 
 ### FR-006 WasmParser
-`WasmParser` shall: `initialize()` (returns `false` and stays native when `preferNative`; on load failure records `initError`, returns `false`); `parse(json)` use `PjsParser.parse` when WASM is available, else `JSON.parse`, wrapping failures in `PJSError(ParseError)` (both paths yield plain objects with `JSON.parse` number semantics, #865); `getImplementation()` return `'wasm'|'native'`; `stream(json, callbacks, minPriority=1)` require WASM (else `InitializationError`) and resolve on `onComplete`, reject on error; `dispose()` free the parser.
+`WasmParser` shall: `initialize()` (returns `false` and stays native when `preferNative`; on load failure records `initError`, returns `false`); `parse(json)` use `PjsParser.parse` when WASM is available, else `JSON.parse`, wrapping failures in `PJSError(ParseError)` (both paths yield plain objects with `JSON.parse` number semantics, #865); `getImplementation()` return `'wasm'|'native'`; `stream(json, callbacks, minPriority=1)` require WASM (else `InitializationError`), run one `PriorityStream` whose callbacks all fire before the promise settles, and `free()` it only after `start()` has returned (#993). It resolves after a clean run; a rejected input or a throwing callback stops delivery, calls `onError` once and rejects with that `PJSError` (`StreamError`, the thrown value as `originalError`, or as its `cause` when it is not an `Error`); `dispose()` free the parser.
 Code: `wasm-parser.ts`; `createWasmParser(options)`.
 Status: done.
 
@@ -112,15 +113,14 @@ Status: done.
 
 - Always: change `pjs-wasm.d.ts` together with the Rust JS API; keep `{ module_or_path }` init form.
 - Ask first: moving the Node loader to native ESM.
-- Never: call `free()` on a stream from inside its own `onComplete` before verifying the reentrancy issue (see Open Questions).
+- Never: call `free()` on a stream from inside one of its own callbacks; `start()` still borrows it (#993).
 
 ## Open Questions
 
 - `PJSClient.stream()` works over WASM, also repeatedly: it releases the previous finished stream and yields one microtask before a new stream registers its handlers, so a call from a frame callback does not free the running stream.
-- `WasmBackend.onFrame` converts the Rust `complete` frame to a `Complete` frame and `onComplete` emits a second `Complete` frame, so consumers can receive two.
+- `stopStream()` or `disconnect()` called from a frame listener during `startStream` fails in `free()`, because `start()` still borrows the stream.
 - `currentStream` is cleared only by `stopStream`/`disconnect`; after a normal completion the next `startStream` fails with "A stream is already active" until `stopStream()` is called.
 - `mapFrameType` has no `error` case although Rust `FrameData.type` can be `"error"`.
-- The CHANGELOG (#383) records a skipped test for `WasmParser.stream()` where `stream.free()` is called inside `onComplete` while `start()` is still on the WASM stack; `wasm-parser.ts` still does that. [NEEDS CLARIFICATION: current status of the skipped test and the hang]
 - `WasmParser.parser: any` and `Frame.payload: any` weaken typing.
 - Node loader evaluates the glue with `new Function`; it trusts the installed `pjs-wasm` package.
 

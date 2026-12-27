@@ -8,12 +8,9 @@ import { describe, test, expect } from '@jest/globals';
 import {
   validateFrame,
   parseJsonPath,
-  calculateHeuristicPriority,
   estimateObjectSize,
   formatBytes,
-  formatDuration,
-  debounce,
-  throttle
+  formatDuration
 } from '../../src/utils/index.js';
 import { FrameType, Priority } from '../../src/types/index.js';
 
@@ -131,55 +128,6 @@ describe('Utility Functions', () => {
     });
   });
 
-  describe('calculateHeuristicPriority', () => {
-    test('should assign critical priority to user ID', () => {
-      const priority = calculateHeuristicPriority('$.user.id', 123);
-      expect(priority).toBe(Priority.Critical);
-    });
-
-    test('should assign critical priority to status', () => {
-      const priority = calculateHeuristicPriority('$.status', 'active');
-      expect(priority).toBe(Priority.Critical);
-    });
-
-    test('should assign high priority to names', () => {
-      const priority = calculateHeuristicPriority('$.user.name', 'John Doe');
-      expect(priority).toBe(Priority.High);
-    });
-
-    test('should assign high priority to prices', () => {
-      const priority = calculateHeuristicPriority('$.product.price', 29.99);
-      expect(priority).toBe(Priority.High);
-    });
-
-    test('should assign medium priority to descriptions', () => {
-      const priority = calculateHeuristicPriority('$.product.description', 'A great product');
-      expect(priority).toBe(Priority.Medium);
-    });
-
-    test('should assign low priority to timestamps', () => {
-      const priority = calculateHeuristicPriority('$.created_at', '2024-01-01');
-      expect(priority).toBe(Priority.Low);
-    });
-
-    test('should assign background priority to large arrays', () => {
-      const largeArray = new Array(15).fill('item');
-      const priority = calculateHeuristicPriority('$.items', largeArray);
-      expect(priority).toBe(Priority.Background);
-    });
-
-    test('should assign background priority to analytics', () => {
-      const priority = calculateHeuristicPriority('$.analytics.stats', {});
-      expect(priority).toBe(Priority.Background);
-    });
-
-    test('should assign low priority to long strings', () => {
-      const longString = 'x'.repeat(2000);
-      const priority = calculateHeuristicPriority('$.content', longString);
-      expect(priority).toBe(Priority.Low);
-    });
-  });
-
   describe('estimateObjectSize', () => {
     test('should estimate size of primitive values', () => {
       expect(estimateObjectSize('hello')).toBe(10); // 5 chars * 2 bytes
@@ -232,77 +180,6 @@ describe('Utility Functions', () => {
       expect(formatDuration(1500)).toBe('1.5s');
       expect(formatDuration(65000)).toBe('1m 5s');
       expect(formatDuration(3665000)).toBe('1h 1m');
-    });
-  });
-
-  describe('debounce', () => {
-    test('should debounce function calls', async () => {
-      let callCount = 0;
-      const increment = () => callCount++;
-      const debouncedIncrement = debounce(increment, 100);
-
-      // Call multiple times rapidly
-      debouncedIncrement();
-      debouncedIncrement();
-      debouncedIncrement();
-
-      // Should not have called yet
-      expect(callCount).toBe(0);
-
-      // Wait for debounce period
-      await new Promise(resolve => setTimeout(resolve, 150));
-      
-      // Should have called once
-      expect(callCount).toBe(1);
-    });
-
-    test('should allow canceling debounced function', () => {
-      let callCount = 0;
-      const increment = () => callCount++;
-      const debouncedIncrement = debounce(increment, 100);
-
-      debouncedIncrement();
-      debouncedIncrement.cancel();
-
-      // Wait longer than debounce period
-      setTimeout(() => {
-        expect(callCount).toBe(0);
-      }, 150);
-    });
-  });
-
-  describe('throttle', () => {
-    test('should throttle function calls', async () => {
-      let callCount = 0;
-      const increment = () => callCount++;
-      const throttledIncrement = throttle(increment, 100);
-
-      // Call multiple times rapidly
-      throttledIncrement();
-      throttledIncrement();
-      throttledIncrement();
-
-      // Should have called immediately once
-      expect(callCount).toBe(0);
-
-      // Wait for throttle period
-      await new Promise(resolve => setTimeout(resolve, 150));
-      
-      // Should have called the last invocation
-      expect(callCount).toBe(1);
-    });
-
-    test('should allow canceling throttled function', () => {
-      let callCount = 0;
-      const increment = () => callCount++;
-      const throttledIncrement = throttle(increment, 100);
-
-      throttledIncrement();
-      throttledIncrement.cancel();
-
-      setTimeout(() => {
-        expect(callCount).toBe(0);
-      }, 150);
     });
   });
 });

@@ -17,7 +17,6 @@ code:
   - crates/pjs-core/build.rs
   - .cargo/config.toml
   - crates/pjs-core/src/global_alloc.rs
-  - crates/pjs-core/src/parser/simd/mod.rs
   - crates/pjs-core/tests/parser_simd_classifier_comprehensive.rs
 related:
   - "[[001-simd-backend-implementation/spec]]"
@@ -41,7 +40,7 @@ Part of [[MOC-specs]]. Rules in [[constitution]]. Plan: [[041-simd-features-and-
 
 **Problem.** Contributors and downstream users need one place that states what the SIMD, allocator and parser-related Cargo features really do, so flags are not assumed to change behaviour they do not change.
 
-**Goal.** Document, as verified behaviour: the SIMD flags and build script, the `.cargo/config.toml` codegen setting, the `sonic-rs` based `parser::simd` helpers, the `mimalloc` global allocator and its diagnostic function, and the interplay with `partial-parse` and `schema-validation`.
+**Goal.** Document, as verified behaviour: the SIMD flags and build script, the `.cargo/config.toml` codegen setting, the `mimalloc` global allocator and its diagnostic function, and the interplay with `partial-parse` and `schema-validation`.
 
 **Out of scope.** Parser implementations ([[038-zero-copy-lazy-json-parser/spec|038]], [[039-partial-json-jiter-parser/spec|039]]); buffer pool ([[040-buffer-pool-aligned-alloc/spec|040]]); compression features and transport features ([[069-transport-features-and-limits/spec|069]]).
 
@@ -60,7 +59,7 @@ Part of [[MOC-specs]]. Rules in [[constitution]]. Plan: [[041-simd-features-and-
 | Feature | Default | Effect |
 |---|---|---|
 | `simd-auto` | yes | empty feature; makes `build.rs` emit `cfg(pjs_simd)` and, on x86_64 without AVX2/SSE4.2 target features, a `cargo::warning` |
-| `simd-avx512` | no | forwards to `sonic-rs/avx512`; makes `build.rs` emit `cfg(pjs_simd)` and warn if `avx512f` is not a target feature |
+| `simd-avx512` | no | forwards to `sonic-rs?/avx512` (no dependency is pulled in by itself); makes `build.rs` emit `cfg(pjs_simd)` and warn if `avx512f` is not a target feature |
 | `mimalloc` | no | `dep:mimalloc`; registers `MiMalloc` as `#[global_allocator]` on non-wasm32 targets |
 | `partial-parse` | no | `dep:jiter`; compiles `parser::partial` ([[039-partial-json-jiter-parser/spec|039]]) |
 | `schema-validation` | yes | `dep:regex`; enables regex `pattern` checks in `ValidationService` |
@@ -82,15 +81,12 @@ Status: done.
 The workspace `.cargo/config.toml` shall set `rustflags = ["-C", "target-cpu=native"]` for `cfg(any(target_arch = "x86_64", target_arch = "aarch64"))`. Artifacts built from the repository are therefore not portable across CPU generations; `crates.io` publishes source only.
 Status: done. CI release jobs override with `RUSTFLAGS="-D warnings"` (comment in `.cargo/config.toml`).
 
-### FR-041-005 SIMD value classification helpers
-
-`parser::simd::SimdClassifier` shall provide `classify_value_type(&sonic_rs::Value) -> ValueClass`, `is_numeric_array` (requires length >= 3 and all numbers), `calculate_total_string_length`, and `scan_object_keys -> KeyScanResult` (flags for `timestamp`/`time`, `coordinates`/`coord`, `type`, plus `key_count`). `SimdNumericOps` shall provide `fast_array_sum`, `array_stats -> ArrayStats { min, max, sum, count }` with `mean()`.
-These helpers use `sonic-rs` accessors and ordinary iteration; they contain no SIMD intrinsics and do not depend on any feature flag.
-Status: done. Tests: `tests/parser_simd_classifier_comprehensive.rs`, unit tests in `parser/simd/mod.rs`.
+### FR-041-005 SIMD value classification helpers (removed)
+The `parser::simd` helpers had no SIMD code and no caller outside tests; removed (#998).
 
 ### FR-041-006 Global allocator registration
 
-Where the `mimalloc` feature is enabled and the target is not `wasm32`, `global_alloc.rs` shall declare `#[global_allocator] static GLOBAL: mimalloc::MiMalloc`. Without the feature, or on `wasm32`, the system allocator shall be used.
+Where the `mimalloc` feature is enabled and the target is not `wasm32`, `global_alloc.rs` shall declare `#[global_allocator] static GLOBAL: mimalloc::MiMalloc` (`mimalloc` workspace version `3`, #1008; its `links = "mimalloc"` sys crate cannot coexist with `mimalloc` 0.1 in one dependency graph). Without the feature, or on `wasm32`, the system allocator shall be used.
 Status: done (#160, #171).
 
 ### FR-041-007 Allocator diagnostic
@@ -109,9 +105,9 @@ Where `schema-validation` is disabled, `ValidationService` shall still validate 
 Code: `crates/pjs-core/src/domain/services/validation_service.rs`. The `Schema` data type itself lives in [[043-domain-schema-depth-guard-wire-encoding/spec|043]].
 Status: done.
 
-### FR-041-010 `sonic-rs` is an unconditional dependency
+### FR-041-010 `sonic-rs` is gated by `http-server`
 
-`sonic-rs` shall be a non-optional dependency of `pjson-rs`. Production use is `sonic_rs::to_vec` in `infrastructure/http/streaming.rs` (NDJSON/SSE/binary frame serialisation) and `parser::simd`. No feature selects between `sonic-rs` and `serde_json` for parsing.
+`sonic-rs` shall be an optional dependency of `pjson-rs`, enabled by `http-server`. Production use is `sonic_rs::to_vec` in `infrastructure/http/streaming.rs` (NDJSON/SSE/binary frame serialisation) only. No feature selects between `sonic-rs` and `serde_json` for parsing.
 Status: done.
 
 ## Non-Functional Requirements
@@ -127,7 +123,6 @@ Status: done.
 | `ValueClass` | enum: `Object`, `Array`, `String`, `Integer`, `UnsignedInteger`, `Float`, `Boolean`, `Null` |
 | `KeyScanResult` | struct, `Default`: three `bool` flags plus `key_count: usize` |
 | `ArrayStats` | struct: `min`, `max`, `sum`, `count` |
-| `SimdClassifier`, `SimdNumericOps` | unit structs with associated functions |
 | `SimdType` | enum in `parser::buffer_pool`: `Sse`, `Avx2`, `Avx512`, `Neon` (alignment queries only) |
 
 ## Edge Cases and Errors
@@ -154,8 +149,7 @@ Status: done.
 
 ## Open Questions
 
-- `simd-auto` and the `pjs_simd` cfg do nothing at compile time except trigger a warning; the dependency `sonic-rs` is built with its default features regardless. Either remove the feature (breaking) or give it a reader. The `build.rs` doc itself says its consumer was removed in #486/#488.
-- `SimdClassifier`, `SimdNumericOps`, `ValueClass`, `KeyScanResult`, `ArrayStats` have no caller outside tests; `vectorized_*` helpers are loop-based "chunking" with no measurable difference from the scalar branch, despite names and comments referring to SIMD/AVX2. Candidate for removal following the #261 precedent.
+- `simd-auto` and the `pjs_simd` cfg do nothing at compile time except trigger a warning; `sonic-rs` (present only with `http-server`) is built with its default features regardless. Either remove the feature (breaking) or give it a reader. The `build.rs` doc itself says its consumer was removed in #486/#488.
 - `KeyScanResult` hard-codes domain-specific keys (`timestamp`, `coordinates`, `type`) in a generic scanner.
 - `fast_array_sum` returns `None` on the first non-number but silently skips numbers that do not fit `f64`; `ValueClass::Null` is returned for any value that is not number/string/array/object/bool.
 - `README.md` lists `simd-avx512` as requiring `-C target-cpu=native`; because `.cargo/config.toml` already applies it, the statement is only relevant outside this repository.

@@ -27,7 +27,7 @@ use crate::{
 #[cfg(feature = "compression")]
 use std::io::Write;
 use std::io::{Cursor, Read};
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
 use zstd;
 
@@ -342,9 +342,9 @@ impl SecureCompressor {
         self.detector.check_compressed_size(compressed.data.len())?;
         self.detector
             .check_ratio(compressed.data.len(), data.len())?;
-        info!(
-            "Compression completed: {:.2}x ratio",
-            compressed.compression_ratio()
+        debug!(
+            ratio = compressed.compression_ratio(),
+            "compression completed"
         );
         Ok(compressed)
     }
@@ -450,8 +450,8 @@ impl SecureCompressor {
                     self.log_decompression_stats(&stats);
                     if stats.compression_depth > 0 {
                         warn!(
-                            "Nested decompression detected at depth {}",
-                            stats.compression_depth
+                            depth = stats.compression_depth,
+                            "nested decompression detected"
                         );
                     }
                     r
@@ -468,7 +468,7 @@ impl SecureCompressor {
                         Ok(out)
                     }
                     Err(e) => {
-                        warn!("Decompression failed: {}", e);
+                        warn!(error = %e, "decompression failed");
                         Err(decode_error($kind, e))
                     }
                 }
@@ -520,9 +520,12 @@ impl SecureCompressor {
     }
 
     fn log_decompression_stats(&self, stats: &CompressionStats) {
-        info!(
-            "Decompression stats: {}B -> {}B (ratio: {:.2}x, depth: {})",
-            stats.compressed_size, stats.decompressed_size, stats.ratio, stats.compression_depth
+        debug!(
+            compressed_bytes = stats.compressed_size,
+            decompressed_bytes = stats.decompressed_size,
+            ratio = stats.ratio,
+            depth = stats.compression_depth,
+            "decompression stats"
         );
     }
 }
@@ -532,6 +535,44 @@ mod tests {
     use super::*;
     use crate::security::CompressionBombConfig;
     use core::assert_matches;
+
+    #[test]
+    fn routine_operations_are_not_logged_above_debug() {
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Capture(Arc<Mutex<Vec<u8>>>);
+
+        impl std::io::Write for Capture {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let capture = Capture::default();
+        let writer = capture.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::DEBUG)
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+
+        tracing::subscriber::with_default(subscriber, || {
+            let compressor = SecureCompressor::with_default_security(ByteCodec::None);
+            let compressed = compressor.compress(b"payload").unwrap();
+            compressor.decompress_protected(&compressed).unwrap();
+        });
+
+        let logs = String::from_utf8(capture.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("compression completed ratio="), "{logs}");
+        assert!(logs.contains("decompression stats"), "{logs}");
+        assert!(!logs.contains(" INFO "), "{logs}");
+    }
 
     #[test]
     fn test_secure_compressor_creation() {

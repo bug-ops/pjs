@@ -2,7 +2,7 @@
 
 use crate::{
     config::{SecurityConfig, ValidatedSecurityConfig},
-    error::{Error, LimitKind, Result, SessionIdViolation},
+    error::{Error, LimitKind, Result},
 };
 
 pub mod compression_bomb;
@@ -67,48 +67,6 @@ impl SecurityValidator {
         Ok(())
     }
 
-    /// Validate JSON nesting depth by scanning raw bytes ahead of parsing.
-    ///
-    /// Tracks in-string state (a `"` toggles it, a `\` escapes the following
-    /// byte) so that `{`/`}`/`[`/`]` bytes inside string literals are never
-    /// mistaken for structural delimiters — matching the JSON grammar's own
-    /// definition of nesting. Intended as a cheap pre-parse guard shared by
-    /// every JSON entry point, so a parser backend without its own recursion
-    /// limit (e.g. sonic-rs) cannot be driven into unbounded recursion by a
-    /// payload whose *reported* depth was deflated via crafted string content.
-    pub fn validate_json_depth_bytes(&self, input: &[u8]) -> Result<()> {
-        let mut depth: usize = 0;
-        let mut max_depth: usize = 0;
-        let mut in_string = false;
-        let mut escaped = false;
-
-        for &byte in input {
-            if in_string {
-                if escaped {
-                    escaped = false;
-                } else if byte == b'\\' {
-                    escaped = true;
-                } else if byte == b'"' {
-                    in_string = false;
-                }
-                continue;
-            }
-
-            match byte {
-                b'"' => in_string = true,
-                b'{' | b'[' => {
-                    depth += 1;
-                    max_depth = max_depth.max(depth);
-                    self.validate_json_depth(max_depth)?;
-                }
-                b'}' | b']' => depth = depth.saturating_sub(1),
-                _ => {}
-            }
-        }
-
-        Ok(())
-    }
-
     /// Validate array length
     pub fn validate_array_length(&self, length: usize) -> Result<()> {
         if length > self.config.json.max_array_length {
@@ -145,49 +103,6 @@ impl SecurityValidator {
         Ok(())
     }
 
-    /// Validate session ID format and length
-    pub fn validate_session_id(&self, session_id: &str) -> Result<()> {
-        let len = session_id.len();
-
-        if len < self.config.sessions.min_session_id_length {
-            return Err(Error::InvalidSessionId(SessionIdViolation::TooShort {
-                len,
-                min: self.config.sessions.min_session_id_length,
-            }));
-        }
-
-        if len > self.config.sessions.max_session_id_length {
-            return Err(Error::InvalidSessionId(SessionIdViolation::TooLong {
-                len,
-                max: self.config.sessions.max_session_id_length,
-            }));
-        }
-
-        // Check for valid characters (alphanumeric + hyphens + underscores)
-        if !session_id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-        {
-            return Err(Error::InvalidSessionId(
-                SessionIdViolation::InvalidCharacter,
-            ));
-        }
-
-        Ok(())
-    }
-
-    /// Validate WebSocket frame size
-    pub fn validate_websocket_frame_size(&self, size: usize) -> Result<()> {
-        if size > self.config.network.max_websocket_frame_size {
-            return Err(Error::limit_exceeded(
-                LimitKind::WebSocketFrameSize,
-                size,
-                self.config.network.max_websocket_frame_size,
-            ));
-        }
-        Ok(())
-    }
-
     /// Validate buffer size for pooling
     pub fn validate_buffer_size(&self, size: usize) -> Result<()> {
         if size > self.config.buffers.max_buffer_size {
@@ -218,123 +133,6 @@ mod tests {
 
         assert!(validator.validate_input_size(1024).is_ok());
         assert!(validator.validate_json_depth(10).is_ok());
-        assert!(validator.validate_session_id("valid-session-123").is_ok());
-    }
-
-    #[test]
-    fn test_validate_json_depth_bytes_ignores_delimiters_in_strings() {
-        let validator = SecurityValidator::new(
-            SecurityConfig {
-                json: crate::config::security::JsonLimits {
-                    max_depth: 3,
-                    ..SecurityConfig::default().json
-                },
-                ..SecurityConfig::default()
-            }
-            .validated()
-            .unwrap(),
-        );
-
-        // Real structural depth is 1, but the string content is packed with
-        // brace/bracket bytes that a naive counter would misread as nesting.
-        let json = br#"["{[{[{[{[{[", "}}}}}}}}}}"]"#;
-        assert!(validator.validate_json_depth_bytes(json).is_ok());
-    }
-
-    #[test]
-    fn test_validate_json_depth_bytes_respects_escaped_quotes() {
-        let validator = SecurityValidator::default();
-
-        // `\"` must not toggle out of string state; if it did, the `]`
-        // right after would be seen as a real structural close.
-        let json = br#"["a\"]", [1, 2, 3]]"#;
-        assert!(validator.validate_json_depth_bytes(json).is_ok());
-    }
-
-    #[test]
-    fn test_validate_json_depth_bytes_rejects_real_nesting() {
-        let validator = SecurityValidator::new(
-            SecurityConfig {
-                json: crate::config::security::JsonLimits {
-                    max_depth: 3,
-                    ..SecurityConfig::default().json
-                },
-                ..SecurityConfig::default()
-            }
-            .validated()
-            .unwrap(),
-        );
-
-        let json = b"[[[[1]]]]"; // 4 levels deep, exceeds limit of 3
-        assert!(validator.validate_json_depth_bytes(json).is_err());
-    }
-
-    #[test]
-    fn test_validate_json_depth_bytes_exactly_at_limit_is_ok() {
-        let validator = SecurityValidator::new(
-            SecurityConfig {
-                json: crate::config::security::JsonLimits {
-                    max_depth: 3,
-                    ..SecurityConfig::default().json
-                },
-                ..SecurityConfig::default()
-            }
-            .validated()
-            .unwrap(),
-        );
-
-        let json = b"[[[1]]]"; // exactly 3 levels deep
-        assert!(validator.validate_json_depth_bytes(json).is_ok());
-
-        let json_over = b"[[[[1]]]]"; // 4 levels: one over the limit
-        assert!(validator.validate_json_depth_bytes(json_over).is_err());
-    }
-
-    #[test]
-    fn test_validate_json_depth_bytes_trailing_lone_backslash_does_not_panic() {
-        let validator = SecurityValidator::default();
-
-        // Malformed/truncated input ending mid-escape must not panic; the
-        // real JSON parser rejects it as a syntax error downstream.
-        let json = br#"["abc\"#;
-        assert!(validator.validate_json_depth_bytes(json).is_ok());
-    }
-
-    #[test]
-    fn test_validate_json_depth_bytes_unterminated_string_does_not_panic() {
-        let validator = SecurityValidator::default();
-
-        // An opening quote with no matching close: everything after it is
-        // treated as string content through EOF, so no depth is counted for
-        // the remainder. The real parser rejects this as a syntax error.
-        let json = br#"["abc"#;
-        assert!(validator.validate_json_depth_bytes(json).is_ok());
-    }
-
-    #[test]
-    fn test_validate_json_depth_bytes_consecutive_backslashes_toggle_correctly() {
-        let validator = SecurityValidator::new(
-            SecurityConfig {
-                json: crate::config::security::JsonLimits {
-                    max_depth: 2,
-                    ..SecurityConfig::default().json
-                },
-                ..SecurityConfig::default()
-            }
-            .validated()
-            .unwrap(),
-        );
-
-        // `\\` is an escaped backslash, not an escape of the following `"`,
-        // so the string ends right after it and `,[1,2,3]]` is real
-        // structure: 2 levels deep, within the limit.
-        let json = br#"["a\\",[1,2,3]]"#;
-        assert!(validator.validate_json_depth_bytes(json).is_ok());
-
-        // Same shape but one level deeper must now be rejected — proves the
-        // even/odd backslash run is being tracked, not just tolerated.
-        let json_over = br#"[["a\\",[1,2,3]]]"#;
-        assert!(validator.validate_json_depth_bytes(json_over).is_err());
     }
 
     #[test]
@@ -361,22 +159,6 @@ mod tests {
                 .validate_json_depth(config.json.max_depth + 1)
                 .is_err()
         );
-    }
-
-    #[test]
-    fn test_validate_session_id() {
-        let validator = SecurityValidator::default();
-
-        // Valid session IDs
-        assert!(validator.validate_session_id("session-123").is_ok());
-        assert!(validator.validate_session_id("abcd1234-5678-90ef").is_ok());
-        assert!(validator.validate_session_id("test_session_id").is_ok());
-
-        // Invalid session IDs
-        assert!(validator.validate_session_id("ab").is_err()); // Too short
-        assert!(validator.validate_session_id(&"a".repeat(200)).is_err()); // Too long
-        assert!(validator.validate_session_id("session@123").is_err()); // Invalid chars
-        assert!(validator.validate_session_id("session 123").is_err()); // Space
     }
 
     #[test]
@@ -435,21 +217,6 @@ mod tests {
     }
 
     #[test]
-    fn test_validate_websocket_frame_size() {
-        let validator = SecurityValidator::default();
-
-        // Valid frame size
-        assert!(validator.validate_websocket_frame_size(1024).is_ok());
-
-        // Invalid frame size
-        let config = SecurityConfig::low_memory();
-        let max_frame = config.network.max_websocket_frame_size;
-        let validator = SecurityValidator::new(config.validated().unwrap());
-        let result = validator.validate_websocket_frame_size(max_frame + 1);
-        assert!(result.is_err());
-    }
-
-    #[test]
     fn test_validate_buffer_size() {
         let validator = SecurityValidator::default();
 
@@ -490,53 +257,5 @@ mod tests {
         // Just over boundary
         let result = validator.validate_json_depth(max_depth + 1);
         assert!(result.is_err());
-    }
-
-    #[test]
-    fn test_session_id_length_boundaries() {
-        let validator = SecurityValidator::default();
-
-        // Too short
-        let result = validator.validate_session_id("a");
-        assert!(result.is_err());
-
-        // Too long (default max is 128)
-        let long_id = "a".repeat(200);
-        let result = validator.validate_session_id(&long_id);
-        assert!(result.is_err());
-
-        // Valid length with hyphens
-        assert!(
-            validator
-                .validate_session_id("valid-session-id-123")
-                .is_ok()
-        );
-
-        // Valid length with underscores
-        assert!(
-            validator
-                .validate_session_id("valid_session_id_123")
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn test_session_id_invalid_characters() {
-        let validator = SecurityValidator::default();
-
-        // Invalid: special characters
-        let result = validator.validate_session_id("session@123");
-        assert!(result.is_err());
-
-        // Invalid: spaces
-        let result = validator.validate_session_id("session 123");
-        assert!(result.is_err());
-
-        // Invalid: dots
-        let result = validator.validate_session_id("session.123");
-        assert!(result.is_err());
-
-        // Valid: alphanumeric only
-        assert!(validator.validate_session_id("session123").is_ok());
     }
 }

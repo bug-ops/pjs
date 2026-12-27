@@ -63,7 +63,7 @@ The function shall: build a hyper-util `auto::Builder` with Tokio timers; set th
 
 ### FR-003 Accept loop
 
-`accept` errors shall not end the loop: `ConnectionRefused`/`ConnectionAborted`/`ConnectionReset` retry immediately; other errors log and retry after 1 s. A connection whose per-IP guard returns `ConnectionLimitExceeded` is dropped immediately with a warning; any other limiter error (such as `CapacityExceeded`) admits the connection (fail open), since `max_connections` already bounds the worst case.
+Every accepted stream has `TCP_NODELAY` set so Nagle's algorithm does not delay small priority frames; a failure to set it is logged at `debug` and the connection is served (#1010). `accept` errors shall not end the loop: `ConnectionRefused`/`ConnectionAborted`/`ConnectionReset` retry immediately; other errors log and retry after 1 s. A connection whose per-IP guard returns `ConnectionLimitExceeded` is dropped immediately with a warning; any other limiter error (such as `CapacityExceeded`) admits the connection (fail open), since `max_connections` already bounds the worst case.
 
 ### FR-004 Per-IP keying
 

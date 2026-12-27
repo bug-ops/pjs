@@ -9,9 +9,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `pjs-rest-server` demo binary and a public API semver check in CI (#1033)
+- Instruction-count gate covers priority analysis, patch planning, frame serialization and client patching (#1033)
+
 ### Changed
 
+- **Breaking:** `StreamRepositoryGat` requires `aggregate_stats`, and `SystemStatsResponse` gains `scan_limit_reached` (#1033)
+- **Breaking:** an unknown stream is `ApplicationError::NotFound` in every handler (#1033)
+- **Breaking:** `POST /pjs/sessions` and `generate-frames` answer a rejected body with the JSON error envelope; mistyped JSON is `400` instead of `422` (#1033)
+- **Breaking:** `InMemoryFrameStore::with_capacity` takes `NonZeroUsize`, and `SessionResponse`/`SessionsResponse` no longer implement `Deserialize` (#1033)
+- **Breaking:** `pjs-wasm` stops delivery at the first exception from a `PriorityStream` callback and throws it from `start()` (#1033)
+- **Breaking:** `pjs-js-client`: the WASM transport emits one `Complete` frame, `set`/`append` patches without a value are rejected, frame priority is 1..=255 (#1033)
+- **Breaking:** `pjs-js-client`: failed HTTP responses carry the server error and `Retry-After`; `400`, `413` and `422` are `ValidationError` (#1033)
+- **Breaking:** the `mimalloc` feature uses `mimalloc` 3, which cannot coexist with `mimalloc` 0.1 in one dependency graph; peak memory is higher and CPU time lower (#1033)
+- The HTTP server and WebSocket client set `TCP_NODELAY` (#1033)
+- `sonic-rs` and `bytes` are pulled only by the `http-server` feature, so `simd-avx512` has no effect without it (#1033)
+- `SecureCompressor` logs routine operations at `debug` with structured fields (#1033)
+- `jiter` 0.21 (#1033)
 - README diagrams are animated SVGs drawn from captured protocol frames instead of the unimplemented draft format (#992)
+
+### Fixed
+
+- `find_session` is no longer slower than before v0.9.0 (#1033)
+- Large documents no longer block a Tokio worker while measured or planned on the HTTP path, and decoded documents waiting to be stored are bounded by the CPU count (#1033)
+- The in-memory byte bound no longer counts document data twice (#1033)
+- `JiterPartialParser` rejects missing or wrong delimiters and incomplete UTF-8 instead of returning a partial result (#1033)
+- `pjs-js-client`: `WasmParser.stream()` settles (#1033)
+- `pjs-js-client`: nested `merge` patches apply in place, and later patches no longer mutate earlier frame values, at the cost of cloning large patch values (#1033)
+- Session `timeout_seconds` is documented as an absolute lifetime, and the frames page cap is corrected (#1033)
+- `http_serve_lifecycle` no longer exhausts ephemeral ports; the fuzz explore job runs every target (#1033)
+
+### Removed
+
+- **Breaking:** `StreamSession::fail_stream` and `failed_streams`, including the health response field (#1033)
+- **Breaking:** unused API: `parser::simd`, `plan_stream_frames`, `commit_stream_frames`, `extend_timeout`, `CompleteStreamCommand`, `complete_stream_atomic`, `GetStreamsForSessionQuery`, `StreamsResponse`, `StreamParams`, `validate_json_depth_bytes`, `validate_session_id`, `validate_websocket_frame_size` (#1033)
+
+### Security
+
+- CI and release Rust toolchains are installed only against a pinned manifest SHA-256 (#1033)
+
+### CI
+
+- Rust 1.101.0, refreshed tool pins, JS client tested on Node 26, no runner paths in the released WASM package (#1033)
 
 ## [0.10.0] - 2026-12-25
 

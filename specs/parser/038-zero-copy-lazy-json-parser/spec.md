@@ -39,7 +39,7 @@ Part of [[MOC-specs]]. Rules in [[constitution]]. Plan: [[038-zero-copy-lazy-jso
 
 **Goal.** `ZeroCopyParser` scans exactly one JSON value from a `&[u8]`, validates its syntax and bounds (input size, nesting depth), and returns a `LazyJsonValue` that borrows from the input wherever no unescaping is needed.
 
-**Out of scope.** Building a DOM (see `JsonData` in [[042-domain-crate-contract-and-value-objects/spec|042]]); partial/truncated input ([[039-partial-json-jiter-parser/spec|039]]); SIMD scanning (the scanner is a plain byte loop); the `sonic-rs` based classifier in `parser::simd` ([[041-simd-features-and-global-allocator/spec|041]]).
+**Out of scope.** Building a DOM (see `JsonData` in [[042-domain-crate-contract-and-value-objects/spec|042]]); partial/truncated input ([[039-partial-json-jiter-parser/spec|039]]); SIMD scanning (the scanner is a plain byte loop).
 
 ## User Stories
 

@@ -29,7 +29,7 @@ verified: 2026-12-25
 # Spec 053: StreamSession Aggregate
 
 > [!info] Verification (2026-11-15)
-> **State: implemented.** `StreamSession` is the aggregate root that owns streams, stats and a pending-event queue. Several methods (`fail_stream`, `extend_timeout`) have no production caller; only tests use them. Timeouts are a bounded `SessionTimeout` (#596) and decoding cross-checks stream ids (#573).
+> **State: implemented.** `StreamSession` is the aggregate root that owns streams, stats and a pending-event queue. Timeouts are a bounded `SessionTimeout` (#596) and decoding cross-checks stream ids (#573).
 
 ## 1. Overview
 
@@ -83,9 +83,8 @@ Code: `create_stream`, `create_stream_with_config`, `update_stream_config`.
 ### FR-004 Stream lifecycle
 - `start_stream(id)`: `Preparing -> Streaming`, emits `StreamStarted`.
 - `complete_stream(id)`: `Streaming -> Completed`; `active_streams -= 1` (saturating), `completed_streams += 1`; updates `average_stream_duration_ms` (Welford running mean over completed streams) and `recent_avg_duration_ms` (EMA alpha 0.5, seeded with the first sample); emits `StreamCompleted`. PR #472 added the EMA.
-- `fail_stream(id, error)`: from `Preparing`/`Streaming` to `Failed`; `active_streams -= 1`, `failed_streams += 1`; emits `StreamFailed`; does not touch duration stats.
 - Unknown id: `DomainError::StreamNotFound`. Invalid transition: `InvalidStateTransition` (from `Stream`).
-Code: `start_stream`, `complete_stream`, `fail_stream`.
+Code: `start_stream`, `complete_stream`.
 
 ### FR-005 Frame delivery: claim, store, commit
 Frames of a stream come from exactly one committed delivery (#889, #888; `domain/aggregates/delivery.rs`).
@@ -96,8 +95,8 @@ Frames of a stream come from exactly one committed delivery (#889, #888; `domain
 - The all-streams batch API (`create_priority_frames`, `extract_prioritized_patches_for_active_streams`, `commit_priority_frames`) was removed (#893).
 - `priority_threshold` is an inclusive minimum.
 
-### FR-006 Timeout extension and client info
-`extend_timeout(additional: SessionTimeout)` shall fail with `InvalidStateTransition` if already expired and with `InvalidInput` if the expiry would overflow, otherwise add the duration to `expires_at` and emit `SessionTimeoutExtended`. `set_client(ClientInfo)` shall store the client metadata and bump `updated_at`; `client()` returns it (empty by default). `ClientInfo { label, user_agent: Option<ClientText>, ip: Option<IpAddr> }`; `ClientText` is truncated on a char boundary to 256 bytes; persisted wire field names are unchanged (#858).
+### FR-006 Client info
+`set_client(ClientInfo)` shall store the client metadata and bump `updated_at`; `client()` returns it (empty by default). `ClientInfo { label, user_agent: Option<ClientText>, ip: Option<IpAddr> }`; `ClientText` is truncated on a char boundary to 256 bytes; persisted wire field names are unchanged (#858).
 Status: done. `SessionTimeout` (`NonZeroU32`, `TryFrom<u64>`, 1..=`MAX_SESSION_TIMEOUT_SECONDS` = 7 days, default 3600 s) makes out-of-range timeouts unrepresentable (#596).
 
 ### FR-007 Event queue
@@ -105,11 +104,11 @@ Every state-changing method shall append a `DomainEvent` to an internal `VecDequ
 Code: `add_event`, `take_events`.
 
 ### FR-008 Stats
-`SessionStats` fields: `total_streams`, `active_streams`, `completed_streams`, `failed_streams`, `total_frames`, `total_bytes`, `average_stream_duration_ms`, `recent_avg_duration_ms`. `total_bytes` is the sum of `Frame::estimated_size` over emitted frames (counts bytes emitted, so repeated polling of unchanged data re-adds the same bytes). This resolves the dead-field defect described in [[032-session-stats-total-bytes-noop/spec|032]].
+`SessionStats` fields: `total_streams`, `active_streams`, `completed_streams`, `total_frames`, `total_bytes`, `average_stream_duration_ms`, `recent_avg_duration_ms`. `total_bytes` is the sum of `Frame::estimated_size` over emitted frames (counts bytes emitted, so repeated polling of unchanged data re-adds the same bytes). This resolves the dead-field defect described in [[032-session-stats-total-bytes-noop/spec|032]].
 Code: `SessionStats`, `commit_*` methods; test `test_create_stream_patch_frames_tracks_total_bytes`.
 
 ### FR-009 Health check
-`health_check()` shall return `SessionHealth { is_healthy, active_streams, failed_streams, is_expired, uptime_seconds }` where `is_healthy = is_active() && failed_streams == 0`.
+`health_check()` shall return `SessionHealth { is_healthy, active_streams, is_expired, uptime_seconds }` where `is_healthy = is_active()`. A failed delivery can be retried, so no stream failure is terminal and health reports none (#997).
 Code: `health_check`.
 
 ### FR-010 Serialization
@@ -117,7 +116,7 @@ Code: `health_check`.
 
 ### FR-011 Finished-stream retention
 
-WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the session holds more than `MAX_FINISHED_STREAMS_PER_SESSION` (100) finished streams THE SYSTEM SHALL, in the same call, remove the earliest finished one and queue `StreamEvicted`. The order is a FIFO of stream ids (`finished_streams`) kept in the session and serialized with it, not `completed_at` or the id, so it is deterministic under a fixed clock; decoding rejects a list that disagrees with the streams. Invariant after every operation: finished streams <= 100 (#861).
+WHEN a stream finishes (complete, cancel, close, auto-complete) and the session holds more than `MAX_FINISHED_STREAMS_PER_SESSION` (100) finished streams THE SYSTEM SHALL, in the same call, remove the earliest finished one and queue `StreamEvicted`. The order is a FIFO of stream ids (`finished_streams`) kept in the session and serialized with it, not `completed_at` or the id, so it is deterministic under a fixed clock; decoding rejects a list that disagrees with the streams. Invariant after every operation: finished streams <= 100 (#861).
 
 ### FR-012 Cancel
 
@@ -132,7 +131,7 @@ WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the se
 - NFR-TEST-001: all FRs covered by `tests/stream_session_comprehensive.rs` (`ManualTimeProvider`) and unit tests in `stream_session.rs`.
 
 ## 5. Data Model
-`StreamSession { id, owner, delivery claims, state, config, stats, created_at, updated_at, expires_at, completed_at, streams: StreamMap, pending_events: VecDeque<DomainEvent>, client: ClientInfo, finished_streams: VecDeque<StreamId>, time_provider }`. `StreamState`: `Preparing | Streaming | Completed | Failed | Cancelled` (`#[non_exhaustive]`). `StreamMap` wraps `HashMap<StreamId, Stream>`.
+`StreamSession { id, profile: Arc<{ owner, config, client }> (shared by clones, #1020), delivery claims, state, stats, created_at, updated_at, expires_at, completed_at, streams: StreamMap, pending_events: VecDeque<DomainEvent>, finished_streams: VecDeque<StreamId>, time_provider }`. `StreamState`: `Preparing | Streaming | Completed | Failed | Cancelled` (`#[non_exhaustive]`). `StreamMap` wraps `HashMap<StreamId, Stream>`.
 
 ## 6. Edge Cases and Errors
 
@@ -143,7 +142,6 @@ WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the se
 | `create_stream` at limit, or active streams leave no byte room | `TooManyStreams` |
 | `create_stream` of a document above the session byte bound | `InvalidInput` |
 | `close()` from `Initializing` (unexpired) or after a close | `InvalidStateTransition` |
-| `extend_timeout` on expired session | `InvalidStateTransition` |
 | second `claim_delivery` while a claim is unexpired | `ConcurrencyConflict` |
 | `complete_delivery` for a stream finished since the claim | `CompleteRejected::StreamNotDeliverable` |
 | Decoded session holding a stream whose `session_id` differs from the session id | rejected at decode (#573) |
@@ -159,8 +157,7 @@ WHEN a stream finishes (complete, cancel, fail, close, auto-complete) and the se
 - Never: call `Stream` mutators from handlers or adapters; bypass `take_events` inside `*_atomic` repository methods.
 
 ## 9. Open Questions
-- `close()` does not count the streams it cancels in `failed_streams`.
-- `fail_stream` and `extend_timeout` have no production caller.
+- `StreamState::Failed` and the `StreamFailed` and `SessionTimeoutExtended` events have no producer.
 - Nothing emits `SessionTimedOut`: an expired session is evicted without events ([[055-application-commands/spec|055]] FR-014).
 - `SessionConfig` fields are `pub`; both `max_concurrent_streams` (`MaxConcurrentStreams`, 1..=1000, #769) and the timeout range are typed.
 - `pending_events` is unbounded if no caller drains it; only `*_atomic` methods and `save_and_publish` drain.

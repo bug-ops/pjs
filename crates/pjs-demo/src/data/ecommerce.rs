@@ -69,7 +69,6 @@ const COLORS: &[&str] = &[
 /// Generate comprehensive e-commerce dataset
 pub fn generate_ecommerce_data(size: DatasetSize) -> Value {
     let product_count = size.item_count(super::DatasetType::ECommerce);
-    // TODO: Update to use rand::rng() instead of deprecated rand::rng()
     let mut rng = rand::rng();
 
     // Generate products with varying complexity based on size
@@ -316,7 +315,6 @@ fn generate_review_comment(rating: i32) -> String {
         "Would not recommend, several problems.",
     ];
 
-    // TODO: Update to use rand::rng() instead of deprecated rand::rng()
     let mut rng = rand::rng();
 
     match rating {

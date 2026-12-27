@@ -181,7 +181,7 @@ Defaults cover the common server + browser path; everything else is opt-in.
 | Feature | Description | Default |
 |---|---|---|
 | `simd-auto` | sonic-rs SIMD backend, runtime CPU dispatch | ✅ |
-| `simd-avx512` | x86_64 only; needs `-C target-cpu=native` | — |
+| `simd-avx512` | x86_64 only; needs `-C target-cpu=native`; no effect without `http-server` | — |
 | `schema-validation` | Schema validation engine | ✅ |
 | `compression` | zlib/gzip/brotli/zstd with per-session dictionaries | ✅ |
 | `partial-parse` | Streaming partial JSON parsing (`jiter`) | — |
@@ -260,7 +260,7 @@ fn client(api_key: String) -> Result<PjsWebSocketClient, Box<dyn std::error::Err
 `0.10.x` — the core protocol works end to end (Rust server, WASM browser client, Node.js), CI on Linux/macOS/Windows.
 
 > [!IMPORTANT]
-> `pjson-rs` builds on stable Rust 1.100 or newer (MSRV, checked in CI); `pjson-rs-domain` and `pjs-wasm` build on stable Rust 1.89+. `rust-toolchain.toml` selects stable Rust 1.100, so contributors get it automatically. Some CI jobs (Miri, fuzzing, formal extraction) install a dated nightly; users of the crates do not need it.
+> `pjson-rs` builds on stable Rust 1.100 or newer (MSRV, checked in CI); `pjson-rs-domain` and `pjs-wasm` build on stable Rust 1.89+. `rust-toolchain.toml` selects stable Rust 1.101.0, so contributors get it automatically. Some CI jobs (Miri, fuzzing, formal extraction) install a dated nightly; users of the crates do not need it.
 
 > [!NOTE]
 > Pre-`1.0`: the wire format and the API may still change. 0.10 has breaking changes, listed in the [changelog](CHANGELOG.md). The [specification](docs/architecture/SPECIFICATION.md) describes the shipped protocol (`WsMessage` over WebSocket, NDJSON and SSE over HTTP). Feedback on the frame format is the most valuable contribution right now.
@@ -272,7 +272,7 @@ Workspace crates, one line each: `pjs-domain` (pure protocol logic, WASM-compati
 ## Contributing
 
 ```bash
-# rust-toolchain.toml selects stable Rust 1.100 automatically
+# rust-toolchain.toml selects stable Rust 1.101.0 automatically
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo nextest run --workspace --all-features

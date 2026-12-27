@@ -24,7 +24,7 @@ metrics = { workspace = true, optional = true }
 metrics-exporter-prometheus = { workspace = true, optional = true }
 brotli = { workspace = true, optional = true }
 
-bytes = { workspace = true }
+bytes = { workspace = true, optional = true }
 dashmap = { workspace = true }
 flate2 = { workspace = true, optional = true }
 futures = { workspace = true, optional = true }
@@ -47,7 +47,7 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { workspace = true, optional = true }
 smallvec = { workspace = true, features = ["serde", "union", "const_generics"] }
-sonic-rs = { workspace = true }
+sonic-rs = { workspace = true, optional = true }
 subtle = { workspace = true, optional = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = [
@@ -91,7 +91,7 @@ default = [
 
 # SIMD features
 simd-auto = []
-simd-avx512 = ["sonic-rs/avx512"]
+simd-avx512 = ["sonic-rs?/avx512"]
 
 # Process-wide allocator (opt-in; registers MiMalloc as #[global_allocator] on non-wasm targets)
 # Note: conflicts with any other crate in the binary that also declares #[global_allocator].
@@ -108,6 +108,7 @@ float-roundtrip = ["serde_json/float_roundtrip"]
 # Infrastructure features
 http-server = [
     "dep:async-stream",
+    "dep:bytes",
     "dep:axum",
     "dep:futures",
     "dep:tower",
@@ -120,6 +121,7 @@ http-server = [
     "dep:mediatype",
     "dep:hyper",
     "dep:hyper-util",
+    "dep:sonic-rs",
     "dep:tokio-util",
     "dep:zeroize",
 ]

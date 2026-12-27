@@ -9,6 +9,7 @@ use super::{
 };
 use crate::{
     Error as PjsError, Result as PjsResult,
+    application::offload,
     domain::SessionId,
     error::PlanError,
     infrastructure::{bounded_channel::ByteBoundedSender, http::ShutdownSignal},
@@ -24,7 +25,7 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{runtime::Handle, sync::Semaphore, task::JoinHandle};
+use tokio::{sync::Semaphore, task::JoinHandle};
 use tracing::{Instrument, debug, error, info, warn};
 use uuid::Uuid;
 
@@ -247,52 +248,11 @@ async fn plan_stream_offloaded(
     data: Value,
     options: PlanOptions,
 ) -> Result<Plan, PlanError> {
-    if !planner::exceeds_plan_cost(&data, INLINE_PLAN_MAX_BYTES) || Handle::try_current().is_err() {
-        return planner::plan_stream(session_id, data, &options);
-    }
-    offload_plan(permits, move || {
+    let expensive = planner::exceeds_plan_cost(&data, INLINE_PLAN_MAX_BYTES);
+    offload::run_bounded(&permits, expensive, move || {
         planner::plan_stream(session_id, data, &options)
     })
     .await
-}
-
-/// Runs `plan` on the blocking pool under a permit from `permits`.
-///
-/// The permit moves into the blocking task, so it is held until the plan has
-/// finished even when this future is dropped first: abandoned plans keep
-/// counting against the limit while they use the CPU. Waiting for a permit
-/// suspends only the caller.
-///
-/// A panic in `plan` is propagated to the caller. A cancelled blocking task
-/// (only while the runtime shuts down) leaves this future pending forever.
-#[expect(clippy::expect_used, reason = "the plan semaphore is never closed")]
-async fn offload_plan<F>(permits: Arc<Semaphore>, plan: F) -> Result<Plan, PlanError>
-where
-    F: FnOnce() -> Result<Plan, PlanError> + Send + 'static,
-{
-    // The semaphore is never closed, so acquiring cannot fail.
-    let permit = permits
-        .acquire_owned()
-        .await
-        .expect("plan permits are never closed");
-    let span = tracing::Span::current();
-    let joined = tokio::task::spawn_blocking(move || {
-        let _permit = permit;
-        span.in_scope(plan)
-    })
-    .await;
-    match joined {
-        Ok(plan) => plan,
-        Err(join_error) => match join_error.try_into_panic() {
-            Ok(payload) => std::panic::resume_unwind(payload),
-            Err(_) => std::future::pending().await,
-        },
-    }
-}
-
-/// Plans one controller runs on the blocking pool at once: one per CPU.
-fn default_plan_permits() -> usize {
-    std::thread::available_parallelism().map_or(1, NonZeroUsize::get)
 }
 
 #[cfg(test)]
@@ -650,7 +610,7 @@ impl AdaptiveStreamController {
             next_generation: AtomicU64::new(0),
             max_sessions_per_connection: DEFAULT_MAX_SESSIONS_PER_CONNECTION,
             connection_plan_budget: DEFAULT_CONNECTION_PLAN_BUDGET,
-            plan_permits: Arc::new(Semaphore::new(default_plan_permits())),
+            plan_permits: offload::default_permits(),
             shutdown: None,
         }
     }

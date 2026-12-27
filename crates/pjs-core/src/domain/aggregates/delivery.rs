@@ -12,7 +12,7 @@
 use crate::domain::{
     DomainResult,
     entities::{Frame, Stream},
-    value_objects::{Priority, SessionId, StreamId},
+    value_objects::{JsonData, Priority, SessionId, StreamId},
 };
 use jiff::Timestamp;
 use std::num::NonZeroUsize;
@@ -64,6 +64,11 @@ impl DeliveryClaim {
     /// The epoch under which the stream is claimed.
     pub fn epoch(&self) -> DeliveryEpoch {
         self.epoch
+    }
+
+    /// The document that [`Self::prepare`] traverses.
+    pub(crate) fn source_data(&self) -> Option<&JsonData> {
+        self.stream.source_data()
     }
 
     /// Build the skeleton, at most `max_patch_frames` patch frames and the

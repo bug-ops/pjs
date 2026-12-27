@@ -70,9 +70,9 @@ Measures the two halves of `Stream::create_patch_frames` on a wide document: the
 
 `PriorityStreamer::analyze` on wide documents (many scalar leaves) and deep documents (a chain of nested objects).
 
-### 12. Instruction Counts (`cargo bench --bench gungraun_parser`)
+### 12. Instruction Counts (`cargo bench --bench gungraun_parser --bench gungraun_pjs --bench gungraun_client`)
 
-Deterministic Callgrind instruction-count counterpart of the `simple_throughput` parser group. Valgrind runs on Linux only; other targets compile an empty `main`.
+Deterministic Callgrind instruction counts, gated in CI at +5%. `gungraun_parser` is the counterpart of the `simple_throughput` parser group; `gungraun_pjs` covers `PriorityStreamer::analyze`, `plan_patches` and patch frame serialization; `gungraun_client` covers client patch application and needs `--cfg pjs_bench`. Valgrind runs on Linux only; other targets compile an empty `main`. Counts are meaningful on x86_64 only: Callgrind loses track of the measured function on aarch64.
 
 ## Modelled Scenarios
 

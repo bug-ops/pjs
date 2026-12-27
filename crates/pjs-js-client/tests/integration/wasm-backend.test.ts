@@ -11,7 +11,8 @@
 
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { WasmBackend, WasmStreamOptions } from '../../src/transport/wasm-backend.js';
-import { ResolvedClientConfig, FrameType, Frame, PJSError, Priority } from '../../src/types/index.js';
+import { ResolvedClientConfig, FrameType, Frame, PJSError, PJSErrorType, Priority } from '../../src/types/index.js';
+import type { FrameData, PriorityStream } from 'pjs-wasm';
 import { loadWasmModule } from '../../src/utils/wasm-loader.js';
 import * as wasmLoader from '../../src/utils/wasm-loader.js';
 import { describeWasmPkg, wasmPkgVersion } from './wasm-pkg.js';
@@ -341,13 +342,7 @@ describeWasmPkg('WasmBackend Integration Tests', () => {
         // Emit frame with invalid payload — convertWasmFrame's JSON.parse
         // throws synchronously here; let it propagate so startStream's own
         // try/catch converts it to a PJSError and rejects, instead of being
-        // swallowed by this mock. NOTE: this asserts plain-JS exception
-        // propagation through a mocked PriorityStream. The real binding
-        // invokes onFrame from Rust across the wasm boundary and may not
-        // propagate the same way — see the TODO(follow-up) on the skipped
-        // streaming test in wasm-parser.test.ts, where a callback-internal
-        // side effect (stream.free()) is silently swallowed instead of
-        // throwing catchably.
+        // swallowed by this mock. 'Real binding' below covers the wasm boundary.
         frameCallback({
           type: 'skeleton',
           priority: 100,
@@ -366,6 +361,71 @@ describeWasmPkg('WasmBackend Integration Tests', () => {
       };
 
       await expect(backend.startStream('test', options)).rejects.toThrow();
+    });
+  });
+
+  describe('Real binding', () => {
+    const options: WasmStreamOptions = {
+      jsonData: '{"id":1,"bio":"x"}',
+      sessionId: 'test',
+      streamId: 'real'
+    };
+
+    beforeEach(async () => {
+      await backend.connect();
+    });
+
+    test('emits one Complete frame that carries total_frames', async () => {
+      const frames: Frame[] = [];
+      backend.on('frame', (frame: Frame) => frames.push(frame));
+
+      await backend.startStream('test', options);
+
+      const complete = frames.filter((frame) => frame.frame_type === FrameType.Complete);
+      expect(complete).toHaveLength(1);
+      expect(frames[frames.length - 1]).toBe(complete[0]);
+      expect(complete[0]).toMatchObject({ total_frames: frames.length, sequence: frames.length - 1 });
+    });
+
+    test('rejects a payload that does not parse', async () => {
+      const prototype = (await loadWasmModule()).PriorityStream.prototype;
+      const register = prototype.onFrame;
+      const spy = jest.spyOn(prototype, 'onFrame').mockImplementation(function (this: PriorityStream, callback) {
+        register.call(this, (frame: FrameData) => callback({ type: frame.type, sequence: 0, priority: 100, payload: '{' }));
+      });
+
+      try {
+        await expect(backend.startStream('test', options)).rejects.toMatchObject({ type: PJSErrorType.ParseError });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    test('stops and rejects when a frame listener throws', async () => {
+      const thrown = new Error('listener bug');
+      const listener = jest.fn(() => {
+        throw thrown;
+      });
+      backend.on('frame', listener);
+      backend.on('error', () => {});
+
+      await expect(backend.startStream('test', options)).rejects.toMatchObject({
+        type: PJSErrorType.StreamError,
+        originalError: thrown
+      });
+      expect(listener).toHaveBeenCalledTimes(1);
+    });
+
+    test('keeps a thrown non-Error value as the cause', async () => {
+      const thrown = { code: 7 };
+      backend.on('frame', () => {
+        throw thrown;
+      });
+      backend.on('error', () => {});
+
+      await expect(backend.startStream('test', options)).rejects.toMatchObject({
+        originalError: expect.objectContaining({ cause: thrown })
+      });
     });
   });
 

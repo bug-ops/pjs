@@ -1,12 +1,11 @@
 //! Acceptance tests for #673 (offload seam), #671 (permits, pre-plan budget
 //! reject) and the `requested` meaning change.
 //!
-//! Child of `controller`, so it reaches the private `offload_plan` seam:
-//! `async fn offload_plan<F>(permits: Arc<Semaphore>, plan: F) -> Result<Plan, PlanError>`
-//! with `F: FnOnce() -> Result<Plan, PlanError> + Send + 'static`.
+//! The seam is `application::offload::run_bounded`, under which the controller plans.
 
-use super::{AdaptiveStreamController, ConnectionId, CreateSessionError, offload_plan};
+use super::{AdaptiveStreamController, ConnectionId, CreateSessionError};
 use crate::{
+    application::offload,
     domain::SessionId,
     error::PlanError,
     infrastructure::websocket::{
@@ -28,6 +27,13 @@ use std::{
 use tokio::sync::Semaphore;
 
 const WAIT: Duration = Duration::from_secs(10);
+
+async fn offload_plan<F>(permits: Arc<Semaphore>, plan: F) -> Result<Plan, PlanError>
+where
+    F: FnOnce() -> Result<Plan, PlanError> + Send + 'static,
+{
+    offload::run_bounded(&permits, true, plan).await
+}
 
 fn small_plan() -> Result<Plan, PlanError> {
     let options = PlanOptions::from(&StreamOptions::default());

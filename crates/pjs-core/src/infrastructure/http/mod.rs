@@ -16,7 +16,7 @@ pub mod streaming;
 
 pub use axum_adapter::{
     CreateSessionRequest, CreateSessionResponse, HttpServerConfig, PjsAppState, PjsError,
-    StartStreamRequest, StreamParams, create_pjs_router, create_pjs_router_with_config,
+    StartStreamRequest, create_pjs_router, create_pjs_router_with_config,
     create_pjs_router_with_rate_limit, create_pjs_router_with_rate_limit_and_config,
 };
 #[cfg(feature = "http-server")]

@@ -12,6 +12,10 @@ pub mod schema_repository;
 #[cfg(any(feature = "websocket-client", feature = "websocket-server"))]
 pub mod websocket;
 
+/// Header carrying an API key: read by the HTTP server, sent by the WebSocket client.
+#[cfg(any(feature = "http-server", feature = "websocket-client"))]
+pub(crate) const API_KEY_HEADER_NAME: &str = "x-pjs-api-key";
+
 pub use adapters::{
     GatInMemoryStreamRepository, InMemoryEventPublisher, InMemoryFrameStore, InMemoryStore,
     MAX_PAGINATION_LIMIT, MAX_PAGINATION_OFFSET, MAX_RESULTS_LIMIT, MAX_SCAN_LIMIT, SessionStore,
@@ -24,8 +28,8 @@ pub use bounded_channel::{
 pub use http::{
     BatchFrameStream, ConnectionLimits, CreateSessionRequest, CreateSessionResponse, DrainTimeout,
     HeaderSizeLimit, HttpServerConfig, PjsAppState, PjsError, RateLimitMiddleware, ShutdownConfig,
-    ShutdownOutcome, ShutdownSignal, StartStreamRequest, StreamFormat, StreamParams,
-    StreamTransportError, TrustedProxyConfig, create_pjs_router, create_pjs_router_with_auth,
+    ShutdownOutcome, ShutdownSignal, StartStreamRequest, StreamFormat, StreamTransportError,
+    TrustedProxyConfig, create_pjs_router, create_pjs_router_with_auth,
     create_pjs_router_with_config, create_pjs_router_with_rate_limit,
     create_pjs_router_with_rate_limit_and_auth, create_pjs_router_with_rate_limit_and_config,
     create_streaming_response, create_streaming_response_with_content_type, serve_with_limits,

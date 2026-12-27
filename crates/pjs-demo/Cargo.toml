@@ -13,7 +13,7 @@ axum = { workspace = true, features = ["ws"] }
 clap = { workspace = true, features = ["derive"] }
 futures = { workspace = true }
 jiff = { workspace = true, features = ["std", "serde"] }
-pjson-rs = { path = "../pjs-core" }
+pjson-rs = { path = "../pjs-core", features = ["http-server"] }
 rand = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

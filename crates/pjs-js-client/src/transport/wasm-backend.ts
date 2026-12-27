@@ -20,7 +20,9 @@
  */
 
 import { ConnectResult, StreamOptions, Transport } from './base.js';
-import { Frame, FrameType, PJSError, PJSErrorType, Priority, ResolvedClientConfig } from '../types/index.js';
+import { convertWasmFrame } from '../core/wasm-frame.js';
+import { CompleteFrame, FrameType, PJSError, PJSErrorType, Priority, ResolvedClientConfig } from '../types/index.js';
+import { toError } from '../utils/index.js';
 import { loadWasmModule } from '../utils/wasm-loader.js';
 import type { FrameData, PriorityStream, StreamStats } from 'pjs-wasm';
 
@@ -162,8 +164,14 @@ export class WasmBackend extends Transport {
 
       // The module's own total is not the number of frames this backend emits.
       let framesEmitted = 0;
+      // Held back until `onComplete`, so the stream ends with one Complete frame.
+      let completion: CompleteFrame | undefined;
       stream.onFrame((frameData: FrameData) => {
-        const frame = this.convertWasmFrame(frameData);
+        const frame = convertWasmFrame(frameData, 'wasm');
+        if (frame.frame_type === FrameType.Complete) {
+          completion = frame;
+          return;
+        }
         framesEmitted++;
         this.emitFrame(frame);
       });
@@ -178,10 +186,10 @@ export class WasmBackend extends Transport {
           });
         }
 
-        // Emit complete frame
         this.emitFrame({
           frame_type: FrameType.Complete,
           priority: Priority.Background,
+          ...completion,
           total_frames: framesEmitted + 1
         });
       });
@@ -212,7 +220,8 @@ export class WasmBackend extends Transport {
         : new PJSError(
             PJSErrorType.StreamError,
             'Failed to start WASM stream',
-            { endpoint, error: (error as Error).message }
+            { endpoint },
+            toError(error)
           );
 
       this.emitError(pjsError);
@@ -234,78 +243,6 @@ export class WasmBackend extends Transport {
       if (this.config.debug) {
         console.log('[PJS WASM Backend] Stream stopped');
       }
-    }
-  }
-
-  /**
-   * Convert WASM FrameData to PJS Frame format
-   */
-  private convertWasmFrame(frameData: FrameData): Frame {
-    const frameType = this.mapFrameType(frameData.type);
-
-    // Parse payload
-    let payload: any;
-    try {
-      payload = JSON.parse(frameData.payload);
-    } catch (error) {
-      throw new PJSError(
-        PJSErrorType.ParseError,
-        'Failed to parse WASM frame payload',
-        { frameType: frameData.type, error: (error as Error).message }
-      );
-    }
-
-    // Convert to PJS Frame format
-    if (frameType === FrameType.Skeleton) {
-      return {
-        frame_type: FrameType.Skeleton,
-        priority: frameData.priority,
-        sequence: Number(frameData.sequence),
-        payload,
-        complete: false,
-        metadata: {
-          source: 'wasm'
-        }
-      };
-    } else if (frameType === FrameType.Patch) {
-      return {
-        frame_type: FrameType.Patch,
-        priority: frameData.priority,
-        sequence: Number(frameData.sequence),
-        payload: { patches: payload.patches || [] },
-        metadata: {
-          source: 'wasm'
-        }
-      };
-    } else {
-      // Complete frame
-      return {
-        frame_type: FrameType.Complete,
-        priority: frameData.priority,
-        sequence: Number(frameData.sequence),
-        metadata: {
-          source: 'wasm'
-        }
-      };
-    }
-  }
-
-  /**
-   * Map WASM frame type string to PJS FrameType enum
-   */
-  private mapFrameType(wasmType: string): FrameType {
-    switch (wasmType.toLowerCase()) {
-      case 'skeleton':
-        return FrameType.Skeleton;
-      case 'patch':
-        return FrameType.Patch;
-      case 'complete':
-        return FrameType.Complete;
-      default:
-        throw new PJSError(
-          PJSErrorType.ValidationError,
-          `Unknown WASM frame type: ${wasmType}`
-        );
     }
   }
 

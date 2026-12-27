@@ -29,13 +29,15 @@ env:
   SCCACHE_SKIP_CACHE_CHECK: "true"
   # CI tool pins; refresh together with the Actions bump
   CARGO_FUZZ_VERSION: 0.13.2
-  # Dated nightly for the jobs that need it (cargo-fuzz sanitizers, Miri); the single place to bump
-  NIGHTLY_TOOLCHAIN: nightly-2026-11-12
-  CARGO_HACK_VERSION: 0.6.46
-  CARGO_LLVM_COV_VERSION: 0.9.1
-  CARGO_NEXTEST_VERSION: 0.9.152
-  SCCACHE_VERSION: v0.20.0
-  WASM_PACK_VERSION: 0.15.1
+  # Dated nightly for the jobs that need it (cargo-fuzz sanitizers, Miri); a bump also needs its
+  # manifest pin in .github/actions/setup-rust
+  NIGHTLY_TOOLCHAIN: nightly-2026-12-24
+  CARGO_HACK_VERSION: 0.6.48
+  CARGO_LLVM_COV_VERSION: 0.9.4
+  CARGO_NEXTEST_VERSION: 0.9.154
+  CARGO_SEMVER_CHECKS_VERSION: 0.52.0
+  SCCACHE_VERSION: v0.23.0
+  WASM_PACK_VERSION: 0.15.2
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -248,7 +250,7 @@ jobs:
           workspaces: fuzz
           cache-on-failure: true
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
 
@@ -301,15 +303,21 @@ jobs:
           workspaces: fuzz
           cache-on-failure: true
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-fuzz@${{ env.CARGO_FUZZ_VERSION }}
 
       - name: Explore each target for 60 seconds
         run: |
+          failed=()
           for target in $(cargo fuzz list); do
-            cargo fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=60 "$PWD/fuzz/seeds/$target"
+            cargo fuzz run --target x86_64-unknown-linux-gnu "$target" -- -max_total_time=60 "$PWD/fuzz/seeds/$target" ||
+              failed+=("$target")
           done
+          if ((${#failed[@]})); then
+            echo "::error::fuzz targets failed: ${failed[*]}"
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
@@ -374,7 +382,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
@@ -430,7 +438,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
@@ -561,7 +569,7 @@ jobs:
         with:
           version: ${{ env.SCCACHE_VERSION }}
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
@@ -612,7 +620,7 @@ jobs:
         with:
           node-version: '24'
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
 
@@ -642,7 +650,7 @@ jobs:
         with:
           version: ${{ env.SCCACHE_VERSION }}
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-llvm-cov@${{ env.CARGO_LLVM_COV_VERSION }},cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
@@ -727,7 +735,7 @@ jobs:
           restore-keys: |
             wasm-pack-${{ runner.os }}-
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
 
@@ -952,7 +960,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-hack@${{ env.CARGO_HACK_VERSION }}
 
@@ -974,17 +982,16 @@ jobs:
           --include-features websocket-server,websocket-client,compression,http-server
           --keep-going
 
-      # The client_apply_patches bench is gated behind cfg(pjs_bench); compile it
-      # so it cannot rot. It is not run in CI.
-      - name: Check pjs_bench bench
+      # Benches gated behind cfg(pjs_bench); compile them so they cannot rot.
+      - name: Check pjs_bench benches
         env:
           RUSTFLAGS: "-D warnings --cfg pjs_bench"
-        run: cargo check -p pjs-bench --bench client_apply_patches
+        run: cargo check -p pjs-bench --bench client_apply_patches --bench gungraun_client
 
-  # pjson-rs-domain and pjs-wasm declare rust-version 1.89 (workspace.package);
-  # pjson-rs (1.100) is covered by the main jobs running on rust-toolchain.toml.
+  # pjson-rs-domain and pjs-wasm declare rust-version 1.89 (workspace.package), pjson-rs 1.100;
+  # the other jobs run on the newer toolchain of rust-toolchain.toml.
   msrv:
-    name: MSRV (1.89)
+    name: MSRV
     runs-on: ubuntu-latest
     timeout-minutes: 20
     needs: [changes]
@@ -996,21 +1003,55 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - uses: ./.github/actions/setup-rust
         with:
-          toolchain: "1.89"
-          targets: wasm32-unknown-unknown
+          toolchain: "1.100.0"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: "msrv"
           cache-on-failure: true
 
-      - name: Check MSRV
-        run: cargo +1.89 check -p pjson-rs-domain -p pjs-wasm --locked
+      - name: Check pjson-rs MSRV (1.100)
+        run: cargo check -p pjson-rs --all-features --locked
+
+      - uses: ./.github/actions/setup-rust
+        with:
+          toolchain: "1.89.0"
+          targets: wasm32-unknown-unknown
+
+      - name: Check MSRV (1.89)
+        run: cargo check -p pjson-rs-domain -p pjs-wasm --locked
 
       - name: Check pjs-wasm MSRV (wasm32)
-        run: cargo +1.89 check -p pjs-wasm --target wasm32-unknown-unknown --locked
+        run: cargo check -p pjs-wasm --target wasm32-unknown-unknown --locked
+
+  # Report only (not part of ci-success): a breaking change lands before the release PR bumps the
+  # version, so release.yml is where it gates. A red job here flags it on the pull request.
+  semver:
+    name: Public API (semver)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: [changes]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.rust == 'true'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "semver"
+          cache-on-failure: true
+
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}
+
+      - name: Compare the public API with the published release
+        run: cargo semver-checks -p pjson-rs -p pjson-rs-domain
 
   # Machine-checks the SAFETY invariants of the `unsafe` in pjs-core's
   # parser::buffer_pool (set_len over a Vec with the SimdAligned allocator).
@@ -1048,9 +1089,9 @@ jobs:
           MIRIFLAGS: "-Zmiri-tree-borrows -Zmiri-ignore-leaks"
         run: cargo miri test -p pjson-rs --lib -- parser::buffer_pool
 
-  # Gating (#777, ADR-002): a bench present in base and head may not grow by more than 5%
-  # instructions. Base and head build into separate target dirs and share only the baseline data:
-  # in a shared dir Cargo reuses the base artifacts for the head.
+  # Gating (#777, ADR-002): every gungraun benchmark of the base must be compared, and may not grow
+  # by more than 5% instructions. Base and head build into separate target dirs and share only the
+  # baseline data: in a shared dir Cargo reuses the base artifacts for the head.
   bench-instructions:
     name: Instruction counts (gungraun)
     runs-on: ubuntu-latest
@@ -1096,7 +1137,7 @@ jobs:
           [[ -n "$version" ]] || { echo "::error::gungraun-runner not found in base-src/Cargo.lock"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: gungraun-runner@${{ steps.base-runner.outputs.version }}
 
@@ -1105,13 +1146,21 @@ jobs:
       # RUSTFLAGS must stay set, or `target-cpu=native` of .cargo/config.toml applies.
       - name: Record base baseline
         working-directory: base-src
+        shell: bash
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/base-target
           GUNGRAUN_HOME: ${{ runner.temp }}/gungraun
           RUSTUP_TOOLCHAIN: ${{ steps.rust.outputs.toolchain }}
-          RUSTFLAGS: "-D warnings --cap-lints=warn"
+          RUSTFLAGS: "-D warnings --cap-lints=warn --cfg pjs_bench"
           CARGO_BUILD_WARNINGS: allow
-        run: cargo bench -p pjs-bench --bench gungraun_parser -- --save-baseline=base
+        run: |
+          benches=()
+          for file in crates/pjs-bench/benches/gungraun_*.rs; do
+            name="${file##*/}"
+            benches+=(--bench "${name%.rs}")
+          done
+          cargo bench -p pjs-bench "${benches[@]}" -- --save-baseline=base 2>&1 |
+            tee "$RUNNER_TEMP/gungraun-base.txt"
 
       - name: Read head gungraun-runner version
         id: head-runner
@@ -1120,7 +1169,7 @@ jobs:
           [[ -n "$version" ]] || { echo "::error::gungraun-runner not found in Cargo.lock"; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+      - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: gungraun-runner@${{ steps.head-runner.outputs.version }}
 
@@ -1129,18 +1178,36 @@ jobs:
         shell: bash
         env:
           GUNGRAUN_HOME: ${{ runner.temp }}/gungraun
-        run: >-
-          cargo bench -p pjs-bench --bench gungraun_parser --
-          --baseline=base --callgrind-limits='ir=5%'
-          2>&1 | tee "$RUNNER_TEMP/gungraun.txt"
+          RUSTFLAGS: "-D warnings --cfg pjs_bench"
+        run: |
+          benches=()
+          for file in crates/pjs-bench/benches/gungraun_*.rs; do
+            name="${file##*/}"
+            benches+=(--bench "${name%.rs}")
+          done
+          cargo bench -p pjs-bench "${benches[@]}" --no-fail-fast -- \
+            --baseline=base --callgrind-limits='ir=5%' 2>&1 | tee "$RUNNER_TEMP/gungraun.txt"
 
-      # Gungraun passes when it finds no baseline, so a comparison has to show in the output.
+      # Gungraun passes when it finds no baseline, so every benchmark of the base has to show a
+      # comparison in the head output. Removing or renaming one needs a change of this step.
       - name: Check that the head was built and compared
+        shell: bash
         run: |
           grep -q "Compiling pjs-bench v[^ ]* ($GITHUB_WORKSPACE/crates/pjs-bench)" "$RUNNER_TEMP/gungraun.txt" ||
             { echo "::error::the head was not built, so the comparison did not measure it"; exit 1; }
-          grep -qE '^ +Instructions: +[0-9]+\|[0-9]+' "$RUNNER_TEMP/gungraun.txt" ||
-            { echo "::error::no benchmark was compared with the base baseline"; exit 1; }
+          # One "benchmark<TAB>head|base" line per benchmark of an output file.
+          counts() {
+            awk '/^[^ ]+::/ { split($2, arg, ":"); id = $1 " " arg[1] } /^ +Instructions:/ { print id "\t" $2 }' "$1"
+          }
+          expected="$(counts "$RUNNER_TEMP/gungraun-base.txt" | cut -f1 | sort -u)"
+          [[ -n "$expected" ]] || { echo "::error::the base measured no benchmark"; exit 1; }
+          compared="$(counts "$RUNNER_TEMP/gungraun.txt" | awk -F'\t' '$2 ~ /[|][0-9]+$/ { print $1 }' | sort -u)"
+          missing="$(comm -23 <(echo "$expected") <(echo "$compared"))"
+          if [[ -n "$missing" ]]; then
+            echo "::error::benchmarks of the base that were not compared:"
+            echo "$missing"
+            exit 1
+          fi
 
       - name: Publish summary
         if: always()
@@ -1380,7 +1447,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: ['22.20.0', '24']
+        node: ['22.20.0', '24', '26']
     if: |
       needs.changes.outputs.wasm == 'true' ||
       needs.changes.outputs.js == 'true' ||

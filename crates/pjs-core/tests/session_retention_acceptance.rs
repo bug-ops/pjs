@@ -388,7 +388,7 @@ async fn test_stream_retired_for_size_loses_its_frames() {
         let stream = handler
             .handle(CreateStreamCommand {
                 session_id: session.into(),
-                source_data: JsonData::String(String::with_capacity(30 << 20)),
+                source_data: JsonData::String(String::with_capacity(60 << 20)),
                 config: None,
             })
             .await
@@ -440,9 +440,13 @@ async fn test_sweep_evicts_closed_and_expired_sessions_after_the_grace() {
         offset_secs: AtomicI64::new(0),
     });
     let mut sessions = Vec::new();
-    for _ in 0..3 {
+    // The third session outlives the timeout of the other two.
+    for timeout in [3600_u64, 3600, 7200] {
         let mut session = StreamSession::with_time_provider(
-            SessionConfig::default(),
+            SessionConfig {
+                session_timeout: timeout.try_into().expect("timeout"),
+                ..SessionConfig::default()
+            },
             Arc::clone(&clock) as Arc<dyn TimeProvider>,
         );
         session.activate().expect("activate");
@@ -464,18 +468,7 @@ async fn test_sweep_evicts_closed_and_expired_sessions_after_the_grace() {
     };
     close_session(&api, &closed.0.to_string()).await;
     let after_close = dictionary.evicted.load(Ordering::SeqCst);
-    // The default timeout is an hour: `expired` ran out 5 minutes ago, `live`
-    // was extended past that.
-    let mut extended = repository
-        .find_session(live.0)
-        .await
-        .expect("find")
-        .expect("stored");
-    extended
-        .extend_timeout(3600.try_into().expect("timeout"))
-        .expect("extend");
-    repository.save_session(extended).await.expect("save");
-
+    // By the last pass `expired` ran out 5 minutes ago and `live` has not.
     clock.offset_secs.store(299, Ordering::SeqCst);
     tokio::time::sleep(Duration::from_secs(61)).await;
     assert_eq!(repository.session_count(), 3, "within the grace");

@@ -141,6 +141,8 @@ enum Priority {
 }
 ```
 
+These are the common levels. Frames may carry any integer protocol priority from 1 to 255.
+
 ### Event System
 
 ```typescript
@@ -209,7 +211,10 @@ too, and an array is sent whole or not at all. A withheld root object resolves
 as `{}`, a withheld root array or scalar as `null`.
 
 The WASM transport applies `priorityThreshold` too, as the minimum priority of
-the local module.
+the local module. A frame listener that throws stops delivery and rejects the
+stream. `WasmParser.stream()` rejects the same way when a callback throws, with
+the exception as `originalError`. A thrown value that is not an `Error` is the
+`cause` of `originalError`.
 
 Limits: one stream at a time (a second `stream()` rejects the first with
 `STREAM_ERROR`); the frames are generated once, not a live tail; at most 1000
@@ -500,10 +505,23 @@ try {
       case PJSErrorType.ParseError:
         console.error('Invalid data received:', error.message);
         break;
+      case PJSErrorType.ValidationError:
+        console.error('Refused:', error.message);
+        break;
     }
   }
 }
 ```
+
+A failed HTTP response (HTTP and SSE transports) throws with the status and the
+server's error text in the message and an `HttpFailureContext`
+(`{ status, serverError?, retryAfter? }`) in `error.context`. Statuses 400, 413
+and 422 are a `ValidationError`: sending the same input again will not succeed.
+Any other status is a `ConnectionError`; a 503 usually carries `retryAfter`.
+The client waits at most 1 s for the error body and then reports the status
+alone. `serverError` is text from the server: treat it as untrusted and escape
+it before rendering or logging. In `error.message` its control characters are
+replaced by spaces.
 
 ## 🔧 Utilities
 

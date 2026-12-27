@@ -46,7 +46,6 @@ flowchart LR
 | `StreamRepositoryGat::save_session` | none | stored session equals argument | `ResourceExhausted`/`InvalidInput` from a bounded adapter; races with concurrent `*_atomic` on same id can drop an update |
 | `evict_ended_sessions(grace)` | none | evictable sessions removed and returned as `EvictedSession` | caller purges frames and dictionaries |
 | `create_stream_atomic(id, SourceDocument, config)` | session exists and is active; below `max_concurrent_streams` | new `StreamId`; all pending events drained | errors: `SessionNotFound`, `InvalidSessionState`, `TooManyStreams`, `ResourceExhausted`, `InvalidInput` |
-| `complete_stream_atomic` | stream is `Streaming` | stats updated, pending events drained | other callers' events may be in the returned vector |
 | `begin_stream_delivery_atomic` / `complete_stream_delivery_atomic` | session active, stream `Streaming`; planning runs outside the lock | as [[053-stream-session-aggregate/spec\|053]] FR-005 | none |
 | `FrameStoreGat::get_frames` | none | frames ascending by sequence; `total_matching` is count before `limit` | `limit = None` is unbounded for the port (handler caps it) |
 | `Pagination::new` | none | `Ok` iff limit in 1..=1000, offset <= 1_000_000 | `sort_by`/`sort_order` unchecked by design |

@@ -7,7 +7,7 @@
 //! The concrete implementation [`JiterPartialParser`] drives the `jiter` crate's
 //! per-token public API (`peek`, `known_array`, `known_object`, `known_str`,
 //! `known_number`, `known_bool`, `known_null`, `array_step`, `next_key`) plus
-//! `Tokens::index()` for cursor tracking.
+//! `Jiter::current_index()` for cursor tracking.
 //!
 //! # Status: not yet wired into production
 //!
@@ -299,7 +299,7 @@ impl From<&ValidatedSecurityConfig> for JiterConfig {
 /// Internally drives `Jiter` token-by-token via the **public per-token API**
 /// (`peek`, `known_array`, `known_object`, `array_step`, `next_key`,
 /// `known_str`, `known_number`, `known_bool`, `known_null`) plus
-/// `Tokens::index()` for cursor tracking. The `next_value` / `known_value` /
+/// `Jiter::current_index()` for cursor tracking. The `next_value` / `known_value` /
 /// `next_skip` family is **never** called — those methods hardcode
 /// `PartialMode::Off` and would error on the very truncation we tolerate.
 ///
@@ -358,10 +358,13 @@ impl PartialJsonParser for JiterPartialParser {
         if self.config.allow_trailing_strings {
             jiter = jiter.with_allow_partial_strings();
         }
-        let mut jiter = Tokens::new(jiter, input.len());
 
         let path = JsonPath::root();
-        let outcome = walk(&mut jiter, 0, &path, &self.config);
+        let ctx = Walk {
+            config: &self.config,
+            input_len: input.len(),
+        };
+        let outcome = walk(&mut jiter, 0, &path, ctx);
 
         match outcome {
             WalkOutcome::Complete {
@@ -435,14 +438,14 @@ enum WalkOutcome {
     /// A structurally complete value was produced.
     Complete {
         value: JsonData,
-        /// `Tokens::index()` after the value's last byte.
+        /// `Jiter::current_index()` after the value's last byte.
         cursor: usize,
         diagnostics: Vec<ParseDiagnostic>,
     },
     /// Truncation was tolerated mid-structure.
     Truncated {
         partial: JsonData,
-        /// `Tokens::index()` at the start of the failing token (before the
+        /// `Jiter::current_index()` at the start of the failing token (before the
         /// call that errored).
         cursor: usize,
         diagnostics: Vec<ParseDiagnostic>,
@@ -451,9 +454,10 @@ enum WalkOutcome {
     Hard(jiter::JiterError),
 }
 
-/// Returns `true` for EOF-class errors that jiter's `allowed_if_partial` set
-/// covers, replicated here because `JsonError::allowed_if_partial` is
-/// `pub(crate)` in jiter.
+/// Returns `true` for the errors jiter reports when the input ends too early.
+///
+/// `Expected*CommaOrEnd` is excluded on purpose: it means a wrong byte is
+/// present, and no further input can repair it (#1006).
 fn is_partial_tolerated(e: &jiter::JiterError) -> bool {
     matches!(
         e.error_type,
@@ -462,8 +466,6 @@ fn is_partial_tolerated(e: &jiter::JiterError) -> bool {
                 | JsonErrorType::EofWhileParsingObject
                 | JsonErrorType::EofWhileParsingString
                 | JsonErrorType::EofWhileParsingValue
-                | JsonErrorType::ExpectedListCommaOrEnd
-                | JsonErrorType::ExpectedObjectCommaOrEnd
         )
     )
 }
@@ -475,48 +477,11 @@ fn is_eof_value(e: &jiter::JiterError) -> bool {
     )
 }
 
-/// A [`Jiter`] together with the length of its input.
-///
-/// The walker reads positions only through [`Tokens::index`], which never
-/// exceeds the input length, so every cursor it produces (and hence
-/// `PartialParseResult::consumed`) is in bounds by construction. Needed
-/// because jiter in partial-string mode steps over the closing quote that a
-/// truncated string lacks, leaving `current_index()` one past the end.
-///
-/// `Deref` exposes the raw `Jiter` for token reads; never call
-/// `current_index()` through it, use [`Tokens::index`].
-struct Tokens<'a> {
-    jiter: Jiter<'a>,
-    len: usize,
-}
-
-impl<'a> Tokens<'a> {
-    fn new(jiter: Jiter<'a>, len: usize) -> Self {
-        Self { jiter, len }
-    }
-
-    /// Current byte offset, clamped to the input length.
-    fn index(&self) -> usize {
-        self.jiter.current_index().min(self.len)
-    }
-
-    fn at_end(&self) -> bool {
-        self.index() == self.len
-    }
-}
-
-impl<'a> std::ops::Deref for Tokens<'a> {
-    type Target = Jiter<'a>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.jiter
-    }
-}
-
-impl std::ops::DerefMut for Tokens<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.jiter
-    }
+/// What the walker needs besides the jiter cursor.
+#[derive(Clone, Copy)]
+struct Walk<'a> {
+    config: &'a JiterConfig,
+    input_len: usize,
 }
 
 fn count_trailing_whitespace(input: &[u8], from: usize) -> usize {
@@ -527,32 +492,27 @@ fn count_trailing_whitespace(input: &[u8], from: usize) -> usize {
 }
 
 fn recursion_limit_exceeded(
-    jiter: &Tokens<'_>,
+    jiter: &Jiter<'_>,
     depth: usize,
     config: &JiterConfig,
 ) -> Option<WalkOutcome> {
     (depth >= config.max_depth.get()).then(|| {
         WalkOutcome::Hard(jiter::JiterError {
             error_type: JiterErrorType::JsonError(JsonErrorType::RecursionLimitExceeded),
-            index: jiter.index(),
+            index: jiter.current_index(),
         })
     })
 }
 
-fn walk(
-    jiter: &mut Tokens<'_>,
-    depth: usize,
-    path: &JsonPath,
-    config: &JiterConfig,
-) -> WalkOutcome {
-    if let Some(outcome) = recursion_limit_exceeded(jiter, depth, config) {
+fn walk(jiter: &mut Jiter<'_>, depth: usize, path: &JsonPath, ctx: Walk<'_>) -> WalkOutcome {
+    if let Some(outcome) = recursion_limit_exceeded(jiter, depth, ctx.config) {
         return outcome;
     }
 
-    let pre = jiter.index();
+    let pre = jiter.current_index();
 
     match jiter.peek() {
-        Ok(peek) => dispatch_peeked(jiter, peek, pre, depth, path, config),
+        Ok(peek) => dispatch_peeked(jiter, peek, pre, depth, path, ctx),
         Err(e) if is_eof_value(&e) => WalkOutcome::Truncated {
             partial: JsonData::Null,
             cursor: pre,
@@ -562,14 +522,14 @@ fn walk(
     }
 }
 
-fn walk_string(jiter: &mut Tokens<'_>, pre_open: usize, _config: &JiterConfig) -> WalkOutcome {
+fn walk_string(jiter: &mut Jiter<'_>, pre_open: usize) -> WalkOutcome {
     match jiter.known_str() {
         Ok(s) => {
             // M2 fix: copy &str to owned String before any further jiter call.
             let owned = s.to_owned();
             WalkOutcome::Complete {
                 value: JsonData::String(owned),
-                cursor: jiter.index(),
+                cursor: jiter.current_index(),
                 diagnostics: vec![],
             }
         }
@@ -597,8 +557,8 @@ fn walk_string(jiter: &mut Tokens<'_>, pre_open: usize, _config: &JiterConfig) -
 /// A number beyond `f64` range has no `JsonData` representation. At the input
 /// end it may still be a prefix of a valid stream, so it is truncated like a
 /// bare `-`; once a byte follows, the number is complete and out of range.
-fn non_finite_number(jiter: &Tokens<'_>, pre: usize) -> WalkOutcome {
-    if jiter.at_end() {
+fn non_finite_number(jiter: &Jiter<'_>, pre: usize, input_len: usize) -> WalkOutcome {
+    if jiter.current_index() == input_len {
         WalkOutcome::Truncated {
             partial: JsonData::Null,
             cursor: pre,
@@ -612,11 +572,17 @@ fn non_finite_number(jiter: &Tokens<'_>, pre: usize) -> WalkOutcome {
     }
 }
 
-fn walk_number(jiter: &mut Tokens<'_>, peek: Peek, pre: usize, path: &JsonPath) -> WalkOutcome {
+fn walk_number(
+    jiter: &mut Jiter<'_>,
+    peek: Peek,
+    pre: usize,
+    path: &JsonPath,
+    input_len: usize,
+) -> WalkOutcome {
     match jiter.known_number(peek) {
         Ok(NumberAny::Int(NumberInt::Int(i))) => WalkOutcome::Complete {
             value: JsonData::Integer(i),
-            cursor: jiter.index(),
+            cursor: jiter.current_index(),
             diagnostics: vec![],
         },
         Ok(NumberAny::Int(NumberInt::BigInt(b))) => {
@@ -624,7 +590,7 @@ fn walk_number(jiter: &mut Tokens<'_>, peek: Peek, pre: usize, path: &JsonPath) 
             if let Ok(value) = original.parse::<u64>() {
                 return WalkOutcome::Complete {
                     value: JsonData::from(value),
-                    cursor: jiter.index(),
+                    cursor: jiter.current_index(),
                     diagnostics: vec![],
                 };
             }
@@ -636,11 +602,11 @@ fn walk_number(jiter: &mut Tokens<'_>, peek: Peek, pre: usize, path: &JsonPath) 
                 .parse()
                 .expect("BigInt produces parseable decimal for f64::from_str");
             let Ok(finite) = FiniteF64::try_from(converted) else {
-                return non_finite_number(jiter, pre);
+                return non_finite_number(jiter, pre, input_len);
             };
             WalkOutcome::Complete {
                 value: JsonData::Float(finite),
-                cursor: jiter.index(),
+                cursor: jiter.current_index(),
                 diagnostics: vec![ParseDiagnostic::BigIntLossyConversion {
                     path: path.clone(),
                     original,
@@ -651,10 +617,10 @@ fn walk_number(jiter: &mut Tokens<'_>, peek: Peek, pre: usize, path: &JsonPath) 
         Ok(NumberAny::Float(f)) => match FiniteF64::try_from(f) {
             Ok(finite) => WalkOutcome::Complete {
                 value: JsonData::Float(finite),
-                cursor: jiter.index(),
+                cursor: jiter.current_index(),
                 diagnostics: vec![],
             },
-            Err(_) => non_finite_number(jiter, pre),
+            Err(_) => non_finite_number(jiter, pre, input_len),
         },
         Err(e)
             if matches!(
@@ -683,10 +649,10 @@ fn walk_number(jiter: &mut Tokens<'_>, peek: Peek, pre: usize, path: &JsonPath) 
 }
 
 fn walk_array(
-    jiter: &mut Tokens<'_>,
+    jiter: &mut Jiter<'_>,
     depth: usize,
     path: &JsonPath,
-    config: &JiterConfig,
+    ctx: Walk<'_>,
     pre_open: usize,
 ) -> WalkOutcome {
     // known_array() advances past `[` and peeks at the first element.
@@ -695,7 +661,7 @@ fn walk_array(
         Ok(None) => {
             return WalkOutcome::Complete {
                 value: JsonData::Array(vec![]),
-                cursor: jiter.index(),
+                cursor: jiter.current_index(),
                 diagnostics: vec![],
             };
         }
@@ -732,7 +698,7 @@ fn walk_array(
         let peek = next_peek.take().expect("loop invariant: always set at top");
         let child_path = path.append_index(items.len());
 
-        match walk_with_peek(jiter, peek, depth, &child_path, config) {
+        match walk_with_peek(jiter, peek, depth, &child_path, ctx) {
             WalkOutcome::Complete {
                 value,
                 cursor,
@@ -768,7 +734,7 @@ fn walk_array(
             Ok(None) => {
                 return WalkOutcome::Complete {
                     value: JsonData::Array(items),
-                    cursor: jiter.index(),
+                    cursor: jiter.current_index(),
                     diagnostics: all_diagnostics,
                 };
             }
@@ -785,10 +751,10 @@ fn walk_array(
 }
 
 fn walk_object(
-    jiter: &mut Tokens<'_>,
+    jiter: &mut Jiter<'_>,
     depth: usize,
     path: &JsonPath,
-    config: &JiterConfig,
+    ctx: Walk<'_>,
     pre_open: usize,
 ) -> WalkOutcome {
     // known_object() advances past `{` and returns the first key (if any).
@@ -797,7 +763,7 @@ fn walk_object(
         Ok(None) => {
             return WalkOutcome::Complete {
                 value: JsonData::Object(HashMap::new()),
-                cursor: jiter.index(),
+                cursor: jiter.current_index(),
                 diagnostics: vec![],
             };
         }
@@ -842,7 +808,7 @@ fn walk_object(
             Err(e) => return WalkOutcome::Hard(e),
         };
 
-        match walk_with_peek(jiter, peek, depth, &child_path, config) {
+        match walk_with_peek(jiter, peek, depth, &child_path, ctx) {
             WalkOutcome::Complete {
                 value,
                 cursor,
@@ -895,7 +861,7 @@ fn walk_object(
             Ok(None) => {
                 return WalkOutcome::Complete {
                     value: JsonData::Object(map),
-                    cursor: jiter.index(),
+                    cursor: jiter.current_index(),
                     diagnostics: all_diagnostics,
                 };
             }
@@ -913,35 +879,35 @@ fn walk_object(
 
 /// Dispatch a pre-peeked value through the walker without calling `peek()` again.
 fn walk_with_peek(
-    jiter: &mut Tokens<'_>,
+    jiter: &mut Jiter<'_>,
     peek: Peek,
     depth: usize,
     path: &JsonPath,
-    config: &JiterConfig,
+    ctx: Walk<'_>,
 ) -> WalkOutcome {
-    if let Some(outcome) = recursion_limit_exceeded(jiter, depth, config) {
+    if let Some(outcome) = recursion_limit_exceeded(jiter, depth, ctx.config) {
         return outcome;
     }
-    let pre = jiter.index();
-    dispatch_peeked(jiter, peek, pre, depth, path, config)
+    let pre = jiter.current_index();
+    dispatch_peeked(jiter, peek, pre, depth, path, ctx)
 }
 
 /// Single peek-dispatch shared by [`walk`] and [`walk_with_peek`]; the caller has already
 /// checked the recursion limit. `pre` is the cursor reported when the value is cut short
 /// (before any whitespace `peek` skipped).
 fn dispatch_peeked(
-    jiter: &mut Tokens<'_>,
+    jiter: &mut Jiter<'_>,
     peek: Peek,
     pre: usize,
     depth: usize,
     path: &JsonPath,
-    config: &JiterConfig,
+    ctx: Walk<'_>,
 ) -> WalkOutcome {
     match peek {
         Peek::Null => match jiter.known_null() {
             Ok(()) => WalkOutcome::Complete {
                 value: JsonData::Null,
-                cursor: jiter.index(),
+                cursor: jiter.current_index(),
                 diagnostics: vec![],
             },
             Err(e) if is_partial_tolerated(&e) => WalkOutcome::Truncated {
@@ -954,7 +920,7 @@ fn dispatch_peeked(
         Peek::True | Peek::False => match jiter.known_bool(peek) {
             Ok(b) => WalkOutcome::Complete {
                 value: JsonData::Bool(b),
-                cursor: jiter.index(),
+                cursor: jiter.current_index(),
                 diagnostics: vec![],
             },
             Err(e) if is_partial_tolerated(&e) => WalkOutcome::Truncated {
@@ -964,16 +930,16 @@ fn dispatch_peeked(
             },
             Err(e) => WalkOutcome::Hard(e),
         },
-        Peek::String => walk_string(jiter, pre, config),
-        p if p.is_num() => walk_number(jiter, peek, pre, path),
+        Peek::String => walk_string(jiter, pre),
+        p if p.is_num() => walk_number(jiter, peek, pre, path, ctx.input_len),
         // `peek` does not consume the bracket; capture the cursor before `known_*` advances.
         Peek::Array => {
-            let pre_open = jiter.index();
-            walk_array(jiter, depth + 1, path, config, pre_open)
+            let pre_open = jiter.current_index();
+            walk_array(jiter, depth + 1, path, ctx, pre_open)
         }
         Peek::Object => {
-            let pre_open = jiter.index();
-            walk_object(jiter, depth + 1, path, config, pre_open)
+            let pre_open = jiter.current_index();
+            walk_object(jiter, depth + 1, path, ctx, pre_open)
         }
         _ => WalkOutcome::Hard(jiter::JiterError {
             error_type: JiterErrorType::JsonError(JsonErrorType::ExpectedSomeValue),
@@ -1095,7 +1061,7 @@ mod tests {
 
     #[test]
     fn test_short_inputs_over_structural_alphabet_never_panic_or_overrun() {
-        const ALPHABET: &[u8] = b"{}[],:\"\\a1 ";
+        const ALPHABET: &[u8] = b"{}[],:\"\\au1 \xf0";
         let mut input = Vec::new();
         fn visit(input: &mut Vec<u8>, depth: usize) {
             if let Ok(r) = JiterPartialParser::default().parse_partial(input) {
@@ -1111,6 +1077,71 @@ mod tests {
             }
         }
         visit(&mut input, 5);
+    }
+
+    // --- delimiters: a wrong byte is an error, only end of input is truncation ---
+
+    #[test]
+    fn test_missing_or_wrong_delimiter_is_invalid_json() {
+        for input in [
+            &b"[1 2, 3]"[..],
+            br#"{"a":1;"role":"admin"}"#,
+            br#"{"items":[1,2 x],"total":100}"#,
+            br#"{"a":[1,2] "b":2}"#,
+            b"[1,2}",
+            br#"{"a":1]"#,
+            b"[true false",
+        ] {
+            assert_matches!(
+                parser().parse_partial(input),
+                Err(Error::InvalidJson { .. }),
+                "{}",
+                String::from_utf8_lossy(input)
+            );
+        }
+    }
+
+    #[test]
+    fn test_every_prefix_of_valid_documents_is_tolerated() {
+        let docs: [&[u8]; 4] = [
+            br#"{"k":"abc","n":[1, 2.5 ,{"x":"y\u00e9z"}] ,"t":true}"#,
+            br#"["a","b\n",[],{},null,false,-1e3]"#,
+            "{\"caf\u{e9}\":\"\u{1f600} \u{4e2d}\"}".as_bytes(),
+            br#"{ "a" : { "b" : [ 10 , -0.5E+2 ] } }"#,
+        ];
+        for allow_trailing_strings in [true, false] {
+            let parser = JiterPartialParser::new(JiterConfig {
+                allow_trailing_strings,
+                ..Default::default()
+            });
+            for doc in docs {
+                for end in 0..=doc.len() {
+                    let prefix = &doc[..end];
+                    assert_matches!(
+                        parser.parse_partial(prefix),
+                        Ok(r) if r.consumed <= prefix.len(),
+                        "{}",
+                        String::from_utf8_lossy(prefix)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_closed_string_with_incomplete_utf8_is_invalid_json() {
+        for input in [
+            &b"{\"role\":\"admin\xf0\x9f\",\"b\":1}"[..],
+            b"\"admin\xc3\"",
+            b"[\"a\xe4\xb8\"]",
+            b"{\"k\xf0\x9f\":1}",
+        ] {
+            assert_matches!(
+                parser().parse_partial(input),
+                Err(Error::InvalidJson { .. }),
+                "{input:?}"
+            );
+        }
     }
 
     // --- §7.6 edge inputs ---

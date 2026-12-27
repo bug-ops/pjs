@@ -106,8 +106,8 @@ All `Stream` fields are private. `StreamMap::get_mut` is `pub` and can in princi
 **Status:** Compliant (previously Partial). Root: `StreamSession` in `crates/pjs-core/src/domain/aggregates/stream_session.rs`.
 
 - All fields private; children held in `streams: StreamMap`; `pending_events: VecDeque<DomainEvent>`; injectable `TimeProvider` (`with_time_provider`, port `TimeProvider` in `domain/ports/mod.rs`).
-- Invariants enforced in the root: `create_stream` checks `is_active()` and `SessionConfig::max_concurrent_streams`; `activate`, `close`, `extend_timeout` enforce the session state machine `Initializing -> Active -> Closing -> Completed | Failed`; `SessionStats` updated inside aggregate methods.
-- Child mutation goes through the root: `update_stream_config`, `create_stream_with_config`, `commit_stream_frames`, `claim_delivery`, `complete_delivery`, `abandon_delivery`, `start_stream`, `complete_stream`, `fail_stream`, `cancel_stream`. Each bumps `updated_at` and raises events.
+- Invariants enforced in the root: `create_stream` checks `is_active()` and `SessionConfig::max_concurrent_streams`; `activate`, `close` enforce the session state machine `Initializing -> Active -> Closing -> Completed | Failed`; `SessionStats` updated inside aggregate methods.
+- Child mutation goes through the root: `update_stream_config`, `create_stream_with_config`, `claim_delivery`, `complete_delivery`, `abandon_delivery`, `start_stream`, `complete_stream`, `cancel_stream`. Each bumps `updated_at` and raises events.
 - Reads: `streams() -> &StreamMap`, `stream(id) -> Option<&Stream>`. The former `get_stream_mut` was removed (#259).
 - Events are raised only via private `add_event`, drained by `take_events()`.
 
@@ -148,15 +148,15 @@ Not applied: single bounded context. Reconsider only if PJS becomes multi-protoc
 
 | Item | Count | Path |
 |---|---|---|
-| Commands | 7 | `application/commands/mod.rs`: `CreateSessionCommand`, `CreateStreamCommand`, `StartStreamCommand`, `GenerateFramesCommand`, `CompleteStreamCommand`, `CloseSessionCommand`, `CancelStreamCommand` |
-| Queries | 9 | `application/queries/mod.rs`: `GetSessionQuery`, `GetActiveSessionsQuery`, `GetStreamQuery`, `GetStreamsForSessionQuery`, `GetSessionHealthQuery`, `GetStreamFramesQuery`, `GetSessionStatsQuery`, `GetSystemStatsQuery`, `SearchSessionsQuery` |
+| Commands | 6 | `application/commands/mod.rs`: `CreateSessionCommand`, `CreateStreamCommand`, `StartStreamCommand`, `GenerateFramesCommand`, `CloseSessionCommand`, `CancelStreamCommand` |
+| Queries | 8 | `application/queries/mod.rs`: `GetSessionQuery`, `GetActiveSessionsQuery`, `GetStreamQuery`, `GetSessionHealthQuery`, `GetStreamFramesQuery`, `GetSessionStatsQuery`, `GetSystemStatsQuery`, `SearchSessionsQuery` |
 | Command handler | 1 struct `SessionCommandHandler<R, P, F>` implementing `CommandHandlerGat<C>` for each command, plus `CommandValidator` | `application/handlers/command_handlers.rs` |
 | Query handlers | 3 structs: `SessionQueryHandler`, `StreamQueryHandler`, `SystemQueryHandler` implementing `QueryHandlerGat<Q>` | `application/handlers/query_handlers.rs` |
 | DTOs | `IdDto`/`SessionIdDto`/`StreamIdDto`, `PriorityDto`, schema DTOs | `application/dto/` |
 
 ### Handler pattern
 
-Mutating commands for an existing session use the repository's atomic read-modify-write (`create_stream_atomic`, `start_stream_atomic`, `complete_stream_atomic`, `close_session_atomic`, ...), which return the raised events; the handler then calls `event_publisher.publish_batch(events)`. `CreateSessionCommand` and other paths that persist a whole session use `save_and_publish` (drain events, save a clone, publish). The application layer orchestrates; domain rules stay in the aggregate. Frame generation is store-then-commit: frames are appended to `FrameStoreGat` before the delivery commits, then fed to `DictionaryStore::train_if_ready` (feature `compression`).
+Mutating commands for an existing session use the repository's atomic read-modify-write (`create_stream_atomic`, `start_stream_atomic`,  `close_session_atomic`, ...), which return the raised events; the handler then calls `event_publisher.publish_batch(events)`. `CreateSessionCommand` and other paths that persist a whole session use `save_and_publish` (drain events, save a clone, publish). The application layer orchestrates; domain rules stay in the aggregate. Frame generation is store-then-commit: frames are appended to `FrameStoreGat` before the delivery commits, then fed to `DictionaryStore::train_if_ready` (feature `compression`).
 
 `CreateStreamCommand` carries `source_data: JsonData` directly (the old `JsonDataDto` conversion no longer exists).
 
@@ -208,7 +208,7 @@ Other enforced patterns: sealed `PartialJsonParser` (`parser/partial.rs`, featur
 
 ## 6. Strategy / runtime polymorphism
 
-**Status:** Compliant. Sum-type strategies: `ByteCodec` (`compression/secure.rs`: `None`, `Deflate`, `Gzip`, `Brotli`, `ZstdDict(Arc<ZstdDictionary>)`; no longer `Copy`) and `CompressionStrategy` (Layer A). The old bool-flag `Parser { use_sonic }` strategy and `parser/hybrid.rs` are gone (#126, #495); the parser surface is now `ZeroCopyParser`/`LazyParser`/`IncrementalParser`, the optional `JiterPartialParser`, and `parser/simd`. `sonic-rs` remains a non-optional dependency of `pjson-rs`; production use is serialization of frames in `infrastructure/http/streaming.rs` (`sonic_rs::to_vec`, `StreamTransportError::Serialization`), and `build.rs` configures its SIMD codegen via the `simd-*` features.
+**Status:** Compliant. Sum-type strategies: `ByteCodec` (`compression/secure.rs`: `None`, `Deflate`, `Gzip`, `Brotli`, `ZstdDict(Arc<ZstdDictionary>)`; no longer `Copy`) and `CompressionStrategy` (Layer A). The old bool-flag `Parser { use_sonic }` strategy and `parser/hybrid.rs` are gone (#126, #495); the parser surface is now `ZeroCopyParser`/`LazyParser`/`IncrementalParser`, and the optional `JiterPartialParser`. `sonic-rs` is an optional dependency of `pjson-rs`, enabled by `http-server`; production use is serialization of frames in `infrastructure/http/streaming.rs` (`sonic_rs::to_vec`, `StreamTransportError::Serialization`), and `build.rs` configures its SIMD codegen via the `simd-*` features.
 
 **Rule:** a new backend or codec extends an enum with an exhaustive `match`, not stacked booleans.
 
@@ -229,7 +229,7 @@ Other enforced patterns: sealed `PartialJsonParser` (`parser/partial.rs`, featur
 3. `InMemoryDictionaryStore` runs the bomb-detector size gate on `register()` and again after training inside the `spawn_blocking` closure (`infrastructure/repositories/dictionary_store.rs`), deliberately symmetric.
 4. API-key comparison uses `subtle::ConstantTimeEq` over the full key list with no early return (`infrastructure/http/auth.rs`; HMAC-SHA256 tags; `http-auth-jwt` adds `JwtAuthLayer`).
 5. `create_pjs_router_with_rate_limit_and_auth` places rate limiting outside auth, so unauthenticated requests still consume budget; `/pjs/health` stays unauthenticated.
-6. Depth/size bounds: `SecurityConfig` (`config/security.rs`, `MAX_SAFE_JSON_DEPTH` ceiling), `SecurityValidator::validate_json_depth_bytes` (string-aware), schema/DTO recursion guards, `serve_with_limits` connection limits (`infrastructure/http/serve.rs`), WebSocket origin allow-list and rate limits (`infrastructure/websocket/security.rs`).
+6. Depth/size bounds: `SecurityConfig` (`config/security.rs`, `MAX_SAFE_JSON_DEPTH` ceiling), schema/DTO recursion guards, `serve_with_limits` connection limits (`infrastructure/http/serve.rs`), WebSocket origin allow-list and rate limits (`infrastructure/websocket/security.rs`).
 7. CORS origins validated at router build time (`build_cors_layer` returns `PjsError::HttpError`).
 
 `ZeroCopyParser` enforces the array, object-key and string limits (#613) and `ConnectionLimits.max_header_bytes` caps request headers (#618); several other `SecurityConfig` fields remain unread.
@@ -308,7 +308,7 @@ Gating idiom: `#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
 - `CHANGELOG.md` is Keep-a-Changelog; pre-1.0 breaking changes are allowed without deprecation but must be marked BREAKING and carry `!`/`BREAKING CHANGE:` in the commit.
 - Conventional Commits per `.claude/rules/commits-and-issues.md`.
 
-CI observations: the whole pipeline runs on stable 1.100 except Miri and fuzz, which install one dated nightly (#813; the publish job no longer installs nightly), and dependabot proposes semver-major updates (#616).
+CI observations: the whole pipeline runs on stable 1.101.0 (the `msrv` job also checks 1.100.0 and 1.89.0) except Miri and fuzz, which install one dated nightly (#813; the publish job no longer installs nightly), and dependabot proposes semver-major updates (#616).
 
 ---
 

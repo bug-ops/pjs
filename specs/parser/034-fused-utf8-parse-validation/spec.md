@@ -18,7 +18,6 @@ related:
   - "[[MOC-specs]]"
 code:
   - crates/pjs-core/src/parser/zero_copy.rs
-  - crates/pjs-core/src/parser/simd/mod.rs
 verified: 2026-11-15
 ---
 
@@ -31,12 +30,12 @@ verified: 2026-11-15
 > - Issue #454 ("research(parser): fuse UTF-8 validation into sonic-rs SIMD parse pass ...") is closed. PR #459 (commit `77596b9`, "correct running-mean calculation and fuse UTF-8 validation into SIMD parse") implemented it: `SonicParser::parse` called `sonic_rs::from_slice(input)` and the depth pre-check (`pre_validate_json_bytes`) scanned bytes. CHANGELOG ("Changed", #454) records the new error variant: invalid UTF-8 became `Error::InvalidJson` instead of `Error::Other`.
 > - PR #462 (commit `8fd1711`) then made the byte-level pre-validation string-literal aware (depth-bound bypass fix, #456).
 > - PR #495 (commit `fd15815`, `refactor(pjson-rs)!: remove dead Frame/semantic/SonicParser chain`) removed `Parser`, `SimpleParser`, `SonicParser`, `parser::{simple, sonic}`: no production caller. `crates/pjs-core/src/parser/` now contains `aligned_alloc.rs`, `buffer_pool.rs`, `mod.rs`, `partial.rs`, `simd/`, `zero_copy.rs`; `rg SonicParser crates` has no code hits.
-> - `sonic-rs` remains a dependency (`crates/pjs-core/Cargo.toml`; feature `simd-avx512 = ["sonic-rs/avx512"]`) and is used by `parser/simd/mod.rs` (`sonic_rs::Value` helpers) and `infrastructure/http/streaming.rs`, not for a `SonicParser::parse` entry point.
+> - `sonic-rs` remains a dependency (`crates/pjs-core/Cargo.toml`; feature `simd-avx512 = ["sonic-rs/avx512"]`) and is used by `infrastructure/http/streaming.rs`, not for a `SonicParser::parse` entry point.
 >
 > **Drift from original spec**
 > - All FRs targeted `SonicParser::parse` / `pre_validate_json_string`; neither exists any more.
 > - FR-003 error mapping: delivered as `Error::InvalidJson` (not `Error::Other("Invalid UTF-8 input: ...")`).
-> - The depth guard survives as `SecurityValidator::validate_json_depth_bytes` (public primitive) and `ZeroCopyParser` per-level `validate_json_depth`, per the CHANGELOG removal entry.
+> - The depth guard survives as the `ZeroCopyParser` per-level `validate_json_depth`; the byte-level scan was removed with its last caller (#998).
 > - No before/after benchmark numbers were attached to PR #459 in this verification. [NEEDS CLARIFICATION]
 
 ## 1. Overview
@@ -73,7 +72,7 @@ Retained only as history: US-001 (no redundant pass), US-002 (benchmark parity),
 | ID | Category | Requirement | Status |
 |----|----------|-------------|--------|
 | NFR-001 | Performance | no regression in `SonicParser::parse` benches | superseded (bench group removed in #495) |
-| NFR-002 | Security | DoS protections equivalent | superseded; surviving guards: `SecurityValidator::validate_json_depth_bytes`, `ZeroCopyParser` |
+| NFR-002 | Security | DoS protections equivalent | superseded; surviving guard: `ZeroCopyParser` |
 | NFR-003 | Compatibility | error shapes | superseded |
 | NFR-004 | Maintainability | document ASCII-safety argument | superseded |
 
@@ -95,7 +94,7 @@ Not applicable (superseded).
 
 ## 9. Open Questions
 
-- If a sonic-rs-based ingest path is reintroduced, reuse the byte-level depth scan (`validate_json_depth_bytes`) and `from_slice` rather than `from_utf8` + `from_str`. [NEEDS CLARIFICATION: no such path exists today]
+- If a sonic-rs-based ingest path is reintroduced, restore a string-aware byte-level depth scan and use `from_slice` rather than `from_utf8` + `from_str`. [NEEDS CLARIFICATION: no such path exists today]
 
 ## 10. See Also
 

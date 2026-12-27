@@ -13,7 +13,8 @@
 //! same shard, not just the target session — for the duration of their mutation
 //! (see #457). That closure never `.await`s, so the hold is always CPU-bound.
 //! `begin_stream_delivery_atomic` prepares the frames, a traversal proportional to
-//! the source payload, outside the lock.
+//! the source payload, outside the lock and, for a large payload, on the blocking
+//! pool.
 //!
 //! # Iteration Consistency
 //!
@@ -24,13 +25,18 @@
 //! (`find_session`, `session_exists`).
 
 use std::cmp;
+use std::mem::DropGuard;
 use std::num::NonZeroUsize;
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use jiff::Timestamp;
 use parking_lot::Mutex;
+use tokio::sync::Semaphore;
 
+use crate::application::offload;
 use crate::domain::{
     DomainError, DomainResult,
     aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
@@ -38,8 +44,8 @@ use crate::domain::{
     entities::{Frame, SourceDocument, stream::StreamConfig},
     events::DomainEvent,
     ports::{
-        EvictedSession, SessionPagination, SessionQueryCriteria, SessionQueryResult,
-        SessionSortField, SortOrder, StreamRepositoryGat,
+        EvictedSession, OwnerFilter, SessionPagination, SessionQueryCriteria, SessionQueryResult,
+        SessionSortField, SortOrder, StreamRepositoryGat, SystemTotals,
     },
     principal::Principal,
     value_objects::{Priority, SessionId, StreamId},
@@ -72,6 +78,26 @@ pub struct GatInMemoryStreamRepository {
     /// Sum of the retained bytes of the stored sessions, plus reservations.
     retained: Arc<AtomicUsize>,
     max_retained_bytes: NonZeroUsize,
+    /// Bounds the deliveries prepared on the blocking pool.
+    delivery_permits: Arc<Semaphore>,
+}
+
+/// What a session is ordered by, for one [`SessionSortField`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SortKey {
+    Time(Timestamp),
+    Count(u64),
+}
+
+impl SortKey {
+    fn of(session: &StreamSession, field: SessionSortField) -> Self {
+        match field {
+            SessionSortField::CreatedAt => Self::Time(session.created_at()),
+            SessionSortField::UpdatedAt => Self::Time(session.updated_at()),
+            SessionSortField::StreamCount => Self::Count(session.streams().len() as u64),
+            SessionSortField::TotalBytes => Self::Count(session.stats().total_bytes),
+        }
+    }
 }
 
 impl Default for GatInMemoryStreamRepository {
@@ -127,6 +153,7 @@ impl GatInMemoryStreamRepository {
             insertion: Arc::new(Mutex::new(())),
             retained: Arc::new(AtomicUsize::new(0)),
             max_retained_bytes,
+            delivery_permits: offload::default_permits(),
         }
     }
 
@@ -206,20 +233,6 @@ impl GatInMemoryStreamRepository {
     /// Get all session IDs (for testing)
     pub fn all_session_ids(&self) -> Vec<SessionId> {
         self.store.all_keys()
-    }
-
-    /// Helper: Compare sessions by field for sorting
-    fn compare_by_field(
-        a: &StreamSession,
-        b: &StreamSession,
-        field: SessionSortField,
-    ) -> cmp::Ordering {
-        match field {
-            SessionSortField::CreatedAt => a.created_at().cmp(&b.created_at()),
-            SessionSortField::UpdatedAt => a.updated_at().cmp(&b.updated_at()),
-            SessionSortField::StreamCount => a.streams().len().cmp(&b.streams().len()),
-            SessionSortField::TotalBytes => a.stats().total_bytes.cmp(&b.stats().total_bytes),
-        }
     }
 
     /// Apply `f` to the stored session for `session_id` while holding the
@@ -327,22 +340,8 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         })
     }
 
-    /// Atomically complete a stream, holding the `DashMap` shard lock for
-    /// `session_id` for the full read-modify-write so concurrent completions
-    /// on the same session cannot lose an update (#457).
-    async fn complete_stream_atomic(
-        &self,
-        session_id: SessionId,
-        stream_id: StreamId,
-    ) -> DomainResult<Vec<DomainEvent>> {
-        self.atomic_session_update(session_id, |session| {
-            session.complete_stream(stream_id)?;
-            Ok(session.take_events().into_iter().collect())
-        })
-    }
-
     /// Atomically cancel a stream under the same per-session lock as
-    /// [`Self::complete_stream_atomic`].
+    /// [`Self::start_stream_atomic`].
     async fn cancel_stream_atomic(
         &self,
         session_id: SessionId,
@@ -364,14 +363,20 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         let claim = self.atomic_session_update(session_id, |session| {
             session.claim_delivery(stream_id, Instant::now())
         })?;
-        let epoch = claim.epoch();
-        let prepared = claim.prepare(priority_threshold, max_frames);
-        if prepared.is_err() {
-            self.update_session(session_id, |session| {
+        // Released unless a delivery is returned, also when this future is
+        // dropped while the delivery is planned.
+        let claimed = DropGuard::new((self, claim.epoch()), |(repository, epoch)| {
+            repository.update_session(session_id, |session| {
                 session.abandon_delivery(stream_id, epoch);
             });
-        }
-        prepared
+        });
+        let large = claim.source_data().is_some_and(offload::is_large);
+        let delivery = offload::run_bounded(&self.delivery_permits, large, move || {
+            claim.prepare(priority_threshold, max_frames)
+        })
+        .await?;
+        DropGuard::dismiss(claimed);
+        Ok(delivery)
     }
 
     async fn complete_stream_delivery_atomic(
@@ -448,7 +453,22 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         Ok(sessions)
     }
 
+    async fn aggregate_stats(&self, owner: OwnerFilter) -> DomainResult<SystemTotals> {
+        let criteria = SessionQueryCriteria::new(owner);
+        let mut totals = SystemTotals::default();
+        let unvisited = self.store.visit_limited(MAX_SCAN_LIMIT, |session| {
+            if criteria.matches(session) {
+                totals.add(session);
+            }
+            ControlFlow::Continue(())
+        });
+        totals.scan_limit_reached = unvisited;
+        Ok(totals)
+    }
+
     /// Find sessions matching criteria with pagination.
+    ///
+    /// Only the sessions of the returned page are copied.
     ///
     /// # Consistency
     ///
@@ -461,38 +481,51 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         pagination: SessionPagination,
     ) -> DomainResult<SessionQueryResult> {
         let start = Instant::now();
+        let sort_field = pagination.sort_by().copied();
 
         // Use bounded iteration to prevent DOS
-        let (mut filtered, scan_limit_reached) = self.store.filter_limited(
-            |session| criteria.matches(session),
-            MAX_RESULTS_LIMIT,
-            MAX_SCAN_LIMIT,
-        );
+        let mut matched = Vec::new();
+        let mut scan_limit_reached = self.store.visit_limited(MAX_SCAN_LIMIT, |session| {
+            if !criteria.matches(session) {
+                return ControlFlow::Continue(());
+            }
+            let key = sort_field.map(|field| SortKey::of(session, field));
+            matched.push((key, session.id()));
+            if matched.len() >= MAX_RESULTS_LIMIT {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        scan_limit_reached |= matched.len() >= MAX_RESULTS_LIMIT;
 
-        let total_count = filtered.len();
+        let total_count = matched.len();
 
-        // Sort if sort_by specified
-        if let Some(&sort_field) = pagination.sort_by() {
-            filtered.sort_by(|a, b| {
-                let cmp = Self::compare_by_field(a, b, sort_field);
-                match pagination.sort_order() {
-                    SortOrder::Ascending => cmp,
-                    SortOrder::Descending => cmp.reverse(),
-                }
-            });
+        if sort_field.is_some() {
+            match pagination.sort_order() {
+                SortOrder::Ascending => matched.sort_by_key(|&(key, _)| key),
+                SortOrder::Descending => matched.sort_by_key(|&(key, _)| cmp::Reverse(key)),
+            }
         }
 
-        // Apply pagination
-        let paginated: Vec<StreamSession> = filtered
-            .into_iter()
+        // A session that changed since the scan is dropped if it no longer matches.
+        let sessions = matched
+            .iter()
             .skip(pagination.offset())
             .take(pagination.limit())
+            .filter_map(|(_, id)| {
+                self.store
+                    .read_with(id, |session| {
+                        criteria.matches(session).then(|| session.clone())
+                    })
+                    .flatten()
+            })
             .collect();
 
-        let has_more = pagination.offset() + paginated.len() < total_count;
+        let has_more = pagination.offset().saturating_add(pagination.limit()) < total_count;
 
         Ok(SessionQueryResult {
-            sessions: paginated,
+            sessions,
             total_count,
             has_more,
             query_duration_ms: u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX),
@@ -518,6 +551,9 @@ mod tests {
     use core::assert_matches;
     use jiff::{SignedDuration, Timestamp};
     use std::collections::HashMap;
+
+    #[cfg(feature = "http-server")]
+    use crate::domain::principal::{AuthenticatedPrincipal, Principal, PrincipalName};
 
     // ===== Basic CRUD Tests =====
 
@@ -630,9 +666,7 @@ mod tests {
         repo.save_session(session).await.unwrap();
         assert_eq!(total(&repo), 0);
 
-        let completed = started_stream(&repo, id).await;
-        assert_total_matches(&repo, id);
-        repo.complete_stream_atomic(id, completed).await.unwrap();
+        started_stream(&repo, id).await;
         assert_total_matches(&repo, id);
 
         let cancelled = started_stream(&repo, id).await;
@@ -715,7 +749,7 @@ mod tests {
         let id = session.id();
         repo.save_session(session).await.unwrap();
         // Charged above 1 GiB; the memory is reserved and never touched.
-        let huge = JsonData::String(String::with_capacity(400 << 20));
+        let huge = JsonData::String(String::with_capacity(600 << 20));
 
         let refused = repo.create_stream_atomic(id, huge.into(), None).await;
 
@@ -725,8 +759,9 @@ mod tests {
 
     #[tokio::test]
     async fn test_only_the_growth_beyond_the_retired_streams_is_reserved() {
-        // Charged for 30 MiB each; the memory is reserved and never touched.
-        let large = || SourceDocument::from(JsonData::String(String::with_capacity(30 << 20)));
+        // Charged for 120 MiB each while unfinished and 60 MiB once finished; the
+        // memory is reserved and never touched.
+        let large = || SourceDocument::from(JsonData::String(String::with_capacity(60 << 20)));
         let bound = NonZeroUsize::new(250 << 20).unwrap();
         let repo = GatInMemoryStreamRepository::with_limits(DEFAULT_MAX_SESSIONS, bound);
         let session = active_session();
@@ -735,7 +770,7 @@ mod tests {
         for _ in 0..3 {
             let (stream_id, _) = repo.create_stream_atomic(id, large(), None).await.unwrap();
             repo.start_stream_atomic(id, stream_id).await.unwrap();
-            repo.complete_stream_atomic(id, stream_id).await.unwrap();
+            deliver(&repo, id, stream_id).await;
         }
 
         // Its whole charge does not fit in the rest of the total; what it adds
@@ -993,7 +1028,7 @@ mod tests {
         assert_eq!(result.sessions[0].id(), session2_id); // Session with most streams first
     }
 
-    /// Deterministic clock for ordering assertions across `compare_by_field`
+    /// Deterministic clock for ordering assertions across sort-field
     /// variants — `StreamSession::with_time_provider` stores the provider and
     /// uses it for both `created_at` and `updated_at`, so sequential
     /// `StreamSession::new` calls (real wall-clock, no guaranteed spacing)
@@ -1021,7 +1056,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_compare_by_field_created_at_both_orders() {
+    async fn test_sort_by_created_at_both_orders() {
         let repo = GatInMemoryStreamRepository::new();
         let clock = std::sync::Arc::new(ManualTimeProvider::new(jiff::Timestamp::UNIX_EPOCH));
 
@@ -1063,7 +1098,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_compare_by_field_updated_at_both_orders() {
+    async fn test_sort_by_updated_at_both_orders() {
         let repo = GatInMemoryStreamRepository::new();
         let clock = std::sync::Arc::new(ManualTimeProvider::new(jiff::Timestamp::UNIX_EPOCH));
 
@@ -1112,7 +1147,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_compare_by_field_total_bytes_both_orders() {
+    async fn test_sort_by_total_bytes_both_orders() {
         use crate::domain::value_objects::Priority;
 
         let repo = GatInMemoryStreamRepository::new();
@@ -1125,16 +1160,12 @@ mod tests {
             ))
             .unwrap();
         heavy.start_stream(heavy_stream).unwrap();
-        let plan = heavy
-            .plan_stream_frames(heavy_stream, Priority::LOW)
+        let delivery = heavy
+            .claim_delivery(heavy_stream, Instant::now())
+            .unwrap()
+            .prepare(Priority::LOW, std::num::NonZeroUsize::new(100).unwrap())
             .unwrap();
-        heavy
-            .commit_stream_frames(
-                heavy_stream,
-                plan,
-                std::num::NonZeroUsize::new(100).unwrap(),
-            )
-            .unwrap();
+        heavy.complete_delivery(delivery).unwrap();
         let heavy_id = heavy.id();
 
         let mut empty = StreamSession::new(SessionConfig::default());
@@ -1239,17 +1270,40 @@ mod tests {
         assert_eq!(sessions.len(), 5);
     }
 
-    // ===== complete_stream_atomic concurrency tests (#457, #458) =====
+    // ===== stream completion concurrency tests (#457, #458) =====
+
+    /// Deliver a streaming stream and return the events of the commit.
+    async fn deliver(
+        repo: &GatInMemoryStreamRepository,
+        session_id: SessionId,
+        stream_id: StreamId,
+    ) -> Vec<DomainEvent> {
+        let delivery = repo
+            .begin_stream_delivery_atomic(
+                session_id,
+                stream_id,
+                Priority::BACKGROUND,
+                NonZeroUsize::MIN,
+            )
+            .await
+            .unwrap();
+        let (_, events) = repo
+            .complete_stream_delivery_atomic(session_id, delivery)
+            .await
+            .unwrap()
+            .unwrap();
+        events
+    }
 
     // A plain `#[tokio::test]` runs on the `current_thread` flavor: the
     // spawned tasks below are cooperatively scheduled on one OS thread and,
-    // since `complete_stream_atomic`'s critical section has no `.await`
+    // since the critical sections have no `.await`
     // point, none of them can actually interleave — the test would pass
     // against the old racy load-mutate-save implementation too. A real
     // multi-thread runtime plus a `Barrier` releasing every task at once is
     // required to force genuine concurrent entry into `update_with`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn test_complete_stream_atomic_concurrent_calls_lose_no_update() {
+    async fn test_concurrent_deliveries_lose_no_update() {
         use std::sync::Arc;
 
         let repo = Arc::new(GatInMemoryStreamRepository::new());
@@ -1288,18 +1342,17 @@ mod tests {
                 let barrier = Arc::clone(&barrier);
                 tokio::spawn(async move {
                     barrier.wait().await;
-                    repo.complete_stream_atomic(session_id, stream_id)
-                        .await
-                        .unwrap()
+                    deliver(&repo, session_id, stream_id).await.len()
                 })
             })
             .collect();
 
         let mut total_events = 0;
         for handle in handles {
-            total_events += handle.await.unwrap().len();
+            total_events += handle.await.unwrap();
         }
-        assert_eq!(total_events, N);
+        // `FramesBatched` and `StreamCompleted` for each delivery.
+        assert_eq!(total_events, 2 * N);
 
         let session = repo.find_session(session_id).await.unwrap().unwrap();
         assert_eq!(session.stats().completed_streams, N as u64);
@@ -1308,14 +1361,10 @@ mod tests {
         assert!(session.stats().recent_avg_duration_ms.is_finite());
     }
 
-    /// Regression test for the tester's cross-command gap: the original fix
-    /// only made `complete_stream_atomic` atomic against itself, leaving
-    /// `StartStreamCommand` (and other write commands) able to race a
-    /// concurrent `CompleteStreamCommand` on the same session via the old
-    /// load-mutate-save cycle. `start_stream_atomic` now shares the same
-    /// per-session lock, so a `StartStreamCommand` racing a
-    /// `CompleteStreamCommand` on the same session cannot lose either side's
-    /// `SessionStats` update.
+    /// Regression test for the tester's cross-command gap: making completion
+    /// atomic against itself is not enough, a start racing a completion on the
+    /// same session via a load-mutate-save cycle would lose one side's
+    /// `SessionStats` update. Both go through the same per-session lock.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn test_concurrent_start_and_complete_on_same_session_lose_no_update() {
         use std::sync::Arc;
@@ -1358,9 +1407,7 @@ mod tests {
             let barrier = Arc::clone(&barrier);
             handles.push(tokio::spawn(async move {
                 barrier.wait().await;
-                repo.complete_stream_atomic(session_id, stream_id)
-                    .await
-                    .unwrap();
+                deliver(&repo, session_id, stream_id).await;
             }));
         }
         for stream_id in to_start {
@@ -1384,18 +1431,6 @@ mod tests {
         // terminates (see `StreamSession::create_stream`); only the N
         // completed above have terminated.
         assert_eq!(session.stats().active_streams, N as u64);
-    }
-
-    #[tokio::test]
-    async fn test_complete_stream_atomic_returns_session_not_found() {
-        let repo = GatInMemoryStreamRepository::new();
-
-        let missing_session_id = SessionId::new();
-        let result = repo
-            .complete_stream_atomic(missing_session_id, StreamId::new())
-            .await;
-
-        assert_matches!(result.unwrap_err(), DomainError::SessionNotFound(_));
     }
 
     #[tokio::test]
@@ -1563,5 +1598,106 @@ mod tests {
         let result = repo.close_session_atomic(SessionId::new()).await;
 
         assert_matches!(result.unwrap_err(), DomainError::SessionNotFound(_));
+    }
+
+    // ===== Statistics, paging and offload =====
+
+    // An authenticated principal is only constructed by the HTTP auth layers.
+    #[cfg(feature = "http-server")]
+    #[tokio::test]
+    async fn test_aggregate_stats_cover_only_the_sessions_of_the_owner() {
+        let repo = GatInMemoryStreamRepository::new();
+        let alice = Principal::Authenticated(AuthenticatedPrincipal::api_key(
+            PrincipalName::new("alice").unwrap(),
+        ));
+        for owner in [&alice, &alice, &Principal::Anonymous] {
+            let session = active_session().with_owner(owner.clone());
+            let id = session.id();
+            repo.save_session(session).await.unwrap();
+            started_stream(&repo, id).await;
+        }
+
+        let mine = repo
+            .aggregate_stats(OwnerFilter::Only(alice))
+            .await
+            .unwrap();
+        let all = repo.aggregate_stats(OwnerFilter::Any).await.unwrap();
+
+        assert_eq!(
+            (mine.sessions, mine.streams, mine.active_streams),
+            (2, 2, 2)
+        );
+        assert_eq!(all.sessions, 3);
+        assert!(!all.scan_limit_reached);
+    }
+
+    #[tokio::test]
+    async fn test_a_sorted_page_is_cut_from_every_match() {
+        let repo = GatInMemoryStreamRepository::new();
+        for streams in [2, 0, 3, 1] {
+            let session = active_session();
+            let id = session.id();
+            repo.save_session(session).await.unwrap();
+            for _ in 0..streams {
+                new_stream(&repo, id).await.unwrap();
+            }
+        }
+        let pagination = SessionPagination::new(1, 2)
+            .unwrap()
+            .with_sort(SessionSortField::StreamCount, SortOrder::Descending);
+
+        let page = repo
+            .find_sessions_by_criteria(SessionQueryCriteria::new(OwnerFilter::Any), pagination)
+            .await
+            .unwrap();
+
+        let counts: Vec<_> = page.sessions.iter().map(|s| s.streams().len()).collect();
+        assert_eq!(counts, [2, 1]);
+        assert_eq!((page.total_count, page.has_more), (4, true));
+    }
+
+    /// Without a permit only a document planned inline can be delivered.
+    #[tokio::test(start_paused = true)]
+    async fn test_only_a_large_document_waits_for_a_delivery_permit() {
+        for (items, inline) in [(10, true), (2_000, false)] {
+            let mut repo = GatInMemoryStreamRepository::new();
+            repo.delivery_permits = Arc::new(Semaphore::new(0));
+            let session = active_session();
+            let id = session.id();
+            repo.save_session(session).await.unwrap();
+            let data = JsonData::array(vec![JsonData::integer(1); items]);
+            let (stream_id, _) = repo
+                .create_stream_atomic(id, data.into(), None)
+                .await
+                .unwrap();
+            repo.start_stream_atomic(id, stream_id).await.unwrap();
+
+            let delivery = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                repo.begin_stream_delivery_atomic(
+                    id,
+                    stream_id,
+                    Priority::BACKGROUND,
+                    NonZeroUsize::MIN,
+                ),
+            )
+            .await;
+
+            assert_eq!(delivery.is_ok(), inline, "{items} items");
+
+            if !inline {
+                // The dropped attempt left no claim behind.
+                repo.delivery_permits = offload::default_permits();
+                let retried = repo
+                    .begin_stream_delivery_atomic(
+                        id,
+                        stream_id,
+                        Priority::BACKGROUND,
+                        NonZeroUsize::MIN,
+                    )
+                    .await;
+                assert!(retried.is_ok(), "{retried:?}");
+            }
+        }
     }
 }

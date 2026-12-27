@@ -56,7 +56,8 @@ The project rule is that a benchmark regression above 10% is a P1. Nothing enfor
 
 ## Open follow-ups
 
-- The gated subset is `gungraun_parser` only. Its benches measure `serde_json` and `sonic-rs` parsing, not PJS code, so the gate catches dependency and toolchain-library regressions. The planner, frame serialization and `client_apply_patches` of item 5 are not ported.
+- Item 5 is ported (#981): `gungraun_pjs` (priority analysis, patch planning, frame serialization) and `gungraun_client` (patch application), next to `gungraun_parser`. Every benchmark of the base must be compared.
+- Callgrind function toggling is unreliable on aarch64: a local run there counts only a fraction of a benchmark. Reproduce the gate on x86_64.
 
 ## See also
 

@@ -47,7 +47,6 @@ See spec Scope callout; constructors: `SecurityConfig::{default, high_throughput
 |---|---|---|---|
 | `SecurityConfig::validate` | none | `Ok` iff depth in 1..=512, session id bounds ordered, ten size fields > 0 | other fields unchecked (#614) |
 | `Validate::validated` | none | `Validated` holds a config that passed `validate` | sealed |
-| `SecurityValidator::validate_json_depth_bytes` | none | `Err` iff structural depth exceeds `max_depth` | O(n) bytes, no allocation |
 | `MaxDepth::new` | | value in 1..=512 | |
 
 ## Testing strategy

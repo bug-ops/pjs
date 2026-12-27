@@ -46,6 +46,11 @@ Accepted by explicit maintainer decision. Implemented in the issue batch #807 (P
 
 - Contributors and CI build with the same stable compiler; no dependence on a nightly that can regress or disappear.
 - Two version bump points: `channel` in `rust-toolchain.toml` and `NIGHTLY_TOOLCHAIN` in `ci.yml`.
+
+## Amendment 2026-12-27 (#1012, #978)
+
+- The default toolchain is `1.101.0`, no longer the `pjson-rs` MSRV; the `msrv` job checks 1.100.0 for `pjson-rs` and 1.89.0 for the other two crates.
+- `setup-rust` installs only toolchains whose channel manifest digest it pins, so each bump also adds a pin ([[078-ci-pipeline/spec]] FR-012).
 - Constitution sections II and VIII are amended accordingly (see its Amendments).
 
 ## See Also

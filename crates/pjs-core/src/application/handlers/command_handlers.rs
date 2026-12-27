@@ -1,7 +1,10 @@
 //! Command handlers implementing business use cases
 
 use crate::{
-    application::{ApplicationError, ApplicationResult, commands::*, handlers::CommandHandlerGat},
+    application::{
+        ApplicationError, ApplicationResult, commands::*, handlers::CommandHandlerGat,
+        lookup_error, offload,
+    },
     domain::{
         DomainError,
         aggregates::{
@@ -9,15 +12,17 @@ use crate::{
             delivery::DELIVERY_WALL_LIMIT,
         },
         config::limits::MAX_FRAMES_PER_REQUEST,
-        entities::{Frame, SourceDocument},
+        entities::{Frame, SourceDocument, stream::StreamConfig},
         events::DomainEvent,
         ports::{DictionaryStore, EventPublisherGat, FrameStoreGat, StreamRepositoryGat},
         value_objects::{Priority, SessionId, StreamId},
     },
 };
+use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 /// Handler for session management commands.
 ///
@@ -35,6 +40,8 @@ where
     event_publisher: Arc<P>,
     dictionary_store: Arc<dyn DictionaryStore>,
     frame_store: Arc<F>,
+    /// Bounds the source documents traversed on the blocking pool.
+    document_permits: Arc<Semaphore>,
 }
 
 impl<R, P, F> std::fmt::Debug for SessionCommandHandler<R, P, F>
@@ -61,6 +68,7 @@ where
             event_publisher: self.event_publisher.clone(),
             dictionary_store: self.dictionary_store.clone(),
             frame_store: self.frame_store.clone(),
+            document_permits: self.document_permits.clone(),
         }
     }
 }
@@ -86,6 +94,7 @@ where
             event_publisher,
             dictionary_store,
             frame_store,
+            document_permits: offload::default_permits(),
         }
     }
 
@@ -166,15 +175,7 @@ where
             .repository
             .begin_stream_delivery_atomic(session_id, stream_id, priority_threshold, max_frames)
             .await
-            .map_err(|e| match e {
-                DomainError::SessionNotFound(_) => {
-                    ApplicationError::NotFound(format!("Session {session_id} not found"))
-                }
-                DomainError::StreamNotFound(_) => {
-                    ApplicationError::NotFound(format!("Stream {stream_id} not found"))
-                }
-                other => ApplicationError::Domain(other),
-            })?;
+            .map_err(lookup_error(session_id, Some(stream_id)))?;
 
         let mut stored = self.frame_store.delete_frames_for_stream(stream_id).await;
         if stored.is_ok() {
@@ -377,10 +378,74 @@ where
         }
     }
 
-    async fn create_stream(&self, command: CreateStreamCommand) -> ApplicationResult<StreamId> {
-        let session_id = command.session_id.into();
-        // Traversed here, outside the repository's locks.
-        let document = SourceDocument::from(command.source_data);
+    /// Create a stream from an encoded request of `encoded_len` bytes that
+    /// `read` decodes into the command.
+    ///
+    /// A large request is decoded and measured in one job on the blocking pool
+    /// under one of the handler's document permits, and the permit is held until
+    /// the stream is stored: the number of decoded documents waiting at once
+    /// does not grow with the number of callers, which a transport that decodes
+    /// first and then handles a [`CreateStreamCommand`] cannot promise. Dropping
+    /// the future while it waits for a permit discards the request; afterwards
+    /// the creation finishes on its own.
+    ///
+    /// The inner error is the one `read` returned.
+    ///
+    /// # Errors
+    ///
+    /// Those of handling a [`CreateStreamCommand`].
+    #[cfg(feature = "http-server")]
+    pub(crate) async fn create_stream_encoded<E, D>(
+        &self,
+        encoded_len: usize,
+        read: D,
+    ) -> ApplicationResult<Result<StreamId, E>>
+    where
+        E: Send + 'static,
+        D: FnOnce() -> Result<CreateStreamCommand, E> + Send + 'static,
+    {
+        let large = encoded_len > offload::INLINE_DOCUMENT_MAX_COST;
+        self.create_stream_read_by(large, read).await
+    }
+
+    async fn create_stream_read_by<E, D>(
+        &self,
+        large: bool,
+        read: D,
+    ) -> ApplicationResult<Result<StreamId, E>>
+    where
+        E: Send + 'static,
+        D: FnOnce() -> Result<CreateStreamCommand, E> + Send + 'static,
+    {
+        // Waited for by the caller's own future, so a dropped caller leaves
+        // nothing queued behind it.
+        let permit = offload::permit_for(&self.document_permits, large).await;
+        // A dropped caller must not orphan the frames of a stream retired to
+        // make room.
+        self.run_detached(|handler| async move {
+            let (read, permit) =
+                offload::run_permitted(permit, move || read().map(MeasuredStream::try_from)).await;
+            match read {
+                Ok(stream) => {
+                    let stream_id = handler.store_stream(stream?, permit).await?;
+                    Ok(Ok(stream_id))
+                }
+                Err(rejected) => Ok(Err(rejected)),
+            }
+        })
+        .await
+    }
+
+    async fn store_stream(
+        &self,
+        stream: MeasuredStream,
+        permit: Option<OwnedSemaphorePermit>,
+    ) -> ApplicationResult<StreamId> {
+        let MeasuredStream {
+            session_id,
+            document,
+            config,
+        } = stream;
 
         // Atomic per-session read-modify-write (#457): a plain load +
         // mutate + save cycle can race under a concurrent mutation of
@@ -388,21 +453,18 @@ where
         // side's update to SessionStats.
         let mut created = self
             .repository
-            .create_stream_atomic(session_id, document.clone(), command.config.clone())
+            .create_stream_atomic(session_id, document.clone(), config.clone())
             .await;
         if matches!(created, Err(DomainError::ResourceExhausted(_))) {
             self.evict_ended_sessions(Duration::ZERO).await?;
             created = self
                 .repository
-                .create_stream_atomic(session_id, document, command.config)
+                .create_stream_atomic(session_id, document, config)
                 .await;
         }
-        let (stream_id, events) = created.map_err(|e| match e {
-            crate::domain::DomainError::SessionNotFound(_) => {
-                ApplicationError::NotFound(format!("Session {} not found", command.session_id))
-            }
-            other => ApplicationError::Domain(other),
-        })?;
+        // The document is stored or dropped by now.
+        drop(permit);
+        let (stream_id, events) = created.map_err(lookup_error(session_id, None))?;
 
         self.dispatch_events(events).await?;
 
@@ -422,6 +484,27 @@ where
             self.evict_dictionary(session.session_id).await;
         }
         Ok(evicted.len())
+    }
+}
+
+/// A validated stream creation whose document has been measured.
+struct MeasuredStream {
+    session_id: SessionId,
+    document: SourceDocument,
+    config: Option<StreamConfig>,
+}
+
+impl TryFrom<CreateStreamCommand> for MeasuredStream {
+    type Error = ApplicationError;
+
+    fn try_from(command: CreateStreamCommand) -> ApplicationResult<Self> {
+        CommandValidator::validate_create_stream(&command)
+            .map_err(|errors| ApplicationError::Validation(errors.join("; ")))?;
+        Ok(Self {
+            session_id: command.session_id.into(),
+            document: SourceDocument::from(command.source_data),
+            config: command.config,
+        })
     }
 }
 
@@ -459,13 +542,11 @@ where
     type Response = StreamId;
 
     async fn handle(&self, command: CreateStreamCommand) -> ApplicationResult<Self::Response> {
-        CommandValidator::validate_create_stream(&command)
-            .map_err(|errors| ApplicationError::Validation(errors.join("; ")))?;
-
-        // A dropped caller must not orphan the frames of a stream retired to
-        // make room.
-        self.run_detached(|handler| async move { handler.create_stream(command).await })
-            .await
+        let large = offload::is_large(&command.source_data);
+        let Ok(stream_id) = self
+            .create_stream_read_by(large, move || Ok::<_, Infallible>(command))
+            .await?;
+        Ok(stream_id)
     }
 }
 
@@ -479,45 +560,12 @@ where
 
     async fn handle(&self, command: StartStreamCommand) -> ApplicationResult<Self::Response> {
         // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
+        let (session_id, stream_id) = (command.session_id.into(), command.stream_id.into());
         let events = self
             .repository
-            .start_stream_atomic(command.session_id.into(), command.stream_id.into())
+            .start_stream_atomic(session_id, stream_id)
             .await
-            .map_err(|e| match e {
-                crate::domain::DomainError::SessionNotFound(_) => {
-                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
-                }
-                other => ApplicationError::Domain(other),
-            })?;
-
-        self.dispatch_events(events).await?;
-
-        Ok(())
-    }
-}
-
-impl<R, P, F> CommandHandlerGat<CompleteStreamCommand> for SessionCommandHandler<R, P, F>
-where
-    R: StreamRepositoryGat + Send + Sync,
-    P: EventPublisherGat + Send + Sync,
-    F: FrameStoreGat + Send + Sync,
-{
-    type Response = ();
-
-    async fn handle(&self, command: CompleteStreamCommand) -> ApplicationResult<Self::Response> {
-        // Atomic per-session read-modify-write (#457): a plain load +
-        // mutate + save cycle can race under concurrent completions for
-        // the same session and silently drop one update to SessionStats.
-        let events = self
-            .repository
-            .complete_stream_atomic(command.session_id.into(), command.stream_id.into())
-            .await
-            .map_err(|e| match e {
-                crate::domain::DomainError::SessionNotFound(_) => {
-                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
-                }
-                other => ApplicationError::Domain(other),
-            })?;
+            .map_err(lookup_error(session_id, Some(stream_id)))?;
 
         self.dispatch_events(events).await?;
 
@@ -535,19 +583,12 @@ where
 
     async fn handle(&self, command: CancelStreamCommand) -> ApplicationResult<Self::Response> {
         // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
+        let (session_id, stream_id) = (command.session_id.into(), command.stream_id.into());
         let events = self
             .repository
-            .cancel_stream_atomic(command.session_id.into(), command.stream_id.into())
+            .cancel_stream_atomic(session_id, stream_id)
             .await
-            .map_err(|e| match e {
-                crate::domain::DomainError::SessionNotFound(_) => {
-                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
-                }
-                crate::domain::DomainError::StreamNotFound(_) => {
-                    ApplicationError::NotFound(format!("Stream {} not found", command.stream_id))
-                }
-                other => ApplicationError::Domain(other),
-            })?;
+            .map_err(lookup_error(session_id, Some(stream_id)))?;
 
         self.dispatch_events(events).await?;
 
@@ -606,18 +647,13 @@ where
 
     async fn handle(&self, command: CloseSessionCommand) -> ApplicationResult<Self::Response> {
         // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
+        let session_id = command.session_id.into();
         let events = self
             .repository
-            .close_session_atomic(command.session_id.into())
+            .close_session_atomic(session_id)
             .await
-            .map_err(|e| match e {
-                crate::domain::DomainError::SessionNotFound(_) => {
-                    ApplicationError::NotFound(format!("Session {} not found", command.session_id))
-                }
-                other => ApplicationError::Domain(other),
-            })?;
+            .map_err(lookup_error(session_id, None))?;
 
-        let session_id = command.session_id.into();
         self.delete_session_frames(session_id).await;
         self.evict_dictionary(session_id).await;
 
@@ -854,8 +890,9 @@ mod tests {
         let repository = Arc::new(MockRepository::new());
         let mut session = StreamSession::new(SessionConfig::default());
         session.activate().unwrap();
-        // Charged for 30 MiB each; the memory is reserved and never touched.
-        let large = || JsonData::String(String::with_capacity(30 << 20));
+        // Charged for 120 MiB each while unfinished and 60 MiB once finished; the
+        // memory is reserved and never touched.
+        let large = || JsonData::String(String::with_capacity(60 << 20));
         for _ in 0..3 {
             let stream_id = session.create_stream(large()).unwrap();
             session.start_stream(stream_id).unwrap();
@@ -1378,101 +1415,48 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_complete_stream_command() {
+    async fn test_starting_an_unknown_stream_is_not_found() {
         let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(NoopEventPublisher);
-        let handler = SessionCommandHandler::new(
-            repository.clone(),
-            event_publisher,
-            Arc::new(NoopDictionaryStore),
-            Arc::new(InMemoryFrameStore::new()),
-        );
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        let session_id = session.id();
+        repository.add_session(session);
+        let handler = handler_over(repository, Arc::new(InMemoryFrameStore::new()));
 
-        // Create session, stream, and start it
-        let session_id = handler
-            .handle(CreateSessionCommand {
-                owner: Default::default(),
-                config: SessionConfig::default(),
-                client: ClientInfo::default(),
-            })
-            .await
-            .unwrap();
-
-        let stream_id = handler
-            .handle(CreateStreamCommand {
-                session_id: session_id.into(),
-                source_data: serde_json::json!({"test": "data"}).into(),
-                config: None,
-            })
-            .await
-            .unwrap();
-
-        handler
+        let result = handler
             .handle(StartStreamCommand {
                 session_id: session_id.into(),
-                stream_id: stream_id.into(),
+                stream_id: StreamId::new().into(),
             })
-            .await
-            .unwrap();
+            .await;
 
-        // Complete the stream
-        let complete_stream_cmd = CompleteStreamCommand {
-            session_id: session_id.into(),
-            stream_id: stream_id.into(),
-            checksum: Some("abc123".to_string()),
-        };
-
-        let result = handler.handle(complete_stream_cmd).await;
-        assert!(result.is_ok());
+        assert_matches!(result, Err(ApplicationError::NotFound(_)));
     }
 
-    #[tokio::test]
-    async fn test_complete_stream_without_checksum() {
-        let repository = Arc::new(MockRepository::new());
-        let event_publisher = Arc::new(NoopEventPublisher);
-        let handler = SessionCommandHandler::new(
-            repository.clone(),
-            event_publisher,
-            Arc::new(NoopDictionaryStore),
-            Arc::new(InMemoryFrameStore::new()),
-        );
+    /// Without a permit only a document measured inline can be created.
+    #[tokio::test(start_paused = true)]
+    async fn test_only_a_large_document_waits_for_a_document_permit() {
+        for (items, inline) in [(10, true), (2_000, false)] {
+            let repository = Arc::new(MockRepository::new());
+            let mut session = StreamSession::new(SessionConfig::default());
+            session.activate().unwrap();
+            let session_id = session.id();
+            repository.add_session(session);
+            let mut handler = handler_over(repository, Arc::new(InMemoryFrameStore::new()));
+            handler.document_permits = Arc::new(tokio::sync::Semaphore::new(0));
 
-        // Create and start stream
-        let session_id = handler
-            .handle(CreateSessionCommand {
-                owner: Default::default(),
-                config: SessionConfig::default(),
-                client: ClientInfo::default(),
-            })
-            .await
-            .unwrap();
+            let created = tokio::time::timeout(
+                Duration::from_secs(1),
+                handler.handle(CreateStreamCommand {
+                    session_id: session_id.into(),
+                    source_data: JsonData::array(vec![JsonData::integer(1); items]),
+                    config: None,
+                }),
+            )
+            .await;
 
-        let stream_id = handler
-            .handle(CreateStreamCommand {
-                session_id: session_id.into(),
-                source_data: serde_json::json!({"test": "data"}).into(),
-                config: None,
-            })
-            .await
-            .unwrap();
-
-        handler
-            .handle(StartStreamCommand {
-                session_id: session_id.into(),
-                stream_id: stream_id.into(),
-            })
-            .await
-            .unwrap();
-
-        // Complete without checksum
-        let complete_stream_cmd = CompleteStreamCommand {
-            session_id: session_id.into(),
-            stream_id: stream_id.into(),
-            checksum: None,
-        };
-
-        let result = handler.handle(complete_stream_cmd).await;
-        assert!(result.is_ok());
+            assert_eq!(created.is_ok(), inline, "{items} items");
+        }
     }
 
     #[tokio::test]

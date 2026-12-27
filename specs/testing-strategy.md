@@ -37,7 +37,7 @@ This document describes the test pyramid as it exists, the CI gates that enforce
 | Doctests | `cargo test --workspace --exclude pjs-wasm --doc` | every `# Examples` block on public API | yes: `doctest` job, 3 OS |
 | Formal | `formal/` (Lean 4 model, statements, proofs), `formal/Extracted/` (Aeneas refinement of `json_tree::set`), `crates/pjs-formal-tests` (differential tests of the Rust code against the model) | protocol core ([[082-protocol-core-formal-model/spec\|082]]) | yes: `formal-*` jobs on changes to the formal paths; nightly run in `formal.yml` |
 | Fuzz | `fuzz/` (separate workspace, `cargo-fuzz`): `parser_zero_copy`, `parser_partial`, `secure_decompress`, `streaming_decompressor`, `ws_message_decode`, `zstd_dict_codec`, `client_apply_patches`, `planner_round_trip`; committed seeds in `fuzz/seeds/<target>/` | untrusted-input boundaries | build + seed replay (`-runs=0`) gate; exploration is non-gating |
-| Benchmarks | `crates/pjs-bench` (`criterion`): `simple_throughput`, `zero_copy_bench`, `serde_overhead_bench`, `gat_query_benchmarks`, `http_streaming` | perf-critical paths | only `gungraun_parser`, in `bench-instructions`; the Criterion benches are manual (continuous-improvement cycle) |
+| Benchmarks | `crates/pjs-bench` (`criterion`): `simple_throughput`, `zero_copy_bench`, `serde_overhead_bench`, `gat_query_benchmarks`, `http_streaming` | perf-critical paths | only the `gungraun_*` targets, in `bench-instructions`; the Criterion benches are manual (continuous-improvement cycle) |
 | WASM native | `crates/pjs-wasm/tests/priority_parity.rs`, `streaming_comprehensive.rs` (plain `#[test]`) | WASM crate logic on the host | yes: `wasm-native-tests` job |
 | WASM in-runtime | `#[wasm_bindgen_test]` modules and `pjs-wasm/tests` | Node runtime behaviour | yes (`wasm-bindgen-tests`; locally `wasm-pack test --node crates/pjs-wasm`) |
 | WASM artefact | `wasm-build` (web, nodejs, bundler), `wasm-bundle-size`, `wasm-node-example`, `wasm-types-drift`, `wasm-package-validation` | published package shape | yes |
@@ -66,7 +66,7 @@ Triggers: push and pull request on `main`/`develop`, `merge_group`, weekly sched
 | 2 | `docs` | `cargo doc --no-deps --all-features -p pjson-rs -p pjson-rs-domain` with `--deny rustdoc::broken_intra_doc_links --deny rustdoc::private_intra_doc_links --deny rustdoc::redundant_explicit_links` |
 | 2 | `wasm-native-tests` | `cargo nextest run -p pjs-wasm --tests --no-fail-fast` |
 | 2 | `coverage` | `cargo llvm-cov nextest --all-features --all-targets --workspace --exclude pjs-demo`, uploads `lcov.info` to Codecov (`fail_ci_if_error: false`); the test run itself must pass |
-| 2 | `bench-instructions` | pull requests: `gungraun_parser` instruction counts against the base commit, limit +5% ([[decisions/adr-002-instruction-count-bench-gate]]) |
+| 2 | `bench-instructions` | pull requests: `gungraun_*` instruction counts against the base commit, limit +5% ([[decisions/adr-002-instruction-count-bench-gate]]) |
 | formal | `formal-build`, `formal-test`, `formal-verify`, `formal-diff` | proof gate and its tamper tests; 2048 differential cases on pull requests and merge queue ([[078-ci-pipeline/spec]]) |
 | formal | `formal-extract`, `formal-extract-test`, `formal-extract-verify` | extraction of `json_tree::set` and verification of its refinement proof |
 | 3 | `wasm-build` | `wasm-pack build --release` for `web`, `nodejs`, `bundler` |
@@ -108,7 +108,7 @@ Allocator variants are tested separately (`--features mimalloc`); `jemalloc` no 
 1. Integration tests (`crates/*/tests/`) run on Linux in the `coverage` job (`--all-targets`, all features, system allocator; `pjs-demo` excluded, so no Linux PR job runs its tests), on macOS and Windows in the `system` legs of `test` (workspace-unified default features), in `wasm-native-tests` (for `pjs-wasm`) and in `release.yml`. No leg runs them with `mimalloc` outside Linux or with pure default features.
 2. `wasm_bindgen_test` tests (28) are not executed anywhere in CI; the `wasm-build` job only builds.
 3. Per-feature build matrix: the `feature-matrix` job runs `cargo hack check --each-feature --keep-going` on `pjson-rs` and `pjson-rs-domain` (#615), and the `msrv` job checks `pjson-rs-domain` and `pjs-wasm` on 1.89 (#608).
-4. Criterion benchmarks are never run or compared in CI (only the `gungraun_parser` instruction counts are); the quiet-machine A/B procedure with explicit `--bench <name>` flags is documented in `crates/pjs-bench/README.md` (#619).
+4. Criterion benchmarks are never run or compared in CI (only the `gungraun_*` instruction counts are); the quiet-machine A/B procedure with explicit `--bench <name>` flags is documented in `crates/pjs-bench/README.md` (#619).
 5. `cargo audit` is not run in CI (deny advisories and OSV cover advisories); `security-*` jobs do not run on plain pushes.
 6. Fuzz targets do not cover `ByteCodec::ZstdDict` (TODO in `fuzz/fuzz_targets/secure_decompress.rs`).
 7. Windows leg compiles the `mimalloc` variant like the others, but the CI comment says Windows skips it (stale comment, no exclusion in the matrix).

@@ -6,32 +6,20 @@
 
 use criterion::{Criterion, Throughput, criterion_group, criterion_main};
 use pjson_rs::PriorityStreamer;
-use serde_json::{Map, Value, json};
 use std::hint::black_box;
+
+#[path = "common/documents.rs"]
+mod documents;
+use documents::{deep_document, wide_document};
 
 const WIDE_LEAVES: usize = 10_000;
 const DEEP_LEVELS: usize = 64;
-
-fn wide_document() -> Value {
-    Value::Object(
-        (0..WIDE_LEAVES)
-            .map(|i| (format!("field_{i}"), json!(i)))
-            .collect::<Map<_, _>>(),
-    )
-}
-
-fn deep_document() -> Value {
-    (0..DEEP_LEVELS).fold(
-        json!({"id": 1, "name": "leaf"}),
-        |inner, level| json!({"level": level, "id": level, "child": inner}),
-    )
-}
 
 fn bench_analyze(c: &mut Criterion) {
     let streamer = PriorityStreamer::new();
     let mut group = c.benchmark_group("priority_streamer_analyze");
 
-    let wide = wide_document();
+    let wide = wide_document(WIDE_LEAVES);
     group.throughput(Throughput::Elements(WIDE_LEAVES as u64));
     group.bench_function("wide", |b| {
         b.iter(|| {
@@ -41,7 +29,7 @@ fn bench_analyze(c: &mut Criterion) {
         });
     });
 
-    let deep = deep_document();
+    let deep = deep_document(DEEP_LEVELS);
     group.throughput(Throughput::Elements(DEEP_LEVELS as u64));
     group.bench_function("deep", |b| {
         b.iter(|| {

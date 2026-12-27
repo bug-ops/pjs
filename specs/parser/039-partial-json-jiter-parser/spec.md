@@ -22,7 +22,7 @@ related:
   - "[[038-zero-copy-lazy-json-parser/spec]]"
   - "[[041-simd-features-and-global-allocator/spec]]"
   - "[[046-json-reconstruction/spec]]"
-verified: 2026-12-15
+verified: 2026-12-27
 ---
 
 # Spec 039: Partial JSON Parser (`partial-parse` feature)
@@ -49,7 +49,7 @@ Part of [[MOC-specs]]. Rules in [[constitution]]. Plan: [[039-partial-json-jiter
 
 ### FR-039-001 Feature gate and dependency
 
-Where the `partial-parse` Cargo feature is enabled, `pjson-rs` shall compile `parser::partial` and re-export `JiterConfig`, `JiterPartialParser`, `ParseDiagnostic`, `PartialJsonParser`, `PartialParseResult`, `StreamingHint` from `pjson_rs::parser`. The feature is off by default and pulls `jiter` (workspace version `0.16`).
+Where the `partial-parse` Cargo feature is enabled, `pjson-rs` shall compile `parser::partial` and re-export `JiterConfig`, `JiterPartialParser`, `ParseDiagnostic`, `PartialJsonParser`, `PartialParseResult`, `StreamingHint` from `pjson_rs::parser`. The feature is off by default and pulls `jiter` (workspace version `0.21`).
 Code: `crates/pjs-core/Cargo.toml` (`partial-parse = ["dep:jiter"]`), `parser/mod.rs`.
 Status: done.
 
@@ -69,8 +69,10 @@ Status: done. Tests: `test_empty_input_returns_consumed_zero`, `test_lone_open_b
 ### FR-039-004 Truncation boundaries
 
 The parser shall tolerate truncation at: an open string (kept as `JsonData::String` with the bytes so far when `allow_trailing_strings`, else dropped), a `\u` escape cut mid-hex, a bare `-`, a partial keyword (`tr`, `nu`), and a key cut mid-string (the key is dropped).
-The parser shall return `Error::InvalidJson` for non-truncation syntax errors, which includes a number cut after `.` or `e` (`1.`, `1e`): jiter reports `InvalidNumber`, which the walker treats as a hard error.
-Code: `walk_string`, `walk_number`, `is_partial_tolerated`. Tests: `test_boundary_a..e_*`.
+A number cut after `.` or `e` (`1.`, `1e`) is truncation as well and is dropped.
+The parser shall return `Error::InvalidJson` for non-truncation syntax errors. A missing or wrong delimiter (`[1 2]`, `{"a":1;`, `[1,2}`) is such an error: only jiter's `EofWhileParsing*` errors count as truncation (#1006).
+When a closed string contains an incomplete UTF-8 sequence, the parser shall return `Error::InvalidJson`; the sequence is dropped only when the input ends inside the string (#1007).
+Code: `walk_string`, `walk_number`, `is_partial_tolerated`. Tests: `test_boundary_a..e_*`, `test_missing_or_wrong_delimiter_is_invalid_json`, `test_closed_string_with_incomplete_utf8_is_invalid_json`, `test_every_prefix_of_valid_documents_is_tolerated`.
 Status: done.
 
 ### FR-039-005 Bounds
@@ -107,7 +109,7 @@ Status: done.
 
 ## Non-Functional Requirements
 
-- NFR-SEC-039-001: `consumed <= input.len()` for every input. Evidence: `Tokens::index()` clamps to input length; unit tests `test_every_prefix_of_sample_documents_respects_consumed_bound`, `test_short_inputs_over_structural_alphabet_never_panic_or_overrun`; fuzz target `fuzz/fuzz_targets/parser_partial.rs` asserts it.
+- NFR-SEC-039-001: `consumed <= input.len()` for every input. Evidence: `jiter` 0.21 keeps its cursor within the input; unit tests `test_every_prefix_of_sample_documents_respects_consumed_bound`, `test_short_inputs_over_structural_alphabet_never_panic_or_overrun`; fuzz target `fuzz/fuzz_targets/parser_partial.rs` asserts it.
 - NFR-SEC-039-002: input size and depth bounded (FR-039-005).
 - NFR-PERF-039-001: none defined. Each call is O(n) over the whole buffer plus one extra traversal when hints are on; no incremental state.
 
@@ -131,7 +133,9 @@ Status: done.
 | `{"a":1,"b":[2,3` | `Ok`, `{a:1,b:[2,3]}`, incomplete, `consumed = 15` |
 | `42  ` | `Ok`, complete, `consumed = 4` |
 | `}` or malformed escape | `Err(Error::InvalidJson)` |
-| `1.`, `1e` | `Err(Error::InvalidJson)` |
+| `1.`, `1e` | `Ok`, `consumed = 0`, incomplete |
+| `[1 2]`, `{"a":1;`, `[1,2}` | `Err(Error::InvalidJson)` |
+| closed string ending in an incomplete UTF-8 sequence | `Err(Error::InvalidJson)` |
 | length > `max_input_size` | `Err(Error::LimitExceeded{InputSize})` |
 | depth >= `max_depth` | `Err(Error::InvalidJson)` (recursion limit) |
 | integer in `i64::MAX+1 ..= u64::MAX` | `LargeUnsigned` |

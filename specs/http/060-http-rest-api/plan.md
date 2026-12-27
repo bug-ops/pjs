@@ -44,7 +44,7 @@ flowchart LR
 
 ## Public API surface
 
-`infrastructure::http` re-exports: `create_pjs_router`, `create_pjs_router_with_config`, `create_pjs_router_with_rate_limit`, `create_pjs_router_with_rate_limit_and_config`, `create_pjs_router_with_auth`, `create_pjs_router_with_rate_limit_and_auth` (last two `http-server`), `PjsAppState`, `HttpServerConfig`, `PjsError`, `CreateSessionRequest`, `CreateSessionResponse`, `StartStreamRequest`, `StreamParams`.
+`infrastructure::http` re-exports: `create_pjs_router`, `create_pjs_router_with_config`, `create_pjs_router_with_rate_limit`, `create_pjs_router_with_rate_limit_and_config`, `create_pjs_router_with_auth`, `create_pjs_router_with_rate_limit_and_auth` (last two `http-server`), `PjsAppState`, `HttpServerConfig`, `PjsError`, `CreateSessionRequest`, `CreateSessionResponse`, `StartStreamRequest`.
 
 ## Contracts
 

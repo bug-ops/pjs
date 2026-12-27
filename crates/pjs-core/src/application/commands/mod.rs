@@ -55,17 +55,6 @@ pub struct GenerateFramesCommand {
     pub max_frames: std::num::NonZeroUsize,
 }
 
-/// Complete a stream successfully
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompleteStreamCommand {
-    /// Identifier of the parent session.
-    pub session_id: SessionIdDto,
-    /// Identifier of the stream being completed.
-    pub stream_id: StreamIdDto,
-    /// Optional payload checksum used to verify integrity.
-    pub checksum: Option<String>,
-}
-
 /// Cancel an active stream, releasing its slot
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CancelStreamCommand {

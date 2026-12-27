@@ -7,6 +7,7 @@
 
 import {
   DeepReadonly,
+  isMissingValue,
   JsonValue,
   MAX_PATCH_PATH_DEPTH,
   PatchFrame,
@@ -54,9 +55,10 @@ export class JsonReconstructor {
   }
 
   /**
-   * Apply a patch frame to the current state. A patch counted in
-   * `skippedPatches` leaves the state unchanged, and only `set` creates missing
-   * parent objects. A patch whose path length plus value depth exceeds
+   * Apply a patch frame to the current state. The state takes copies of the
+   * patch values, so later patches leave the frame unchanged. A patch counted in
+   * `skippedPatches` leaves the state unchanged, `set` and `append` without a
+   * value are skipped, and only `set` creates missing parent objects. A patch whose path length plus value depth exceeds
    * `MAX_PATCH_PATH_DEPTH` is skipped, so one deep patch cannot build an
    * arbitrarily deep state.
    */
@@ -85,13 +87,18 @@ export class JsonReconstructor {
 
     for (const patch of patches) {
       const parsed = typeof patch.path === 'string' ? tokenizeJsonPath(patch.path) : null;
-      if (parsed === null || !parsed.ok || exceedsPatchDepth(parsed.segments.length, patch.value)) {
+      if (
+        parsed === null || !parsed.ok ||
+        isMissingValue(patch.operation, patch.value) ||
+        exceedsPatchDepth(parsed.segments.length, patch.value)
+      ) {
         skipped++;
         continue;
       }
 
+      const value: unknown = this.deepClone(patch.value);
       if (parsed.segments.length === 0) {
-        if (this.applyRootPatch(patch.operation, patch.value)) {
+        if (this.applyRootPatch(patch.operation, value)) {
           applied++;
           this.patchesApplied++;
         } else {
@@ -103,19 +110,19 @@ export class JsonReconstructor {
       try {
         switch (patch.operation) {
           case 'set':
-            this.setPatchValue(parsed.segments, patch.value);
+            this.setPatchValue(parsed.segments, value);
             break;
           case 'append':
-            this.appendPatchValue(parsed.segments, patch.value);
+            this.appendPatchValue(parsed.segments, value);
             break;
           case 'merge':
-            this.mergePatchValue(parsed.segments, patch.value);
+            this.mergePatchValue(parsed.segments, value);
             break;
           case 'delete':
             this.deletePatchValue(parsed.segments);
             break;
           case 'append_str':
-            this.appendStrPatchValue(parsed.segments, patch.value);
+            this.appendStrPatchValue(parsed.segments, value);
             break;
           default:
             skipped++;
@@ -195,13 +202,11 @@ export class JsonReconstructor {
         this.state += value;
         return true;
       case 'set':
-        this.state = this.deepClone(value);
+        this.state = value;
         return true;
       case 'merge':
         if (!JsonReconstructor.isPlainObject(this.state) || !JsonReconstructor.isPlainObject(value)) return false;
-        for (const [key, entry] of Object.entries(value)) {
-          JsonReconstructor.defineOwn(this.state, key, this.deepClone(entry));
-        }
+        JsonReconstructor.mergeInto(this.state, value);
         return true;
       default:
         return false;
@@ -210,6 +215,13 @@ export class JsonReconstructor {
 
   private static isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
+  }
+
+  /** Shallow merge in place: its cost follows the size of `value`, not of `target`. */
+  private static mergeInto(target: Record<string, unknown>, value: Record<string, unknown>): void {
+    for (const [key, entry] of Object.entries(value)) {
+      JsonReconstructor.defineOwn(target, key, entry);
+    }
   }
 
   // Path resolution helpers
@@ -288,7 +300,7 @@ export class JsonReconstructor {
     if (!JsonReconstructor.isPlainObject(existing) || !JsonReconstructor.isPlainObject(value)) {
       throw new Error('merge target is not an object');
     }
-    JsonReconstructor.defineOwn(parent, key, { ...existing, ...value });
+    JsonReconstructor.mergeInto(existing, value);
   }
 
   private deletePatchValue(segments: readonly JsonPathSegment[]): void {

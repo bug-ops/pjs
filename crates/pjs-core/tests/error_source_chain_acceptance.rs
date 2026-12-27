@@ -22,7 +22,6 @@ use std::error::Error as StdError;
 use pjson_rs::Error;
 use pjson_rs::compression::secure::{ByteCodec, SecureCompressor};
 use pjson_rs::domain::SessionId;
-use pjson_rs::error::SessionIdViolation;
 use pjson_rs::infrastructure::websocket::{CreateSessionError, PjsWebSocketClient};
 use pjson_rs::parser::partial::{JiterConfig, JiterPartialParser, PartialJsonParser};
 use pjson_rs::security::{CompressionBombError, SecurityValidator};
@@ -187,33 +186,6 @@ fn test_validate_object_keys_over_limit_is_limit_exceeded() {
     assert_eq!(usize::try_from(actual).unwrap(), 10_001);
     assert_eq!(usize::try_from(max).unwrap(), 10_000);
     assert_eq!(error.category(), "security");
-}
-
-#[test]
-fn test_validate_session_id_violations_are_typed() {
-    let validator = SecurityValidator::default();
-
-    let short = validator.validate_session_id("short").expect_err("5 < 8");
-    let long = validator
-        .validate_session_id(&"a".repeat(129))
-        .expect_err("129 > 128");
-    let bad_char = validator
-        .validate_session_id("has space!")
-        .expect_err("space is not allowed");
-
-    assert_matches!(
-        short,
-        Error::InvalidSessionId(SessionIdViolation::TooShort { len: 5, min: 8 })
-    );
-    assert_matches!(
-        long,
-        Error::InvalidSessionId(SessionIdViolation::TooLong { len: 129, max: 128 })
-    );
-    assert_matches!(
-        bad_char,
-        Error::InvalidSessionId(SessionIdViolation::InvalidCharacter)
-    );
-    assert_eq!(short.category(), "validation");
 }
 
 #[test]

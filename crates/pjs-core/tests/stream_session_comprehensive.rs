@@ -30,6 +30,7 @@ use pjson_rs::domain::{
 use proptest::prelude::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 // Test fixtures
 fn default_config() -> SessionConfig {
@@ -106,14 +107,15 @@ fn generate(
     threshold: Priority,
     max_patch_frames: usize,
 ) -> Vec<Frame> {
-    let plan = session.plan_stream_frames(stream_id, threshold).unwrap();
-    session
-        .commit_stream_frames(
-            stream_id,
-            plan,
+    let delivery = session
+        .claim_delivery(stream_id, Instant::now())
+        .unwrap()
+        .prepare(
+            threshold,
             std::num::NonZeroUsize::new(max_patch_frames).unwrap(),
         )
-        .unwrap()
+        .unwrap();
+    session.complete_delivery(delivery).unwrap()
 }
 
 #[test]
@@ -170,7 +172,6 @@ fn test_new_session_default_stats() {
     assert_eq!(stats.total_streams, 0);
     assert_eq!(stats.active_streams, 0);
     assert_eq!(stats.completed_streams, 0);
-    assert_eq!(stats.failed_streams, 0);
     assert_eq!(stats.total_frames, 0);
     assert_eq!(stats.total_bytes, 0);
     assert_eq!(stats.average_stream_duration_ms, 0.0);
@@ -420,55 +421,6 @@ fn test_complete_stream_generates_event() {
     assert!(has_stream_completed);
 }
 
-#[test]
-fn test_fail_stream_success() {
-    let mut session = StreamSession::new(default_config());
-    session.activate().unwrap();
-
-    let stream_id = session.create_stream(json_str("test", "data")).unwrap();
-    session.start_stream(stream_id).unwrap();
-
-    let result = session.fail_stream(stream_id, "test error".to_string());
-
-    assert!(result.is_ok());
-}
-
-#[test]
-fn test_fail_stream_updates_stats() {
-    let mut session = StreamSession::new(default_config());
-    session.activate().unwrap();
-
-    let stream_id = session.create_stream(json_str("test", "data")).unwrap();
-    session.start_stream(stream_id).unwrap();
-
-    assert_eq!(session.stats().active_streams, 1);
-    assert_eq!(session.stats().failed_streams, 0);
-
-    session.fail_stream(stream_id, "error".to_string()).unwrap();
-
-    assert_eq!(session.stats().active_streams, 0);
-    assert_eq!(session.stats().failed_streams, 1);
-}
-
-#[test]
-fn test_fail_stream_generates_event() {
-    let mut session = StreamSession::new(default_config());
-    session.activate().unwrap();
-    let stream_id = session.create_stream(json_str("test", "data")).unwrap();
-    session.start_stream(stream_id).unwrap();
-    session.take_events(); // Clear previous events
-
-    session
-        .fail_stream(stream_id, "test error".to_string())
-        .unwrap();
-
-    let events = session.pending_events();
-    let has_stream_failed = events
-        .iter()
-        .any(|e| matches!(e, DomainEvent::StreamFailed { .. }));
-    assert!(has_stream_failed);
-}
-
 // ============================================================================
 // Session Closure
 // ============================================================================
@@ -581,51 +533,6 @@ fn test_is_active_expired_session() {
     assert!(!session.is_active());
 }
 
-#[test]
-fn test_extend_timeout_success() {
-    let mut session = StreamSession::new(default_config());
-    session.activate().unwrap();
-
-    let initial_expires = session.expires_at();
-
-    let result = session.extend_timeout(SessionTimeout::try_from(1800u64).unwrap());
-
-    assert!(result.is_ok());
-    assert!(session.expires_at() > initial_expires);
-}
-
-#[test]
-fn test_extend_timeout_generates_event() {
-    let mut session = StreamSession::new(default_config());
-    session.activate().unwrap();
-    session.take_events(); // Clear previous events
-
-    session
-        .extend_timeout(SessionTimeout::try_from(1800u64).unwrap())
-        .unwrap();
-
-    let events = session.pending_events();
-    let has_extend_event = events
-        .iter()
-        .any(|e| matches!(e, DomainEvent::SessionTimeoutExtended { .. }));
-    assert!(has_extend_event);
-}
-
-#[test]
-fn test_extend_timeout_on_expired_fails() {
-    let config = custom_config(10, 1);
-    let clock = Arc::new(ManualTimeProvider::new());
-    let mut session = StreamSession::with_time_provider(config, clock.clone());
-    session.activate().unwrap();
-
-    clock.advance(jiff::SignedDuration::from_millis(1100));
-
-    let result = session.extend_timeout(SessionTimeout::try_from(1800u64).unwrap());
-
-    assert!(result.is_err());
-    assert_matches!(result.unwrap_err(), DomainError::InvalidStateTransition(_));
-}
-
 // ============================================================================
 // Event Management
 // ============================================================================
@@ -669,7 +576,6 @@ fn test_health_check_active_session() {
 
     assert!(health.is_healthy);
     assert_eq!(health.active_streams, 0);
-    assert_eq!(health.failed_streams, 0);
     assert!(!health.is_expired);
     assert!(health.uptime_seconds >= 0);
 }
@@ -782,7 +688,7 @@ fn test_stream_nonexistent() {
 // ============================================================================
 
 #[test]
-fn test_commit_stream_frames_updates_total_bytes() {
+fn test_delivery_updates_total_bytes() {
     let mut session = StreamSession::new(default_config());
     session.activate().unwrap();
 
@@ -815,7 +721,7 @@ fn test_commit_stream_frames_updates_total_bytes() {
 /// read `next_sequence` before any of them incremented it, so they all
 /// collided on the same value.
 #[test]
-fn test_commit_stream_frames_assigns_unique_increasing_sequences() {
+fn test_delivery_assigns_unique_increasing_sequences() {
     let mut session = StreamSession::new(default_config());
     session.activate().unwrap();
 
@@ -893,11 +799,10 @@ fn test_mixed_stream_outcomes() {
     session.start_stream(stream3).unwrap();
 
     session.complete_stream(stream1).unwrap();
-    session.fail_stream(stream2, "error".to_string()).unwrap();
+    session.cancel_stream(stream2).unwrap();
     session.complete_stream(stream3).unwrap();
 
     assert_eq!(session.stats().completed_streams, 2);
-    assert_eq!(session.stats().failed_streams, 1);
     assert_eq!(session.stats().active_streams, 0);
 }
 
@@ -955,8 +860,12 @@ proptest! {
                 Op::Create => ids.extend(session.create_stream(json_int("id", 1)).ok()),
                 Op::Start(i) => drop(pick(&ids, i).map(|id| session.start_stream(id))),
                 Op::Generate(i) => drop(pick(&ids, i).map(|id| {
-                    let plan = session.plan_stream_frames(id, Priority::BACKGROUND)?;
-                    session.commit_stream_frames(id, plan, std::num::NonZeroUsize::MIN)
+                    session
+                        .claim_delivery(id, Instant::now())
+                        .and_then(|claim| {
+                            claim.prepare(Priority::BACKGROUND, std::num::NonZeroUsize::MIN)
+                        })
+                        .map(|delivery| session.complete_delivery(delivery))
                 })),
                 Op::Cancel(i) => drop(pick(&ids, i).map(|id| session.cancel_stream(id))),
                 Op::Close => drop(session.close()),

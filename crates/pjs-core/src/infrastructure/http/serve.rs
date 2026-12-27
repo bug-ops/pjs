@@ -708,7 +708,14 @@ fn accept_rate_limit_key(ip: IpAddr) -> IpAddr {
 async fn accept_with_retry(listener: &TcpListener) -> (tokio::net::TcpStream, SocketAddr) {
     loop {
         match listener.accept().await {
-            Ok(accepted) => return accepted,
+            Ok((stream, peer_addr)) => {
+                // Nagle's algorithm would hold a small priority frame back until
+                // the previous segment is acknowledged.
+                if let Err(error) = stream.set_nodelay(true) {
+                    debug!(%peer_addr, %error, "failed to set TCP_NODELAY");
+                }
+                return (stream, peer_addr);
+            }
             Err(error) if is_connection_error(&error) => continue,
             Err(error) => {
                 error!(%error, "accept error, retrying after backoff");
@@ -744,6 +751,20 @@ mod tests {
         drop(state);
         tokio::task::yield_now().await;
         assert!(recorder.is_finished());
+    }
+
+    #[tokio::test]
+    async fn accepted_streams_have_nagle_disabled() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let address = listener.local_addr().unwrap();
+
+        let (client, (stream, _)) = tokio::join!(
+            tokio::net::TcpStream::connect(address),
+            accept_with_retry(&listener)
+        );
+        client.unwrap();
+
+        assert!(stream.nodelay().unwrap());
     }
 
     #[test]

@@ -835,6 +835,11 @@ impl PjsWebSocketClient {
             Host::Ipv6(ip) => TcpStream::connect((ip, port)).await,
         }
         .map_err(WsError::Io)?;
+        // Nagle's algorithm would hold a small message back until the previous
+        // segment is acknowledged.
+        if let Err(error) = socket.set_nodelay(true) {
+            debug!(%error, "failed to set TCP_NODELAY");
+        }
         let Some(config) = tls else {
             return Ok(MaybeTlsStream::Plain(socket));
         };
@@ -1345,6 +1350,17 @@ mod tests {
             .unwrap()
             .with_write_timeout(Duration::from_secs(3));
         assert_eq!(client.write_timeout, Duration::from_secs(3));
+    }
+
+    #[tokio::test]
+    async fn test_client_socket_has_nagle_disabled() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("ws://{}/ws", listener.local_addr().unwrap());
+        let client = PjsWebSocketClient::new(&url).unwrap();
+
+        let transport = client.connect_transport(None).await.unwrap();
+
+        assert_matches!(&transport, MaybeTlsStream::Plain(socket) if socket.nodelay().unwrap());
     }
 
     #[tokio::test]

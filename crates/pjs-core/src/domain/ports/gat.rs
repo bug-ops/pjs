@@ -22,7 +22,7 @@ use crate::gat_port;
 // Re-export supporting types for convenience
 pub use super::repositories::{
     EvictedSession, OwnerFilter, Pagination, PriorityDistribution, SessionPagination,
-    SessionQueryCriteria, SessionQueryResult, SessionSortField, SortOrder,
+    SessionQueryCriteria, SessionQueryResult, SessionSortField, SortOrder, SystemTotals,
 };
 
 // ============================================================================
@@ -48,7 +48,7 @@ gat_port! {
         /// reference to `session_id` for the duration of its own
         /// find-mutate-save cycle. Do not call this concurrently with any of
         /// the `*_atomic` methods (`create_stream_atomic`,
-        /// `start_stream_atomic`, `complete_stream_atomic`, `cancel_stream_atomic`,
+        /// `start_stream_atomic`, `cancel_stream_atomic`,
         /// `begin_stream_delivery_atomic`, `complete_stream_delivery_atomic`,
         /// `abandon_stream_delivery_atomic`, `close_session_atomic`) for the same `session_id`: those methods
         /// hold a per-session lock for their own mutation, but `save_session`
@@ -69,14 +69,15 @@ gat_port! {
         /// Unlike a `find_session` + mutate + `save_session` cycle, implementations
         /// must apply `StreamSession::create_stream_with_config` as a single atomic
         /// read-modify-write against the stored session, so that a concurrent
-        /// mutation of the *same* session (e.g. a `complete_stream_atomic` call
-        /// for a different stream) cannot race and silently drop this call's
+        /// mutation of the *same* session (e.g. a `complete_stream_delivery_atomic`
+        /// call for a different stream) cannot race and silently drop this call's
         /// update to `SessionStats` (see issue #457). The caller builds the
         /// [`SourceDocument`], so no lock is held while it is traversed.
         /// The returned events are
         /// *all* events pending on the session at the moment this call drains
-        /// them, not only the ones this call produced — see
-        /// [`Self::complete_stream_atomic`]'s doc for why. Returns
+        /// them, not only the ones this call produced: under concurrent callers
+        /// on the same session, one caller's drain can carry events another
+        /// caller's mutation added moments earlier. Returns
         /// `DomainError::SessionNotFound` if `session_id` does not exist,
         /// `DomainError::ResourceExhausted` if the repository has no room for a
         /// stream the session would accept (callers free room and retry on it,
@@ -102,29 +103,6 @@ gat_port! {
             stream_id: StreamId
         ) -> Vec<DomainEvent>;
 
-        /// Atomically complete `stream_id` within `session_id`, returning
-        /// every event currently pending on the session.
-        ///
-        /// Unlike a `find_session` + mutate + `save_session` cycle, implementations
-        /// must apply `StreamSession::complete_stream` as a single atomic
-        /// read-modify-write against the stored session, so that concurrent
-        /// completions for the *same* session cannot race and silently drop
-        /// one call's update to `SessionStats` (see issue #457). The returned
-        /// `Vec<DomainEvent>` is *all* events pending on the session at the
-        /// moment this call drains them (mirroring `save_and_publish`'s
-        /// existing save-then-drain behavior for the generic command path),
-        /// not only the `StreamCompleted` event this specific call produced —
-        /// under concurrent callers on the same session, one caller's drain
-        /// can carry events another caller's mutation added moments earlier.
-        /// Returns `DomainError::SessionNotFound` if `session_id` does not
-        /// exist, or whatever error `StreamSession::complete_stream` returns
-        /// (e.g. the stream does not exist or is not in a completable state).
-        async fn complete_stream_atomic(
-            &self,
-            session_id: SessionId,
-            stream_id: StreamId
-        ) -> Vec<DomainEvent>;
-
         /// Atomically cancel `stream_id` within `session_id`, returning every
         /// event currently pending on the session.
         ///
@@ -141,7 +119,9 @@ gat_port! {
         /// Claim the delivery of `stream_id` and prepare its frames, applying
         /// [`StreamSession::claim_delivery`] atomically and
         /// `DeliveryClaim::prepare` outside the lock. The claim is released
-        /// when preparing fails.
+        /// when preparing fails, and when the future is dropped before it
+        /// returns: an implementation that awaits after claiming must not
+        /// leave the stream claimed until the lease expires.
         ///
         /// Returns `DomainError::SessionNotFound` if `session_id` does not
         /// exist, or whatever error those methods return.
@@ -209,6 +189,14 @@ gat_port! {
         /// Every session matching `criteria`, unpaginated but bounded by the
         /// implementation's scan limits.
         async fn find_sessions(&self, criteria: SessionQueryCriteria) -> Vec<StreamSession>;
+
+        /// Sum the counters of the sessions `owner` admits, without copying
+        /// them.
+        ///
+        /// Implementations fold every session into [`SystemTotals::add`] and
+        /// set [`SystemTotals::scan_limit_reached`] when a scan bound left
+        /// sessions out.
+        async fn aggregate_stats(&self, owner: OwnerFilter) -> SystemTotals;
 
         /// Find sessions by criteria
         async fn find_sessions_by_criteria(

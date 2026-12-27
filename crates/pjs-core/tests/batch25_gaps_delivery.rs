@@ -25,8 +25,9 @@ use pjson_rs::domain::{
     },
     entities::{Frame, SourceDocument, stream::StreamConfig},
     ports::{
-        EvictedSession, FrameStoreGat, NoopDictionaryStore, SessionPagination,
-        SessionQueryCriteria, SessionQueryResult, StreamRepositoryGat, gat::FrameStorePage,
+        EvictedSession, FrameStoreGat, NoopDictionaryStore, OwnerFilter, SessionPagination,
+        SessionQueryCriteria, SessionQueryResult, StreamRepositoryGat, SystemTotals,
+        gat::FrameStorePage,
     },
     principal::Principal,
     value_objects::{Priority, SessionId, StreamId},
@@ -69,13 +70,6 @@ impl StreamRepositoryGat for ScriptedRepository {
         stream: StreamId,
     ) -> DomainResult<Vec<DomainEvent>> {
         self.inner.start_stream_atomic(id, stream).await
-    }
-    async fn complete_stream_atomic(
-        &self,
-        id: SessionId,
-        stream: StreamId,
-    ) -> DomainResult<Vec<DomainEvent>> {
-        self.inner.complete_stream_atomic(id, stream).await
     }
     async fn cancel_stream_atomic(
         &self,
@@ -134,6 +128,9 @@ impl StreamRepositoryGat for ScriptedRepository {
         criteria: SessionQueryCriteria,
     ) -> DomainResult<Vec<StreamSession>> {
         self.inner.find_sessions(criteria).await
+    }
+    async fn aggregate_stats(&self, owner: OwnerFilter) -> DomainResult<SystemTotals> {
+        self.inner.aggregate_stats(owner).await
     }
     async fn find_sessions_by_criteria(
         &self,
