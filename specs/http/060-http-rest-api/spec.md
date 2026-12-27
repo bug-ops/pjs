@@ -114,7 +114,7 @@ When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_stream
 - Session retention: `PjsAppState::with_stores` spawns a task that every 60 s, first one interval after start, evicts sessions closed or expired for 5 minutes ([[055-application-commands/spec|055]] FR-014); it holds a `Weak` handler and stops with the state, and without a Tokio runtime it is not started. An evicted session answers 404. `POST /pjs/sessions` above the repository's session limit, with nothing to evict, answers 503 with `Retry-After: 60`.
 - Byte budget: `POST .../streams` answers 400 for a document above the session or repository byte bound, 409 when the active streams leave no room, and 503 with `Retry-After: 60` when the repository bound is reached and evicting ended sessions does not help ([[053-stream-session-aggregate/spec|053]] FR-003, [[057-in-memory-repositories/spec|057]] FR-002).
 - A request refused for lack of capacity (`DomainError::ResourceExhausted` mapped to 503) is logged at `warn` with its reason, at most once per 60 s, with the number of lines suppressed since the previous one (#1014).
-- `GET` stream and session JSON returns `"source_data": null` for finished streams and never includes the session owner.
+- `GET` session list, search, session and stream return summaries ([[056-application-queries-dto/spec|056]] FR-012) without stream documents, configuration, events or the session owner; `GET .../{session_id}` adds `stream_ids`. Stream data is read from the frame routes.
 - `GET .../frames` returns a `FramesResponse` page; an invalid `priority` yields 400.
 
 ### FR-006 Query parameter validation

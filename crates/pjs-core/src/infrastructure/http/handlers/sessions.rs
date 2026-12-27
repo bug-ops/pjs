@@ -95,7 +95,7 @@ where
 
     Ok(Json(CreateSessionResponse {
         session_id: session_id.to_string(),
-        expires_at: stored.session.expires_at(),
+        expires_at: stored.session.expires_at,
     }))
 }
 

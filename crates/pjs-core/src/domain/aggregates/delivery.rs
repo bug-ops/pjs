@@ -165,10 +165,7 @@ pub enum CompleteRejected {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::aggregates::{
-        StreamSession,
-        stream_session::{SessionConfig, serialize_without_owner},
-    };
+    use crate::domain::aggregates::{StreamSession, stream_session::SessionConfig};
     use crate::domain::{DomainError, config::MAX_FINISHED_STREAMS_PER_SESSION};
     use std::assert_matches;
 
@@ -301,23 +298,5 @@ mod tests {
             let error = serde_json::from_value::<StreamSession>(invalid).unwrap_err();
             assert!(error.to_string().contains("delivery claim"), "{error}");
         }
-    }
-
-    #[test]
-    fn client_encoding_omits_the_delivery_state() {
-        fn client_view<S: serde::Serializer>(
-            session: &&StreamSession,
-            serializer: S,
-        ) -> Result<S::Ok, S::Error> {
-            serialize_without_owner(session, serializer)
-        }
-        #[derive(serde::Serialize)]
-        struct Client<'a>(#[serde(serialize_with = "client_view")] &'a StreamSession);
-        let (mut session, stream_id) = streaming_session();
-        session.claim_delivery(stream_id, Instant::now()).unwrap();
-
-        let value = serde_json::to_value(Client(&session)).unwrap();
-        assert!(value.get("delivery_claims").is_none());
-        assert!(value.get("next_delivery_epoch").is_none());
     }
 }

@@ -347,8 +347,7 @@ fn decode_finish_order(
 struct StreamSessionRef<'a> {
     #[serde(with = "pjson_rs_domain::serde_support::session_id")]
     id: SessionId,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    owner: Option<&'a Principal>,
+    owner: &'a Principal,
     state: &'a SessionState,
     config: &'a SessionConfig,
     stats: &'a SessionStats,
@@ -369,33 +368,15 @@ struct StreamSessionRef<'a> {
 
 impl Serialize for StreamSession {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.encoding_view(Some(&self.profile.owner))
-            .serialize(serializer)
+        self.encoding_view().serialize(serializer)
     }
 }
 
-/// Encode a session for clients: the owner, which names a credential, and the
-/// delivery claims are left out.
-pub(crate) fn serialize_without_owner<S: serde::Serializer>(
-    session: &StreamSession,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    session.encoding_view(None).serialize(serializer)
-}
-
-/// [`serialize_without_owner`] for a list of sessions.
-pub(crate) fn serialize_all_without_owner<S: serde::Serializer>(
-    sessions: &[StreamSession],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(sessions.iter().map(|session| session.encoding_view(None)))
-}
-
 impl StreamSession {
-    fn encoding_view<'a>(&'a self, owner: Option<&'a Principal>) -> StreamSessionRef<'a> {
+    fn encoding_view(&self) -> StreamSessionRef<'_> {
         StreamSessionRef {
             id: self.id,
-            owner,
+            owner: &self.profile.owner,
             state: self.state(),
             config: &self.profile.config,
             stats: &self.stats,
@@ -411,8 +392,8 @@ impl StreamSession {
                 .collect(),
             pending_events: &self.pending_events,
             client: &self.profile.client,
-            next_delivery_epoch: owner.and(NonZeroU64::new(self.next_delivery_epoch)),
-            delivery_claims: owner.map_or_else(Vec::new, |_| self.encode_claims()),
+            next_delivery_epoch: NonZeroU64::new(self.next_delivery_epoch),
+            delivery_claims: self.encode_claims(),
         }
     }
 

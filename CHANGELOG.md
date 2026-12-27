@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dictionary training runs at most one task per session (#1067)
 - A source document refused by `create_stream` is released off the async worker and outside the repository lock (#1067)
 - `GET .../frames/stream` and `BatchFrameStream::into_stream` encode large stored frames on the blocking pool and yield between ready frames (#1067)
+- **Breaking:** session list, search, get-session and get-stream responses return `SessionSummary`/`StreamSummary` without stream documents, configuration or events; get-session adds `stream_ids`
 - **Breaking:** `StreamRepositoryGat` requires `aggregate_stats`, and `SystemStatsResponse` gains `scan_limit_reached` (#1033)
 - **Breaking:** an unknown stream is `ApplicationError::NotFound` in every handler (#1033)
 - **Breaking:** `POST /pjs/sessions` and `generate-frames` answer a rejected body with the JSON error envelope; mistyped JSON is `400` instead of `422` (#1033)

@@ -42,7 +42,7 @@ flowchart LR
 
 | Function | Preconditions | Postconditions | Undefined or caller-risk |
 |---|---|---|---|
-| `handle(GetSessionQuery)` | none | session or `NotFound` | clones whole session |
+| `handle(GetSessionQuery)` | none | session summary and stream ids, or `NotFound` | clones whole session |
 | `handle(GetActiveSessionsQuery)` | limit >= 1 when `Some` | page of sessions in any state | order unspecified without sort |
 | `handle(SearchSessionsQuery)` | none | page, default scope active and not expired | `total_count` capped by adapter result limit |
 | `handle(GetStreamFramesQuery)` | session and stream exist | at most 1000 frames ascending by sequence | `priority_filter` must be non-zero |
