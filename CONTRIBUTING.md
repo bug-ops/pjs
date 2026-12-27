@@ -22,24 +22,36 @@ This project adheres to the Rust Project Code of Conduct. By participating, you 
 
 ### Prerequisites
 
-`pjson-rs` builds on stable Rust 1.100 or newer (its `rust-version`); `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. The `MSRV (1.89)` job checks the 1.89 crates; `pjson-rs` is checked by the regular jobs on stable 1.100. `rust-toolchain.toml` selects stable Rust 1.100 for development, formatting and CI; rustup installs and selects it automatically in this repository. Nightly is used only by the Miri and fuzz jobs (see [Fuzzing](#fuzzing)) and by the formal extraction, which installs its own dated nightly (see [Formal Gates](#formal-gates)).
+`pjson-rs` builds on stable Rust 1.100 or newer (its `rust-version`); `pjson-rs-domain` and `pjs-wasm` declare MSRV 1.89. The `MSRV` job checks both; the other jobs run on the newer toolchain. `rust-toolchain.toml` selects stable Rust 1.101.0 for development, formatting and CI; rustup installs and selects it automatically in this repository. Nightly is used only by the Miri and fuzz jobs (see [Fuzzing](#fuzzing)) and by the formal extraction, which installs its own dated nightly (see [Formal Gates](#formal-gates)).
 
 ```bash
 # Verify the pinned toolchain is active
-rustc --version  # Shows stable 1.100
+rustc --version  # Shows stable 1.101.0
 ```
 
 #### Bumping the stable toolchain
 
-`rust-toolchain.toml` is the single source of truth for the stable toolchain. CI and release jobs install it through the local composite action `.github/actions/setup-rust`, which reads the channel from that file (the `MSRV (1.89)` job is the only exception and pins `1.89`). To bump:
+`rust-toolchain.toml` is the single source of truth for the stable toolchain. CI and release jobs install it through the local composite action `.github/actions/setup-rust`, which reads the channel from that file (the `MSRV` job is the only exception and names the two MSRVs). To bump:
 
-1. Change `channel` in `rust-toolchain.toml` to the new stable version.
-2. Run the full check suite locally on the new toolchain (fmt, clippy, nextest, doc tests, doc gate).
-3. Open one PR with that change; CI must pass on it. If the new version raises the minimum Rust version, update `rust-version` in the crate manifests and the MSRV statements in the docs in the same PR.
+1. Change `channel` in `rust-toolchain.toml` to the new stable version, as `X.Y.Z`.
+2. Add its manifest pin to `MANIFEST_PINS` of the action (see [Toolchain Manifest Pins](#toolchain-manifest-pins)).
+3. Run the full check suite locally on the new toolchain (fmt, clippy, nextest, doc tests, doc gate).
+4. Open one PR with that change; CI must pass on it. If the new version raises the minimum Rust version, update `rust-version` in the crate manifests, the `MSRV` job and the MSRV statements in the docs in the same PR.
 
 #### Bumping the Miri and fuzz nightly
 
-The Miri and fuzz jobs install one dated nightly explicitly (the formal extraction pins a separate one in `formal/Extracted/tools.toml`); it is defined once at workflow level in `.github/workflows/ci.yml`. To bump, change that single value to the new `nightly-YYYY-MM-DD`, confirm the Miri and fuzz jobs pass, and open one PR.
+The Miri and fuzz jobs install one dated nightly explicitly (the formal extraction pins a separate one in `formal/Extracted/tools.toml`); it is defined once at workflow level in `.github/workflows/ci.yml`. To bump, change that value to the new `nightly-YYYY-MM-DD`, add its manifest pin, confirm the Miri and fuzz jobs pass, and open one PR.
+
+#### Toolchain Manifest Pins
+
+`setup-rust` installs a toolchain only if the SHA-256 of its channel manifest is pinned in the action: TLS to `static.rust-lang.org` is classical, so the pin is the check that does not depend on it. To add a pin, take the digest of the whole manifest:
+
+```bash
+curl -sSf https://static.rust-lang.org/dist/channel-rust-1.101.0.toml | sha256sum
+curl -sSf https://static.rust-lang.org/dist/2026-12-24/channel-rust-nightly.toml | sha256sum
+```
+
+A pin comes with a new toolchain. When an existing pin stops matching, stop and investigate; do not re-pin.
 
 ### Clone and Build
 
@@ -199,7 +211,7 @@ The script needs `lake` on `PATH` and `python3` with a YAML parser (`fast_yaml`,
 
 ### JavaScript Client
 
-The client in `crates/pjs-js-client` requires Node `^22.20.0 || >=24.5.0`; CI tests Node 22.20.0 and 24. It loads the WASM bindings from `crates/pjs-wasm/pkg`, so build them first:
+The client in `crates/pjs-js-client` requires Node `^22.20.0 || >=24.5.0`; CI tests Node 22.20.0, 24 and 26. It loads the WASM bindings from `crates/pjs-wasm/pkg`, so build them first:
 
 ```bash
 wasm-pack build crates/pjs-wasm --target web --release
@@ -211,6 +223,15 @@ npm run typecheck && npm run lint && npm test && npm run build
 cargo build -p pjson-rs --example js_client_ws_fixture
 PJS_WS_FIXTURE_BIN="$PWD/../../target/debug/examples/js_client_ws_fixture" \
   npx jest --config jest.cross-stack.config.js
+```
+
+### REST Server for Live Testing
+
+`pjs-rest-server` serves the `/pjs/*` routes over the in-memory repository, on `127.0.0.1:3000` by default. Its retention limits are configurable, and each `--api-key OWNER=KEY` (test keys only: arguments are visible in the process list) turns on API key authentication for every route but `/pjs/health`:
+
+```bash
+cargo run -p pjs-demo --bin pjs-rest-server -- \
+  --max-sessions 16 --max-retained-bytes 1048576 --api-key alice=test-key
 ```
 
 ### Fuzzing
@@ -463,14 +484,15 @@ Closes #123
    - Doc links and doctests
    - Tests (Linux, macOS, Windows; system allocator and `mimalloc`); integration tests run on macOS and Windows, and on Linux through the coverage job
    - Feature matrix (`cargo hack --each-feature`)
-   - MSRV check (1.89) for `pjson-rs-domain` and `pjs-wasm`; `pjson-rs` 1.100 is covered by the regular jobs on stable 1.100
+   - MSRV checks: 1.89 for `pjson-rs-domain` and `pjs-wasm`, 1.100 for `pjson-rs`
+   - Public API comparison with the published release (report only; the release workflow gates on it)
    - Miri on the `unsafe` code in `parser::buffer_pool`
    - Fuzz seed replay (`fuzz` job)
    - Coverage upload (informational)
    - Security scanning (OSV, `cargo deny`)
    - WASM builds, bundle size and type drift check (if applicable)
-   - JS client tests on Node 22.20.0 and 24 (if applicable)
-   - Instruction-count gate via gungraun (fails above +5% on `gungraun_parser`)
+   - JS client tests on Node 22.20.0, 24 and 26 (if applicable)
+   - Instruction-count gate via gungraun (fails above +5% on any `gungraun_*` bench, or when a benchmark of the base is not compared)
    - Formal gates: Lean proofs, differential tests and extraction drift (if applicable, see [Formal Gates](#formal-gates))
 
 2. **Code Review**: At least one maintainer approval required
@@ -541,7 +563,7 @@ PJS uses feature flags to minimize compile times and binary size. Be mindful whe
 - `websocket-server` / `websocket-client` - WebSocket transport
 
 ### SIMD Features
-- `simd-avx512` - Forwards to `sonic-rs/avx512` (x86_64-only; requires `RUSTFLAGS="-C target-cpu=native"` to take effect)
+- `simd-avx512` - Forwards to `sonic-rs/avx512` (x86_64-only; requires `RUSTFLAGS="-C target-cpu=native"` to take effect, and has no effect without `http-server`, which brings in `sonic-rs`)
 
 ### Optional Features
 - `http-auth-jwt` - JWT authentication for the HTTP server (implies `http-server`)
@@ -655,7 +677,7 @@ See `crates/pjs-bench/README.md` (Before/After Comparison) for the full A/B proc
 - `http_streaming.rs`, `http_serve_lifecycle.rs` - HTTP adapter
 - `websocket_controller.rs` - WebSocket controller
 - `client_apply_patches.rs` - Client patch application (needs `--cfg pjs_bench`)
-- `gungraun_parser.rs` - Instruction counts (Linux only; CI gate at +5%)
+- `gungraun_parser.rs`, `gungraun_pjs.rs`, `gungraun_client.rs` - Instruction counts (Linux x86_64; CI gate at +5%)
 
 ## Documentation
 

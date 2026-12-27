@@ -97,6 +97,11 @@ export function isPatchOperationKind(value: unknown): value is PatchOperationKin
   return PATCH_OPERATIONS.some((operation) => operation === value);
 }
 
+/** True for a `set` or `append` patch that carries no value, which is never applied. */
+export function isMissingValue(operation: unknown, value: unknown): boolean {
+  return (operation === 'set' || operation === 'append') && value === undefined;
+}
+
 /**
  * Patch operation for updating JSON structure
  */

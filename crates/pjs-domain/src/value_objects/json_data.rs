@@ -446,7 +446,7 @@ pub(crate) fn allocation_size(bytes: usize) -> usize {
 
 /// Bytes a `HashMap` of `capacity` entries requests: a power of two of buckets
 /// filled to 7/8, one control byte per bucket and a trailing control group.
-fn table_size(capacity: usize, entry: usize) -> usize {
+pub(crate) fn table_size(capacity: usize, entry: usize) -> usize {
     if capacity == 0 {
         return 0;
     }

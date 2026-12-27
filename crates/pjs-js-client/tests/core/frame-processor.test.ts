@@ -105,7 +105,7 @@ describe('FrameProcessor', () => {
     test('should reject frame with invalid priority range', () => {
       const frame = {
         frame_type: FrameType.Skeleton,
-        priority: 150, // Out of range
+        priority: 256, // Out of range
         payload: {}
       };
 
@@ -345,6 +345,29 @@ describe('FrameProcessor', () => {
   });
 
   describe('Priority Validation', () => {
+    const skeletonAt = (priority: number) => ({ frame_type: FrameType.Skeleton, priority, payload: {} });
+
+    test.each([1, 101, 255])('should accept protocol priority %d', (priority) => {
+      expect(processor.validateFrame(skeletonAt(priority)).isValid).toBe(true);
+    });
+
+    test.each([0, -1, 1.5, 256, Number.NaN])('should reject priority %s', (priority) => {
+      expect(processor.validateFrame(skeletonAt(priority)).errors).toEqual(['Priority must be an integer from 1 to 255']);
+    });
+
+    test.each(['set', 'append'] as const)('should reject a %s patch without a value', (operation) => {
+      const frame = { frame_type: FrameType.Patch, priority: 50, payload: { patches: [{ path: '$.a', operation }] } };
+
+      expect(processor.validateFrame(frame).errors).toEqual([`Patch operation 0 (${operation}) must have a value`]);
+    });
+
+    test.each(['set', 'append'] as const)('should accept a %s patch with a null value', (operation) => {
+      const patches = [{ path: '$.a', operation, value: null }];
+      const frame = { frame_type: FrameType.Patch, priority: 50, payload: { patches } };
+
+      expect(processor.validateFrame(frame).isValid).toBe(true);
+    });
+
     test('should enforce non-increasing priority order', () => {
       // Initialize processor
       const skeleton = {

@@ -102,8 +102,8 @@ Code: `streaming.rs`.
 Status: done.
 
 ### FR-010 PriorityStream.start
-When `start(json)` is called, the system shall perform the same validation as FR-003, generate frames (FR-005), invoke `onFrame` once per frame in order, then `onComplete` with `StreamStats { totalFrames, patchFrames, bytesProcessed, durationMs }`. On any failure it shall invoke `onError` with the message (if registered) and also throw a JS string. Frame delivery is synchronous: all callbacks fire before `start` returns. Callback exceptions are swallowed (`let _ = callback.call1(...)`).
-Code: `streaming.rs::start`, `emit_frame`, `emit_complete`, `emit_error`.
+When `start(json)` is called, the system shall perform the same validation as FR-003, generate frames (FR-005), invoke `onFrame` once per frame in order, then `onComplete` with `StreamStats { totalFrames, patchFrames, bytesProcessed, durationMs }`. On any failure it shall invoke `onError` with the message (if registered) and also throw a JS string. Frame delivery is synchronous: all callbacks fire before `start` returns. An exception thrown by `onFrame`, `onComplete` or `onError` stops delivery and `start` throws that exception; no later callback runs, and `onError` is not invoked for an `onFrame` or `onComplete` exception (#994). `free()` must not be called from inside a callback, because `start` still borrows the stream.
+Code: `streaming.rs::start`, `invoke`, `fail`.
 Status: done.
 
 ### FR-011 FrameData and StreamStats shapes

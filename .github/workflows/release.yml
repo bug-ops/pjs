@@ -16,8 +16,9 @@ env:
   CARGO_BUILD_WARNINGS: deny
   RUSTUP_MAX_RETRIES: 10
   # install-action tool pins; refresh together with the Actions bump
-  CARGO_NEXTEST_VERSION: 0.9.152
-  WASM_PACK_VERSION: 0.15.1
+  CARGO_NEXTEST_VERSION: 0.9.154
+  CARGO_SEMVER_CHECKS_VERSION: 0.52.0
+  WASM_PACK_VERSION: 0.15.2
 
 jobs:
   # Extract and verify version (runs first, others depend on it)
@@ -73,7 +74,7 @@ jobs:
 
       - uses: ./.github/actions/setup-rust
         with:
-          components: llvm-tools-preview
+          components: clippy, llvm-tools-preview
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -103,7 +104,7 @@ jobs:
           save-if: false
 
       - name: Install nextest
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: cargo-nextest@${{ env.CARGO_NEXTEST_VERSION }}
 
@@ -113,10 +114,31 @@ jobs:
       - name: Run doctests
         run: cargo test --workspace --doc --all-features
 
+  # Fails when the version bump of the release is too small for its public API changes.
+  semver-check:
+    name: Public API (semver)
+    needs: version-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup-rust
+
+      - name: Install cargo-semver-checks
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
+        with:
+          tool: cargo-semver-checks@${{ env.CARGO_SEMVER_CHECKS_VERSION }}
+
+      - name: Compare the public API with the published release
+        run: cargo semver-checks -p pjson-rs -p pjson-rs-domain
+
   # Publish to crates.io - depends on all verification jobs
   publish:
     name: Publish to crates.io
-    needs: [version-check, format-check, clippy-check, test-check]
+    needs: [version-check, format-check, clippy-check, test-check, semver-check]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -189,7 +211,7 @@ jobs:
   # Setup: https://docs.npmjs.com/generating-provenance-statements
   publish-wasm:
     name: Publish WASM to npm
-    needs: [version-check, format-check, clippy-check, test-check]
+    needs: [version-check, format-check, clippy-check, test-check, semver-check]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -217,11 +239,15 @@ jobs:
           registry-url: "https://registry.npmjs.org"
 
       - name: Install wasm-pack
-        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
+        uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
         with:
           tool: wasm-pack@${{ env.WASM_PACK_VERSION }}
 
+      # trim-paths keeps the paths of the runner out of the published binary. An environment
+      # variable, because a manifest key would break the MSRV build.
       - name: Build WASM package
+        env:
+          CARGO_PROFILE_RELEASE_TRIM_PATHS: all
         run: wasm-pack build crates/pjs-wasm --target web --release --scope pjson
 
       - name: Prepare npm package metadata
@@ -257,7 +283,7 @@ jobs:
   # Runs in parallel with publish-wasm — wasm is an optional runtime dependency
   publish-node:
     name: Publish Node client to npm
-    needs: [version-check, format-check, clippy-check, test-check]
+    needs: [version-check, format-check, clippy-check, test-check, semver-check]
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:

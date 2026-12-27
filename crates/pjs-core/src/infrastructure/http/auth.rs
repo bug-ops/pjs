@@ -114,17 +114,19 @@ mod inner {
 
     // ── Internal state ───────────────────────────────────────────────────────────
 
-    /// Shared, reference-counted state stored inside each cloned layer/service.
-    pub struct ApiKeyState {
+    /// One accepted API key, stored as its tag, and the principal it authenticates.
+    struct ApiKeyEntry {
+        /// HMAC-SHA256 tag of the key; fixed width regardless of the key length,
+        /// so comparison cannot leak length classes.
+        tag: [u8; 32],
+        owner: PrincipalName,
+    }
+
+    /// The accepted API keys, shared by each cloned layer and service.
+    pub struct ApiKeys {
         /// Per-process random seed. Used only for tag derivation — never exported or logged.
         hmac_key: Zeroizing<[u8; 32]>,
-        /// Pre-computed 32-byte HMAC-SHA256 tags of every configured API key.
-        ///
-        /// Fixed width regardless of original key length, so comparison cannot leak
-        /// length classes.
-        tags: Vec<[u8; 32]>,
-        /// Owner of the key at the same index of `tags`.
-        names: Vec<PrincipalName>,
+        entries: Vec<ApiKeyEntry>,
     }
 
     // ── ApiKeyConfig (held by callers, consumed by ApiKeyAuthLayer::new) ────────
@@ -146,13 +148,7 @@ mod inner {
     /// let _layer = ApiKeyAuthLayer::new(config);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
-    pub struct ApiKeyConfig {
-        /// HMAC-SHA256 tags of all configured API keys.
-        pub(crate) keys: Vec<[u8; 32]>,
-        /// Per-process seed used to derive tags. Never exported.
-        pub(crate) hmac_key: Zeroizing<[u8; 32]>,
-        names: Vec<PrincipalName>,
-    }
+    pub struct ApiKeyConfig(ApiKeys);
 
     impl ApiKeyConfig {
         /// Construct from `(owner, key)` pairs. One owner may hold several keys.
@@ -165,15 +161,14 @@ mod inner {
         /// - [`AuthConfigError::DuplicateKey`] — two pairs share one key.
         /// - [`AuthConfigError::RngFailure`] — the system RNG could not generate the HMAC seed.
         pub fn new<'a>(
-            entries: impl IntoIterator<Item = (PrincipalName, &'a str)>,
+            pairs: impl IntoIterator<Item = (PrincipalName, &'a str)>,
         ) -> Result<Self, AuthConfigError> {
             let mut hmac_key = Zeroizing::new([0u8; 32]);
             getrandom::fill(hmac_key.as_mut_slice()).map_err(AuthConfigError::RngFailure)?;
 
-            let mut keys = Vec::new();
-            let mut names = Vec::new();
+            let mut entries = Vec::new();
             let mut seen = HashSet::new();
-            for (name, key) in entries {
+            for (owner, key) in pairs {
                 if key.is_empty() {
                     return Err(AuthConfigError::EmptyKey);
                 }
@@ -184,24 +179,19 @@ mod inner {
                 if !seen.insert(tag) {
                     return Err(AuthConfigError::DuplicateKey);
                 }
-                keys.push(tag);
-                names.push(name);
+                entries.push(ApiKeyEntry { tag, owner });
             }
-            if keys.is_empty() {
+            if entries.is_empty() {
                 return Err(AuthConfigError::EmptyKeyList);
             }
-            Ok(Self {
-                keys,
-                hmac_key,
-                names,
-            })
+            Ok(Self(ApiKeys { hmac_key, entries }))
         }
     }
 
     impl fmt::Debug for ApiKeyConfig {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.debug_struct("ApiKeyConfig")
-                .field("keys", &format!("[{} redacted tags]", self.keys.len()))
+                .field("keys", &format!("[{} redacted tags]", self.0.entries.len()))
                 .field("hmac_key", &"[redacted]")
                 .finish()
         }
@@ -230,18 +220,14 @@ mod inner {
     /// `{"error":"Unauthorized"}`.
     #[derive(Clone)]
     pub struct ApiKeyAuthLayer {
-        inner: Arc<ApiKeyState>,
+        inner: Arc<ApiKeys>,
     }
 
     impl ApiKeyAuthLayer {
         /// Construct from a pre-built [`ApiKeyConfig`].
         pub fn new(config: ApiKeyConfig) -> Self {
             Self {
-                inner: Arc::new(ApiKeyState {
-                    hmac_key: config.hmac_key,
-                    tags: config.keys,
-                    names: config.names,
-                }),
+                inner: Arc::new(config.0),
             }
         }
     }
@@ -265,7 +251,7 @@ mod inner {
         fn authenticate(&self, headers: &HeaderMap) -> Option<Principal>;
     }
 
-    impl Authenticate for ApiKeyState {
+    impl Authenticate for ApiKeys {
         fn authenticate(&self, headers: &HeaderMap) -> Option<Principal> {
             let name = matching_owner(self, api_key_token(headers)?)?;
             Some(Principal::Authenticated(AuthenticatedPrincipal::api_key(
@@ -290,7 +276,7 @@ mod inner {
     }
 
     /// The [`Service`] produced by [`ApiKeyAuthLayer`].
-    pub type ApiKeyAuthService<S> = AuthService<S, ApiKeyState>;
+    pub type ApiKeyAuthService<S> = AuthService<S, ApiKeys>;
 
     impl<S, A> Service<Request<Body>> for AuthService<S, A>
     where
@@ -348,12 +334,12 @@ mod inner {
     /// using `ConstantTimeEq`. The full list is always iterated — no early return —
     /// and the matching index is selected without branching, to prevent timing-based
     /// key-index discovery.
-    fn matching_owner<'a>(state: &'a ApiKeyState, candidate: &[u8]) -> Option<&'a PrincipalName> {
-        let candidate_tag = hmac_tag(&state.hmac_key, candidate);
+    fn matching_owner<'a>(keys: &'a ApiKeys, candidate: &[u8]) -> Option<&'a PrincipalName> {
+        let candidate_tag = hmac_tag(&keys.hmac_key, candidate);
         let mut found = Choice::from(0);
         let mut index = 0u32;
-        for (position, tag) in (0u32..).zip(&state.tags) {
-            let hit = tag.ct_eq(&candidate_tag);
+        for (position, entry) in (0u32..).zip(&keys.entries) {
+            let hit = entry.tag.ct_eq(&candidate_tag);
             index.conditional_assign(&position, hit);
             found |= hit;
         }
@@ -362,7 +348,8 @@ mod inner {
         if !bool::from(found) {
             return None;
         }
-        state.names.get(usize::try_from(index).ok()?)
+        let entry = keys.entries.get(usize::try_from(index).ok()?)?;
+        Some(&entry.owner)
     }
 
     /// Extract the token of an `Authorization: Bearer <token>` header.
@@ -1256,18 +1243,14 @@ mod inner {
         #[test]
         fn matching_owner_returns_the_owner_of_the_matched_key() {
             let config = config(&["key-a", "key-b", "key-c"]).unwrap();
-            let state = ApiKeyState {
-                hmac_key: config.hmac_key,
-                tags: config.keys,
-                names: config.names,
-            };
+            let ApiKeyConfig(keys) = config;
             for (index, key) in ["key-a", "key-b", "key-c"].iter().enumerate() {
                 assert_eq!(
-                    matching_owner(&state, key.as_bytes()),
+                    matching_owner(&keys, key.as_bytes()),
                     Some(&name(&format!("owner-{index}")))
                 );
             }
-            assert_eq!(matching_owner(&state, b"key-d"), None);
+            assert_eq!(matching_owner(&keys, b"key-d"), None);
         }
 
         // ── api_key_token ────────────────────────────────────────────────────────

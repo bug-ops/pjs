@@ -478,6 +478,8 @@ stream.onError((message) => console.error(message));
 stream.start('{"id": 1, "name": "Alice", "bio": "Software developer"}');
 ```
 
+`start` is synchronous: every callback runs before it returns. An exception thrown by a callback stops delivery and is re-thrown by `start`. `onError` receives the message of a failure of the stream itself (invalid JSON, a security limit), which `start` then throws as well. Call `free()` only after `start` has returned, never from inside a callback.
+
 ## Roadmap
 
 - [ ] WebSocket streaming transport in WASM bindings

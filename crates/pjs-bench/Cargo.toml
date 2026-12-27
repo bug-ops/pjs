@@ -79,3 +79,11 @@ harness = false
 [[bench]]
 name = "gungraun_parser"
 harness = false
+
+[[bench]]
+name = "gungraun_pjs"
+harness = false
+
+[[bench]]
+name = "gungraun_client"
+harness = false

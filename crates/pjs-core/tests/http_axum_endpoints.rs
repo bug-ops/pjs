@@ -163,7 +163,7 @@ async fn test_session_health_success() {
 
     assert!(json.get("is_healthy").is_some());
     assert!(json.get("active_streams").is_some());
-    assert!(json.get("failed_streams").is_some());
+    assert!(json.get("failed_streams").is_none());
     assert!(json.get("is_expired").is_some());
 }
 

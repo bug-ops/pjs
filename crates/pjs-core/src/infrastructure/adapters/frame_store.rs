@@ -11,6 +11,7 @@
 //! growing the store without bound.
 
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use dashmap::DashMap;
@@ -23,6 +24,8 @@ use crate::domain::{
     value_objects::{Priority, StreamId},
 };
 
+const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(DEFAULT_FRAME_HISTORY_PER_STREAM).unwrap();
+
 /// Lock-free in-memory [`FrameStoreGat`] implementation.
 ///
 /// Frames are stored per stream in a [`VecDeque`] in append order. Lookups
@@ -31,29 +34,32 @@ use crate::domain::{
 #[derive(Debug)]
 pub struct InMemoryFrameStore {
     frames: Arc<DashMap<StreamId, VecDeque<Frame>>>,
-    max_frames_per_stream: usize,
+    max_frames_per_stream: NonZeroUsize,
 }
 
 impl InMemoryFrameStore {
     /// Create a store with the default per-stream cap
     /// ([`DEFAULT_FRAME_HISTORY_PER_STREAM`]).
     pub fn new() -> Self {
-        Self::with_capacity(DEFAULT_FRAME_HISTORY_PER_STREAM)
+        Self::with_capacity(DEFAULT_CAPACITY)
     }
 
-    /// Create a store with an explicit per-stream cap.
+    /// Create a store that keeps at most `max_frames_per_stream` frames of each
+    /// stream, evicting the oldest first.
     ///
-    /// `max_frames_per_stream` must be at least 1 — a zero cap would drop every
-    /// frame on insertion and is rejected via debug assertion (the constructor
-    /// silently substitutes 1 in release builds).
-    pub fn with_capacity(max_frames_per_stream: usize) -> Self {
-        debug_assert!(
-            max_frames_per_stream > 0,
-            "max_frames_per_stream must be at least 1"
-        );
+    /// # Examples
+    ///
+    /// ```
+    /// use std::num::NonZeroUsize;
+    /// use pjson_rs::infrastructure::InMemoryFrameStore;
+    ///
+    /// let store = InMemoryFrameStore::with_capacity(NonZeroUsize::new(128).unwrap());
+    /// assert_eq!(store.stream_count(), 0);
+    /// ```
+    pub fn with_capacity(max_frames_per_stream: NonZeroUsize) -> Self {
         Self {
             frames: Arc::new(DashMap::new()),
-            max_frames_per_stream: max_frames_per_stream.max(1),
+            max_frames_per_stream,
         }
     }
 
@@ -74,7 +80,7 @@ impl FrameStoreGat for InMemoryFrameStore {
         if frames.is_empty() {
             return Ok(());
         }
-        let cap = self.max_frames_per_stream;
+        let cap = self.max_frames_per_stream.get();
         let mut entry = self.frames.entry(stream_id).or_default();
         let history = entry.value_mut();
         for frame in frames {
@@ -246,7 +252,7 @@ mod tests {
 
     #[tokio::test]
     async fn capacity_evicts_oldest_first() {
-        let store = InMemoryFrameStore::with_capacity(3);
+        let store = InMemoryFrameStore::with_capacity(NonZeroUsize::new(3).unwrap());
         let stream_id = StreamId::new();
         store
             .append_frames(

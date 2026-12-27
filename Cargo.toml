@@ -38,13 +38,13 @@ hmac = "0.13"
 hyper = "1.11"
 hyper-util = "0.1.20"
 jiff = { version = "1.0", default-features = false }
-jiter = "0.19"
+jiter = "0.21"
 js-sys = "0.3"
 jsonwebtoken = { version = "12.0", default-features = false, features = ["use_pem", "aws_lc_rs"] }
 mediatype = "0.21.0"
 metrics = "0.25"
 metrics-exporter-prometheus = { version = "0.19", default-features = false }
-mimalloc = "0.1"
+mimalloc = "3"
 parking_lot = "0.13"
 pjson-rs = { version = "0.10.0", path = "crates/pjs-core" }
 pjson-rs-domain = { version = "0.10.0", path = "crates/pjs-domain" }

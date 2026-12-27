@@ -188,62 +188,6 @@ mod object_key_tests {
     }
 }
 
-/// Test suite for session ID validation security
-#[cfg(test)]
-mod session_id_tests {
-    use super::*;
-
-    #[test]
-    fn test_session_id_injection_attempts() {
-        let validator = SecurityValidator::default();
-
-        // Test various injection attack vectors
-        let malicious_ids = [
-            "'; DROP TABLE sessions; --",    // SQL injection
-            "<script>alert('xss')</script>", // XSS
-            "../../etc/passwd",              // Path traversal
-            "\x00\x01\x02",                  // Null bytes
-            &"a".repeat(1000),               // Excessively long
-            "",                              // Empty
-            " ",                             // Whitespace only
-            "session id with spaces",        // Invalid characters
-            "session@123",                   // Invalid symbols
-            "session#with$special%chars",    // Multiple invalid chars
-        ];
-
-        for id in malicious_ids {
-            let result = validator.validate_session_id(id);
-            assert!(
-                result.is_err(),
-                "Malicious session ID '{}' should be rejected",
-                id
-            );
-        }
-    }
-
-    #[test]
-    fn test_valid_session_ids() {
-        let validator = SecurityValidator::default();
-
-        let valid_ids = [
-            "session123",
-            "abc-def-123",
-            "user_session_456",
-            "SESSION-ID-789",
-            "a1b2c3d4",
-        ];
-
-        for id in valid_ids {
-            let result = validator.validate_session_id(id);
-            assert!(
-                result.is_ok(),
-                "Valid session ID '{}' should be accepted",
-                id
-            );
-        }
-    }
-}
-
 /// Test suite for buffer size validation security
 #[cfg(test)]
 mod buffer_size_tests {
@@ -287,32 +231,6 @@ mod buffer_size_tests {
                 size
             );
         }
-    }
-}
-
-/// Test suite for WebSocket frame size validation
-#[cfg(test)]
-mod websocket_tests {
-    use super::*;
-
-    #[test]
-    fn test_websocket_frame_boundaries() {
-        let config = SecurityConfig::low_memory(); // 1MB frame limit
-        let validator = SecurityValidator::new(config.clone().validated().unwrap());
-
-        // Test exact boundary
-        assert!(
-            validator
-                .validate_websocket_frame_size(config.network.max_websocket_frame_size)
-                .is_ok()
-        );
-
-        // Test one byte over limit
-        assert!(
-            validator
-                .validate_websocket_frame_size(config.network.max_websocket_frame_size + 1)
-                .is_err()
-        );
     }
 }
 

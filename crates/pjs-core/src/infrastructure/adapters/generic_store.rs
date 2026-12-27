@@ -29,6 +29,7 @@
 //! for in-memory session management where eventual consistency is acceptable.
 
 use dashmap::DashMap;
+use std::ops::ControlFlow;
 use std::{hash::Hash, sync::Arc};
 
 /// Maximum pre-allocation size for filter result vectors.
@@ -192,25 +193,40 @@ where
         P: Fn(&V) -> bool,
     {
         let mut results = Vec::with_capacity(result_limit.min(MAX_PREALLOC_SIZE));
-        let mut limit_reached = false;
+        let mut result_limit_reached = false;
 
+        let unvisited = self.visit_limited(scan_limit, |value| {
+            if predicate(value) {
+                results.push(value.clone());
+                if results.len() >= result_limit {
+                    result_limit_reached = true;
+                    return ControlFlow::Break(());
+                }
+            }
+            ControlFlow::Continue(())
+        });
+
+        (results, unvisited || result_limit_reached)
+    }
+
+    /// Visit at most `scan_limit` values in place, without cloning them, until
+    /// `visit` breaks. Returns whether the scan limit left values unvisited.
+    ///
+    /// `visit` runs under a shard lock and must not call back into the store.
+    pub fn visit_limited<F>(&self, scan_limit: usize, mut visit: F) -> bool
+    where
+        F: FnMut(&V) -> ControlFlow<()>,
+    {
         for (scanned, entry) in self.data.iter().enumerate() {
             // Check limit to ensure exactly scan_limit items are scanned
             if scanned >= scan_limit {
-                limit_reached = true;
+                return true;
+            }
+            if visit(entry.value()).is_break() {
                 break;
             }
-
-            if predicate(entry.value()) {
-                results.push(entry.value().clone());
-                if results.len() >= result_limit {
-                    limit_reached = true;
-                    break;
-                }
-            }
         }
-
-        (results, limit_reached)
+        false
     }
 
     /// Check if key exists

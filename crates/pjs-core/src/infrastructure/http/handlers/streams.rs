@@ -2,11 +2,13 @@
 
 use axum::{
     Json,
-    extract::{Path as AxumPath, Query, State, rejection::JsonRejection},
+    body::{Body, Bytes},
+    extract::{FromRequest, Path as AxumPath, Query, Request, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
     response::Response,
 };
 use futures::stream;
+use serde::de::IgnoredAny;
 
 use std::num::NonZeroUsize;
 
@@ -39,28 +41,46 @@ use crate::{
     },
 };
 
+/// A body the [`Json`] extractor would accept, not decoded yet.
+pub(crate) struct EncodedJson(Bytes);
+
+impl<S: Send + Sync> FromRequest<S> for EncodedJson {
+    type Rejection = JsonRejection;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        // The media type check of `Json`, run against a stand-in body.
+        let mut probe = Request::new(Body::from("null"));
+        *probe.headers_mut() = request.headers().clone();
+        let Json(_) = Json::<IgnoredAny>::from_request(probe, state).await?;
+        Ok(Self(Bytes::from_request(request, state).await?))
+    }
+}
+
 /// Create a new stream within a session
 pub(crate) async fn create_stream<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     AuthorizedSession(session_id): AuthorizedSession,
-    request: Result<Json<StartStreamRequest>, JsonRejection>,
+    request: Result<EncodedJson, JsonRejection>,
 ) -> Result<Json<serde_json::Value>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
     F: FrameStoreGat + Send + Sync + 'static,
 {
-    let Json(request) = request?;
+    let EncodedJson(body) = request?;
 
-    let command = CreateStreamCommand {
-        session_id: session_id.into(),
-        source_data: request.data,
-        config: None,
-    };
-
-    let stream_id: StreamId = CommandHandlerGat::handle(&*state.command_handler, command)
+    // Decoded by the command handler, which bounds how many documents exist.
+    let stream_id: StreamId = state
+        .command_handler
+        .create_stream_encoded(body.len(), move || {
+            Json::<StartStreamRequest>::from_bytes(&body).map(|Json(request)| CreateStreamCommand {
+                session_id: session_id.into(),
+                source_data: request.data,
+                config: None,
+            })
+        })
         .await
-        .map_err(PjsError::Application)?;
+        .map_err(PjsError::Application)??;
 
     Ok(Json(serde_json::json!({
         "stream_id": stream_id.to_string(),
@@ -107,7 +127,7 @@ pub(crate) async fn generate_frames<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     AuthorizedSession(session_id): AuthorizedSession,
     AxumPath((_, stream_id)): AxumPath<(String, String)>,
-    request: Option<Json<GenerateFramesRequest>>,
+    request: Result<Option<Json<GenerateFramesRequest>>, JsonRejection>,
 ) -> Result<Json<GenerateFramesResponse>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
@@ -116,7 +136,7 @@ where
 {
     let stream_id = parse_stream_id(stream_id)?;
 
-    let Json(request) = request.unwrap_or_default();
+    let Json(request) = request?.unwrap_or_default();
 
     let priority_value = request
         .priority_threshold
@@ -241,7 +261,7 @@ where
 /// Stream frames for a stream as an incremental, frame-delimited HTTP response.
 ///
 /// This is a transport-level alternative to [`get_stream_frames`]: same query
-/// parameters, same page (capped at `MAX_PAGINATION_LIMIT` by the query handler),
+/// parameters, same page (capped at `MAX_FRAMES_PAGE_SIZE` by the query handler),
 /// same session/stream existence and priority-validation errors — but the page is
 /// serialized and sent one frame at a time instead of buffered into a single JSON
 /// envelope.

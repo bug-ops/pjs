@@ -3,7 +3,8 @@
 
 use axum::http::HeaderName;
 
-pub(crate) const API_KEY: HeaderName = HeaderName::from_static("x-pjs-api-key");
+pub(crate) const API_KEY: HeaderName =
+    HeaderName::from_static(crate::infrastructure::API_KEY_HEADER_NAME);
 pub(crate) const RATE_LIMIT_LIMIT: HeaderName = HeaderName::from_static("x-ratelimit-limit");
 pub(crate) const RATE_LIMIT_REMAINING: HeaderName =
     HeaderName::from_static("x-ratelimit-remaining");

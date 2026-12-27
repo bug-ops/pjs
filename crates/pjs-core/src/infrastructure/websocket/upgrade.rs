@@ -12,14 +12,12 @@ use url::{Host, Url};
 use zeroize::Zeroizing;
 
 use super::tls::TrustRootsError;
-use crate::{config::ConfigError, error::BoxError};
+use crate::{config::ConfigError, error::BoxError, infrastructure::API_KEY_HEADER_NAME};
 
 /// Longest accepted secret, in bytes (post-quantum JWTs are several KiB).
 const MAX_SECRET_BYTES: usize = 16 * 1024;
 
-/// Header the server's API key layer reads; the server-side constant lives in
-/// the `http-server` feature, which the client does not require.
-const API_KEY_HEADER: HeaderName = HeaderName::from_static("x-pjs-api-key");
+const API_KEY_HEADER: HeaderName = HeaderName::from_static(API_KEY_HEADER_NAME);
 
 const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 

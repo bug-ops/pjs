@@ -19,6 +19,15 @@ const CLIENT_INFO = 'pjs-js-client';
 /** Longest `disconnect()` waits for the server to acknowledge the session close. */
 const CLOSE_TIMEOUT_MS = 5000;
 
+/** Largest error response body read for its `error` text. */
+const MAX_ERROR_BODY_BYTES = 16 * 1024;
+
+/** Longest wait for that body: the frame `GET` has no request timeout of its own. */
+const ERROR_BODY_TIMEOUT_MS = 1000;
+
+/** Statuses that refuse the request's content, so repeating it cannot succeed. */
+const INPUT_REFUSALS: ReadonlySet<number> = new Set([400, 413, 422]);
+
 /** Most patch frames one generate request may ask for (`MAX_FRAMES_PER_REQUEST`). */
 const MAX_FRAMES = 1000;
 
@@ -94,6 +103,49 @@ export class FrameLedger {
 
 function truncated(reason: string): PJSError {
   return new PJSError(PJSErrorType.ConnectionError, `Stream truncated: ${reason}`);
+}
+
+/** The `context` of the `PJSError` for a failed HTTP response. */
+export interface HttpFailureContext {
+  readonly status: number;
+  /**
+   * The server's `error` text, when the body carries one within 16 KiB and
+   * 1 s. Untrusted input: escape it before rendering or logging it.
+   */
+  readonly serverError?: string;
+  /** The `Retry-After` header as sent. */
+  readonly retryAfter?: string;
+}
+
+/** Reads the `error` string of a failed response's JSON body, bounded in size and time. */
+async function readServerError(response: Response, timeoutMs: number): Promise<string | undefined> {
+  const reader = response.body?.getReader();
+  if (!reader) return undefined;
+  // Ends a pending `read()`. Not awaited: a stalled source may never settle its cancel.
+  const discard = (): void => void reader.cancel().catch(() => undefined);
+  const timer = setTimeout(discard, timeoutMs);
+  const budget = new StreamByteBudget(MAX_ERROR_BODY_BYTES);
+  const decoder = new TextDecoder();
+  let text = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!budget.consume(value.byteLength)) {
+        discard();
+        return undefined;
+      }
+      text += decoder.decode(value, { stream: true });
+    }
+    const error = field(JSON.parse(text + decoder.decode()), 'error');
+    return typeof error === 'string' ? error : undefined;
+  } catch {
+    // An unreadable or non-JSON body leaves the status as the whole report.
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+    reader.releaseLock();
+  }
 }
 
 /** A stream that exists on the server and whose frames can be read. */
@@ -276,7 +328,7 @@ export class HttpTransport extends Transport {
       cache: 'no-store',
       signal
     });
-    this.ensureOk(response);
+    await this.ensureOk(response);
     await this.processStreamingResponse(response, ledger, signal);
   }
 
@@ -323,7 +375,7 @@ export class HttpTransport extends Transport {
   /** Best-effort `POST` that frees server state; a failure is only logged under `debug`. */
   private async release(url: string, headers: Record<string, string>, timeout = this.config.timeout): Promise<void> {
     try {
-      this.ensureOk(await this.makeRequest(url, {
+      await this.ensureOk(await this.makeRequest(url, {
         method: 'POST',
         headers,
         signal: AbortSignal.timeout(timeout)
@@ -356,14 +408,28 @@ export class HttpTransport extends Transport {
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     });
-    this.ensureOk(response);
+    await this.ensureOk(response);
     return response.json() as Promise<unknown>;
   }
 
-  private ensureOk(response: Response): void {
-    if (!response.ok) {
-      throw new PJSError(PJSErrorType.ConnectionError, `HTTP ${response.status}: ${response.statusText}`);
-    }
+  /**
+   * Throws for a failed response: `ValidationError` for a refused input,
+   * `ConnectionError` otherwise, with a {@link HttpFailureContext}.
+   */
+  private async ensureOk(response: Response): Promise<void> {
+    if (response.ok) return;
+    const serverError = await readServerError(response, Math.min(this.config.timeout, ERROR_BODY_TIMEOUT_MS));
+    const context: HttpFailureContext = {
+      status: response.status,
+      serverError,
+      retryAfter: response.headers.get('Retry-After') ?? undefined
+    };
+    const status = `HTTP ${response.status}: ${response.statusText}`;
+    throw new PJSError(
+      INPUT_REFUSALS.has(response.status) ? PJSErrorType.ValidationError : PJSErrorType.ConnectionError,
+      serverError === undefined ? status : `${status} - ${serverError.replace(/\p{Cc}+/gu, ' ')}`,
+      context
+    );
   }
 
   private async makeRequest(url: string, options: RequestInit): Promise<Response> {

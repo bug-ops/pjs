@@ -70,11 +70,10 @@ Status: done.
 Status: done.
 
 ### FR-006 Validator methods
-`SecurityValidator` shall provide `validate_input_size`, `validate_json_depth(depth)`, `validate_json_depth_bytes(&[u8])`, `validate_array_length`, `validate_object_keys`, `validate_string_length`, `validate_session_id`, `validate_websocket_frame_size`, `validate_buffer_size`; each compares against the matching limit with `>` and returns `crate::Error::LimitExceeded { kind: LimitKind, actual: u64, max: u64 }` on violation; `validate_session_id` returns `Error::InvalidSessionId(SessionIdViolation::{TooShort, TooLong, InvalidCharacter, Nil})`. `validate_session_id` also requires every char to be ASCII alphanumeric, `-` or `_`.
+`SecurityValidator` shall provide `validate_input_size`, `validate_json_depth(depth)`, `validate_array_length`, `validate_object_keys`, `validate_string_length`, `validate_buffer_size`; each compares against the matching limit with `>` and returns `crate::Error::LimitExceeded { kind: LimitKind, actual: u64, max: u64 }` on violation.
 Status: done.
 
 ### FR-007 Byte-level depth scan
-`validate_json_depth_bytes` shall scan raw bytes tracking in-string and escape state so brackets inside string literals are not counted, shall fail as soon as the running depth exceeds `max_depth`, and shall saturate (not underflow) on unmatched closers.
 Status: done.
 
 ### FR-009 Enforcement points
@@ -122,7 +121,7 @@ Types listed in the Scope callout; `ConfigError { MustBePositive{section, field}
 
 ## Open Questions
 
-1. Not read anywhere in production: `max_http_payload_size`. `validate_session_id`, `validate_websocket_frame_size` and `validate_json_depth_bytes` have no production callers. `SessionLimits::max_streams_per_session` was removed in #778 and the other unread fields in #821.
+1. Not read anywhere in production: `max_http_payload_size`. The unused `validate_session_id`, `validate_websocket_frame_size` and `validate_json_depth_bytes` were removed (#998); `min_session_id_length`, `max_session_id_length`, `LimitKind::WebSocketFrameSize` and the length and character variants of `SessionIdViolation` have no reader or producer left. `SessionLimits::max_streams_per_session` was removed in #778 and the other unread fields in #821.
 2. Resolved (#614): `validate` rejects zero for every limit, count and timeout and checks the cross-field bounds of FR-003.
 3. Resolved by #599: violations are typed `Error::LimitExceeded` / `Error::InvalidSessionId`.
 4. `SecurityConfig` and its sub-structs have public fields and `Deserialize`, so invalid values are representable until `validated()` is called; only the wrapper types make them unreachable by consumers.

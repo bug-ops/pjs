@@ -30,7 +30,7 @@ verified: 2026-11-15
 > [!info] Verification (2026-11-15)
 > **State: implemented** (remediation option 1, populate the counter).
 >
-> **Evidence** (as of 2026-11-15; the frame methods named here were replaced by `commit_stream_frames`/`complete_delivery`, #893, #889)
+> **Evidence** (as of 2026-11-15; the frame methods named here were replaced by `complete_delivery`, #893, #889, #998)
 > - PR #410 (`fix(pjson-rs): populate StreamSession stats.total_bytes from real frame payload size`) closed issue #400. CHANGELOG entry cites #400.
 > - `StreamSession::create_stream_patch_frames` adds `bytes_after - bytes_before` of the child `Stream`'s own `stats().total_bytes` to `self.stats.total_bytes` (no extra serialization). `StreamSession::create_priority_frames` adds `Frame::estimated_size()` summed over the retained frames after priority truncation, next to the `total_frames` increment.
 > - `SessionStats::total_bytes` doc now states it is estimated wire bytes accumulated from `Frame::estimated_size`, and that repeated polling over unchanged source data adds the same bytes again.
@@ -70,7 +70,7 @@ verified: 2026-11-15
 | ID | Requirement | Priority | Status |
 |----|------------|----------|--------|
 | FR-001 | THE SYSTEM SHALL NOT expose `total_bytes` as a sort axis unless populated with real byte counts | must | done (populated) |
-| FR-002 | WHEN `commit_stream_frames` or `complete_delivery` records delivered frames THE SYSTEM SHALL increase `stats.total_bytes` consistently with `stats.total_frames` | must | done |
+| FR-002 | WHEN `complete_delivery` records delivered frames THE SYSTEM SHALL increase `stats.total_bytes` consistently with `stats.total_frames` | must | done |
 | FR-003 | WHEN a client requests the session search with `sort_by=total_bytes` THE SYSTEM SHALL order by cumulative bytes, honouring `sort_order` | must | done |
 | FR-004 | IF the sort field were removed THE SYSTEM SHALL reject `sort_by=total_bytes` | must (alt.) | superseded |
 | FR-005 | WHEN a developer reads `SessionStats::total_bytes` docs THE SYSTEM SHALL describe actual behaviour | must | done |
@@ -88,7 +88,7 @@ verified: 2026-11-15
 
 | Entity | Description |
 |--------|-------------|
-| `SessionStats` | `total_streams`, `active_streams`, `completed_streams`, `failed_streams`, `total_frames`, `total_bytes`, `average_stream_duration_ms` |
+| `SessionStats` | `total_streams`, `active_streams`, `completed_streams`, `total_frames`, `total_bytes`, `average_stream_duration_ms` |
 | `SessionSortField` | `CreatedAt`, `UpdatedAt`, `StreamCount`, `TotalBytes` |
 | `SystemStatsResponse` | includes `total_bytes` and `bytes_per_second` |
 

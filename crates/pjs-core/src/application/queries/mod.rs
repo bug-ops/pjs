@@ -58,15 +58,6 @@ pub struct GetStreamQuery {
     pub stream_id: StreamIdDto,
 }
 
-/// Get all streams for a session
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GetStreamsForSessionQuery {
-    /// Identifier of the parent session.
-    pub session_id: SessionIdDto,
-    /// When `true`, includes streams that are no longer active.
-    pub include_inactive: bool,
-}
-
 /// Get session health status
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GetSessionHealthQuery {
@@ -158,17 +149,31 @@ pub use crate::domain::ports::SortOrder;
 /// before reaching the repository port.
 pub use crate::domain::ports::SessionSortField;
 
-/// Query response types
-/// Response for session queries
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Response for session queries.
+///
+/// Serialize only: the encoding omits the session's owner, so decoding it could
+/// only invent one.
+///
+/// ```compile_fail
+/// fn decodable<T: serde::de::DeserializeOwned>() {}
+/// decodable::<pjson_rs::application::queries::SessionResponse>();
+/// ```
+#[derive(Debug, Clone, Serialize)]
 pub struct SessionResponse {
     /// The retrieved session aggregate; its owner is not serialized.
     #[serde(serialize_with = "serialize_without_owner")]
     pub session: StreamSession,
 }
 
-/// Response for multiple sessions queries
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Response for multiple sessions queries.
+///
+/// Serialize only, for the reason given on [`SessionResponse`].
+///
+/// ```compile_fail
+/// fn decodable<T: serde::de::DeserializeOwned>() {}
+/// decodable::<pjson_rs::application::queries::SessionsResponse>();
+/// ```
+#[derive(Debug, Clone, Serialize)]
 pub struct SessionsResponse {
     /// Sessions returned in this page; their owners are not serialized.
     #[serde(serialize_with = "serialize_all_without_owner")]
@@ -184,13 +189,6 @@ pub struct SessionsResponse {
 pub struct StreamResponse {
     /// The retrieved stream entity.
     pub stream: Stream,
-}
-
-/// Response for multiple streams queries
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct StreamsResponse {
-    /// Streams returned by the query.
-    pub streams: Vec<Stream>,
 }
 
 /// Response for frame queries
@@ -254,4 +252,7 @@ pub struct SystemStatsResponse {
     pub bytes_per_second: f64,
     /// Number of seconds the system has been running.
     pub uptime_seconds: u64,
+    /// Whether the repository's scan limit left sessions out, so the totals are
+    /// lower bounds.
+    pub scan_limit_reached: bool,
 }

@@ -48,7 +48,7 @@ The workflow shall run on pushed tags matching `v[0-9]+.[0-9]+.[0-9]+`. Job `ver
 Status: done.
 
 ### FR-002 Verification gates
-Before any publish, jobs `format-check` (`cargo fmt --all -- --check`), `clippy-check` (`cargo clippy --workspace --all-features --all-targets -- -D warnings`; the workflow env sets `CARGO_BUILD_WARNINGS: deny` instead of `RUSTFLAGS=-D warnings`, #795) and `test-check` (`cargo nextest run --workspace --all-features --all-targets --no-fail-fast`, then `cargo test --workspace --doc --all-features`) shall pass. `test-check` includes integration tests and `pjs-demo` tests that PR CI does not run ([[078-ci-pipeline/spec]]).
+Before any publish, jobs `semver-check` (`cargo semver-checks -p pjson-rs -p pjson-rs-domain` against the published release, so a version bump too small for the API change fails; #1017), `format-check` (`cargo fmt --all -- --check`), `clippy-check` (`cargo clippy --workspace --all-features --all-targets -- -D warnings`; the workflow env sets `CARGO_BUILD_WARNINGS: deny` instead of `RUSTFLAGS=-D warnings`, #795) and `test-check` (`cargo nextest run --workspace --all-features --all-targets --no-fail-fast`, then `cargo test --workspace --doc --all-features`) shall pass. `test-check` includes integration tests and `pjs-demo` tests that PR CI does not run ([[078-ci-pipeline/spec]]).
 Status: done.
 
 ### FR-003 crates.io publish
@@ -57,7 +57,7 @@ A pre-step builds the exclude list from the crates.io sparse index (`https://ind
 Status: done. The job installs the toolchain from `rust-toolchain.toml` (stable) through `setup-rust`, like the gates; the nightly install of #617 is gone (#813).
 
 ### FR-004 WASM npm publish
-Job `publish-wasm` (environment `npm`, Node 24) shall build `wasm-pack build crates/pjs-wasm --target web --release --scope pjson`, rewrite `pkg/package.json` with `jq` (name `@pjson/wasm`, `collaborators` -> `contributors`, repository URL normalised to `git+...git`), skip when `npm view @pjson/wasm@<version>` already exists, else `npm publish --access public --provenance`.
+Job `publish-wasm` (environment `npm`, Node 24) shall build `wasm-pack build crates/pjs-wasm --target web --release --scope pjson` with `CARGO_PROFILE_RELEASE_TRIM_PATHS=all`, which keeps runner paths out of the binary (#1012), rewrite `pkg/package.json` with `jq` (name `@pjson/wasm`, `collaborators` -> `contributors`, repository URL normalised to `git+...git`), skip when `npm view @pjson/wasm@<version>` already exists, else `npm publish --access public --provenance`.
 Status: done.
 
 ### FR-005 JS client npm publish

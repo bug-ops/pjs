@@ -54,8 +54,17 @@ async fn bind() -> (TcpListener, SocketAddr) {
     (listener, addr)
 }
 
+/// Connects a client that resets on drop. A regular close leaves a TIME_WAIT
+/// socket per connection, and a run then exhausts the ephemeral ports of macOS
+/// (#1021).
+async fn connect(addr: SocketAddr) -> TcpStream {
+    let client = TcpStream::connect(addr).await.expect("connect");
+    client.set_zero_linger().expect("zero linger");
+    client
+}
+
 async fn roundtrip(addr: SocketAddr) {
-    let mut client = TcpStream::connect(addr).await.expect("connect");
+    let mut client = connect(addr).await;
     client.write_all(REQUEST).await.expect("write");
     let mut response = Vec::new();
     client.read_to_end(&mut response).await.expect("read");
@@ -122,7 +131,7 @@ fn bench_trigger_with_idle_connections(c: &mut Criterion) {
                         ));
                         let mut clients = Vec::with_capacity(connections);
                         for _ in 0..connections {
-                            clients.push(TcpStream::connect(addr).await.expect("connect"));
+                            clients.push(connect(addr).await);
                         }
                         tokio::task::yield_now().await;
                         signal.trigger();

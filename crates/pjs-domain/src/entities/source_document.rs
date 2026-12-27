@@ -3,7 +3,7 @@
 use crate::{
     entities::{Frame, stream::STREAM_OVERHEAD_BYTES},
     services::patch_plan::planned_patch_bytes,
-    value_objects::{JsonData, MAX_DESERIALIZE_DEPTH},
+    value_objects::{JsonData, MAX_DESERIALIZE_DEPTH, allocation_size, table_size},
 };
 use std::sync::Arc;
 
@@ -60,11 +60,12 @@ impl From<JsonData> for SourceDocument {
         // The two counters of the `Arc` share its allocation.
         let source_bytes = data.memory_size().saturating_add(2 * size_of::<usize>());
         let (patch_bytes, leaves) = planned_patch_bytes(&data, MAX_DESERIALIZE_DEPTH);
+        let skeleton_bytes = size_of::<JsonData>() + skeleton_heap_bytes(&data, 0);
         // Patch frames plus skeleton and completion, doubled for the growth
         // slack of the queue that stores them.
         let frames = leaves.min(MAX_CHARGED_PATCH_FRAMES) + 2;
         let frame_bytes = source_bytes
-            .saturating_mul(2)
+            .saturating_add(skeleton_bytes)
             .saturating_add(patch_bytes)
             .saturating_add(frames * 2 * size_of::<Frame>());
         Self {
@@ -72,6 +73,22 @@ impl From<JsonData> for SourceDocument {
             source_bytes,
             frame_bytes,
         }
+    }
+}
+
+/// Heap of the skeleton of `data`, without building it: only objects and their
+/// keys survive, array items and leaf text are not copied.
+fn skeleton_heap_bytes(data: &JsonData, depth: usize) -> usize {
+    match data {
+        JsonData::Object(map) if depth < MAX_DESERIALIZE_DEPTH => map.iter().fold(
+            allocation_size(table_size(map.capacity(), size_of::<(String, JsonData)>())),
+            |total, (key, value)| {
+                total
+                    .saturating_add(allocation_size(key.len()))
+                    .saturating_add(skeleton_heap_bytes(value, depth + 1))
+            },
+        ),
+        _ => 0,
     }
 }
 
@@ -87,6 +104,41 @@ mod tests {
         let document = SourceDocument::from(data);
 
         assert!(document.source_bytes >= elements * size_of::<JsonData>());
+    }
+
+    #[test]
+    fn test_skeleton_charge_covers_the_built_skeleton() {
+        let data = JsonData::from(serde_json::json!({
+            "users": [{"name": "ada", "tags": ["a", "b"]}],
+            "meta": {"page": {"next": null, "size": 10}, "title": "x".repeat(100), "empty": {}},
+        }));
+
+        let charged = size_of::<JsonData>() + skeleton_heap_bytes(&data, 0);
+        let built = crate::services::skeleton(&data, MAX_DESERIALIZE_DEPTH).memory_size();
+
+        assert!(charged >= built);
+        assert!(charged < data.memory_size());
+    }
+
+    #[test]
+    fn test_frame_estimate_counts_array_data_once() {
+        let data = JsonData::array(vec![JsonData::integer(1); 10_000]);
+
+        let document = SourceDocument::from(data);
+
+        assert!(document.frame_bytes >= document.source_bytes);
+        assert!(document.frame_bytes < document.source_bytes + (1 << 12));
+    }
+
+    #[test]
+    fn test_frame_estimate_counts_the_keys_the_skeleton_keeps() {
+        let key = "k".repeat(64 * 1024);
+        let data = JsonData::object([(key.clone(), JsonData::integer(1))].into());
+
+        let document = SourceDocument::from(data);
+
+        // The source, the skeleton and the patch path each hold the key.
+        assert!(document.frame_bytes >= 3 * key.len());
     }
 
     #[test]

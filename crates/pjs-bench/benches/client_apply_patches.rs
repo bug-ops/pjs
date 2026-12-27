@@ -12,72 +12,22 @@
 //! `client_apply_frame` group merges one merge-framing payload (#701).
 
 #[cfg(pjs_bench)]
+#[path = "common/patches.rs"]
+mod patches;
+
+#[cfg(pjs_bench)]
+#[expect(clippy::expect_used, reason = "benchmark harness")]
 mod bench {
     use std::hint::black_box;
 
+    use super::patches::{append_str_chunks, append_values, entry, merge_entries, set_keys};
+
     use criterion::{BatchSize, BenchmarkId, Criterion, Throughput, criterion_group};
-    use pjson_rs::domain::JsonPath;
     use pjson_rs::infrastructure::websocket::{WirePatch, fuzzing::ClientPatchHarness};
-    use serde_json::{Map, Value, json};
+    use serde_json::Value;
 
     const COUNTS: [usize; 3] = [100, 1_000, 10_000];
     const MAX_BYTES: usize = usize::MAX;
-
-    fn key_path(key: String) -> JsonPath {
-        JsonPath::root().append_key(&key)
-    }
-
-    fn entry(index: usize) -> (String, Value) {
-        (
-            format!("key-{index}"),
-            json!({"id": index, "label": "item", "tags": ["a", "b"]}),
-        )
-    }
-
-    fn set_keys(count: usize) -> Vec<WirePatch> {
-        (0..count)
-            .map(|index| {
-                let (key, value) = entry(index);
-                WirePatch::Set {
-                    path: key_path(key),
-                    value,
-                }
-            })
-            .collect()
-    }
-
-    fn merge_entries(count: usize) -> Vec<WirePatch> {
-        let entries: Map<String, Value> = (0..count).map(entry).collect();
-        vec![WirePatch::Merge {
-            path: JsonPath::root(),
-            entries,
-        }]
-    }
-
-    fn append_values(count: usize) -> Vec<WirePatch> {
-        let init = WirePatch::Set {
-            path: key_path("list".into()),
-            value: json!([]),
-        };
-        let values = (0..count).map(|index| json!(index)).collect();
-        let append = WirePatch::Append {
-            path: key_path("list".into()),
-            values,
-        };
-        vec![init, append]
-    }
-
-    fn append_str_chunks(count: usize) -> Vec<WirePatch> {
-        let init = WirePatch::Set {
-            path: key_path("text".into()),
-            value: json!(""),
-        };
-        let chunks = (0..count).map(|_| WirePatch::AppendStr {
-            path: key_path("text".into()),
-            text: "chunk ".into(),
-        });
-        std::iter::once(init).chain(chunks).collect()
-    }
 
     fn merge_frame(c: &mut Criterion) {
         let mut group = c.benchmark_group("client_apply_frame");

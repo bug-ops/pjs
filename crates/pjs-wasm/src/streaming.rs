@@ -234,6 +234,7 @@ impl PriorityStream {
     /// Register a callback for frame events.
     ///
     /// The callback receives a `FrameData` object for each generated frame.
+    /// An exception it throws stops delivery and is re-thrown by `start`.
     ///
     /// # Arguments
     ///
@@ -273,7 +274,8 @@ impl PriorityStream {
 
     /// Register a callback for errors.
     ///
-    /// The callback receives an error message string.
+    /// The callback receives the message of a failure of the stream itself. An
+    /// exception thrown by `onFrame` or `onComplete` is not reported here.
     ///
     /// # Arguments
     ///
@@ -300,6 +302,12 @@ impl PriorityStream {
     ///
     /// * `json_str` - JSON string to parse and stream
     ///
+    /// # Errors
+    ///
+    /// Throws the failure message when the input is rejected, after passing it
+    /// to `onError`. Throws the callback's own exception when a callback
+    /// throws; delivery stops there, so no further callback runs.
+    ///
     /// # Example
     ///
     /// ```javascript
@@ -312,25 +320,16 @@ impl PriorityStream {
 
         // Security: Validate input size
         if let Err(e) = validate_input_size(json_str, &self.security_config) {
-            let error_msg = e.to_string();
-            self.emit_error(&error_msg);
-            return Err(JsValue::from_str(&error_msg));
+            return Err(self.fail(&e.to_string()));
         }
 
         // Parse JSON
-        let value: serde_json::Value = match serde_json::from_str(json_str) {
-            Ok(v) => v,
-            Err(e) => {
-                self.emit_error(&format!("Parse error: {}", e));
-                return Err(JsValue::from_str(&format!("Parse error: {}", e)));
-            }
-        };
+        let value: serde_json::Value =
+            serde_json::from_str(json_str).map_err(|e| self.fail(&format!("Parse error: {e}")))?;
 
         // Security: Validate array/object sizes at every nesting level
         if let Err(e) = validate_json_structure(&value, &self.security_config) {
-            let error_msg = e.to_string();
-            self.emit_error(&error_msg);
-            return Err(JsValue::from_str(&error_msg));
+            return Err(self.fail(&e.to_string()));
         }
 
         let json_data: JsonData = value.into();
@@ -343,13 +342,9 @@ impl PriorityStream {
         let min_priority = Priority::new(self.min_priority)
             .map_err(|e| JsValue::from_str(&format!("Invalid priority: {:?}", e)))?;
 
-        let frames = match self.generate_frames_internal(&json_data, stream_id, min_priority) {
-            Ok(f) => f,
-            Err(e) => {
-                self.emit_error(&e);
-                return Err(JsValue::from_str(&e));
-            }
-        };
+        let frames = self
+            .generate_frames_internal(&json_data, stream_id, min_priority)
+            .map_err(|e| self.fail(&e))?;
 
         // Deliver frames via callbacks
         let mut patch_count = 0u32;
@@ -357,7 +352,7 @@ impl PriorityStream {
             if matches!(frame.frame_type(), FrameType::Patch) {
                 patch_count += 1;
             }
-            self.emit_frame(frame);
+            invoke(self.on_frame.as_ref(), &FrameData::from(frame))?;
         }
 
         // Calculate duration
@@ -370,9 +365,7 @@ impl PriorityStream {
             bytes_processed,
             duration_ms,
         };
-        self.emit_complete(stats);
-
-        Ok(())
+        invoke(self.on_complete.as_ref(), &stats)
     }
 
     /// Internal frame generation (reused from parser)
@@ -391,30 +384,20 @@ impl PriorityStream {
         )
     }
 
-    /// Emit frame to JavaScript callback
-    fn emit_frame(&self, frame: &Frame) {
-        if let Some(ref callback) = self.on_frame
-            && let Ok(js_val) = to_js(&FrameData::from(frame))
-        {
-            let _ = callback.call1(&JsValue::null(), &js_val);
-        }
+    /// Reports `message` to `onError` and returns what `start` must throw.
+    fn fail(&self, message: &str) -> JsValue {
+        invoke(self.on_error.as_ref(), &message)
+            .err()
+            .unwrap_or_else(|| JsValue::from_str(message))
     }
+}
 
-    /// Emit completion to JavaScript callback
-    fn emit_complete(&self, stats: StreamStats) {
-        if let Some(ref callback) = self.on_complete
-            && let Ok(js_val) = to_js(&stats)
-        {
-            let _ = callback.call1(&JsValue::null(), &js_val);
-        }
+/// Calls `callback`, if registered, with `value`; returns whatever it throws.
+fn invoke<T: Serialize>(callback: Option<&js_sys::Function>, value: &T) -> Result<(), JsValue> {
+    if let Some(callback) = callback {
+        callback.call1(&JsValue::NULL, &to_js(value)?)?;
     }
-
-    /// Emit error to JavaScript callback
-    fn emit_error(&self, error: &str) {
-        if let Some(ref callback) = self.on_error {
-            let _ = callback.call1(&JsValue::null(), &JsValue::from_str(error));
-        }
-    }
+    Ok(())
 }
 
 impl Default for PriorityStream {
@@ -645,6 +628,57 @@ mod wasm_tests {
             "Expected onError to fire with array size message, got: {:?}",
             received.borrow()
         );
+    }
+
+    type ThrowingCallback =
+        wasm_bindgen::closure::Closure<dyn FnMut(JsValue) -> Result<(), JsValue>>;
+
+    /// A callback that counts its calls in `calls` and throws `"boom"`.
+    fn throwing(calls: &std::rc::Rc<std::cell::Cell<u32>>) -> ThrowingCallback {
+        let calls = calls.clone();
+        ThrowingCallback::new(move |_| {
+            calls.set(calls.get() + 1);
+            Err(JsValue::from_str("boom"))
+        })
+    }
+
+    fn function_of(callback: &ThrowingCallback) -> js_sys::Function {
+        callback
+            .as_ref()
+            .unchecked_ref::<js_sys::Function>()
+            .clone()
+    }
+
+    #[wasm_bindgen_test]
+    fn test_throwing_on_frame_stops_delivery() {
+        let frames = std::rc::Rc::default();
+        let others = std::rc::Rc::default();
+        let on_frame = throwing(&frames);
+        let other = throwing(&others);
+        let mut stream = PriorityStream::new();
+        stream.on_frame(function_of(&on_frame));
+        stream.on_complete(function_of(&other));
+        stream.on_error(function_of(&other));
+
+        let thrown = stream.start(r#"{"id": 1, "bio": "x"}"#).unwrap_err();
+
+        assert_eq!(thrown.as_string().as_deref(), Some("boom"));
+        assert_eq!((frames.get(), others.get()), (1, 0));
+    }
+
+    #[wasm_bindgen_test]
+    fn test_throwing_on_complete_and_on_error_propagate() {
+        let calls = std::rc::Rc::default();
+        let callback = throwing(&calls);
+        let mut stream = PriorityStream::new();
+        stream.on_complete(function_of(&callback));
+        stream.on_error(function_of(&callback));
+
+        for input in [r#"{"id": 1}"#, r#"{"invalid"#] {
+            let thrown = stream.start(input).unwrap_err();
+            assert_eq!(thrown.as_string().as_deref(), Some("boom"));
+        }
+        assert_eq!(calls.get(), 2);
     }
 
     #[wasm_bindgen_test]

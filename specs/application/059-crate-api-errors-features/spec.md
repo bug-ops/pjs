@@ -34,7 +34,7 @@ verified: 2026-12-07
 # Spec 059: Crate Public API Surface, `pjson_rs::Error` and Feature-Flag Matrix
 
 > [!info] Verification (2026-11-15)
-> **State: implemented.** The API surface and feature set exist and build with default and `--all-features`. Synced 2026-12-06: the crate builds on stable Rust 1.100 with no `#![feature]` gates (#806, #807) and `rust-version = "1.100"` is covered by the ordinary CI jobs (default toolchain). `CLAUDE.md` still lists a removed `jemalloc` feature.
+> **State: implemented.** The API surface and feature set exist and build with default and `--all-features`. Synced 2026-12-06: the crate builds on stable Rust 1.100 with no `#![feature]` gates (#806, #807) and `rust-version = "1.100"` is covered by the ordinary CI jobs (default toolchain), since 2026-12-27 by the `msrv` job (#1012). `CLAUDE.md` still lists a removed `jemalloc` feature.
 
 ## 1. Overview
 
@@ -57,7 +57,7 @@ Record what `lib.rs` exports, what `Error` provides, and what each feature enabl
 ## 3. Functional Requirements
 
 ### FR-001 Crate-level attributes
-The crate shall enable no `#![feature]` gate; it builds on stable Rust 1.100 (`rust-version = "1.100"`, covered by the ordinary CI jobs on the default toolchain, see 078 FR-012). It shall declare `#![deny(unsafe_code)]` (a module that needs `unsafe` opts in with `#[expect(unsafe_code, reason = "...")]` on its `mod` item; `parser::buffer_pool` is the one opt-in), `#![warn(missing_docs)]` and `#![deny(unsafe_op_in_unsafe_fn)]`. The workspace lint table denies `clippy::allow_attributes` and `allow_attributes_without_reason` (suppression is `#[expect(..., reason = "...")]` only) and warns on `unwrap_used`, `expect_used`, `undocumented_unsafe_blocks` and `multiple_unsafe_ops_per_block`; `clippy.toml` allows `unwrap` and `expect` in tests; `.cargo/config.toml` sets `build.warnings = "deny"`. `rust-toolchain.toml` keeps a dated nightly pin for tooling only (rustfmt, miri, fuzz, bench cfg; see 078 FR-012). #580 was closed as superseded by #806.
+The crate shall enable no `#![feature]` gate; it builds on stable Rust 1.100 (`rust-version = "1.100"`, covered by the `msrv` CI job, see 078 FR-015). It shall declare `#![deny(unsafe_code)]` (a module that needs `unsafe` opts in with `#[expect(unsafe_code, reason = "...")]` on its `mod` item; `parser::buffer_pool` is the one opt-in), `#![warn(missing_docs)]` and `#![deny(unsafe_op_in_unsafe_fn)]`. The workspace lint table denies `clippy::allow_attributes` and `allow_attributes_without_reason` (suppression is `#[expect(..., reason = "...")]` only) and warns on `unwrap_used`, `expect_used`, `undocumented_unsafe_blocks` and `multiple_unsafe_ops_per_block`; `clippy.toml` allows `unwrap` and `expect` in tests; `.cargo/config.toml` sets `build.warnings = "deny"`. `rust-toolchain.toml` pins the stable default toolchain; only Miri and fuzz use a dated nightly (see 078 FR-012). #580 was closed as superseded by #806.
 
 ### FR-002 Public modules
 `lib.rs` shall declare `pub mod` for `application`, `compression`, `config`, `domain`, `error`, `global_alloc`, `infrastructure`, `parser`, `security`, `stream`; `test_support` is `#[cfg(test)]` only.
@@ -87,7 +87,7 @@ Three error types coexist: `DomainError` (`pjs-domain`, `#[non_exhaustive]`), `A
 |---|---|---|
 | `default` | `simd-auto`, `schema-validation`, `compression`, `http-server`, `websocket-server`, `websocket-client` | |
 | `simd-auto` | none (marker) | `build.rs` emits `cfg(pjs_simd)`; no code reads `pjs_simd` since #486/#488; sonic-rs dispatches at runtime |
-| `simd-avx512` | `sonic-rs/avx512` | needs `-C target-cpu=native` or `+avx512f`, `build.rs` warns otherwise ([[003-sonic-rs-avx512-feature/spec|003]]) |
+| `simd-avx512` | `sonic-rs?/avx512` | needs `-C target-cpu=native` or `+avx512f`, `build.rs` warns otherwise ([[003-sonic-rs-avx512-feature/spec|003]]) |
 | `mimalloc` | `dep:mimalloc` | registers `#[global_allocator]` on non-wasm; `global_allocator_name()` returns `"mimalloc"` or `"system"` |
 | `compression` | `brotli`, `flate2`, `zstd` | gates `ZstdDictionary` and `InMemoryDictionaryStore`; the `DictionaryStore` port is not gated (#605) |
 | `partial-parse` | `jiter` | gates `JiterPartialParser` and a `SecurityConfig` field |
@@ -132,7 +132,7 @@ The root also re-exports `CompressionRatio` and `InvalidCompressionRatio`; `infr
 | Wrapped dependency errors (`InvalidJson`, `Codec`, `Serialization`, `ConnectionFailed`, `Transport`) | reachable via `source()`, downcastable |
 
 ## 7. Success Criteria
-- `cargo build -p pjson-rs` and `cargo build -p pjson-rs --all-features` succeed on stable 1.100, the default toolchain.
+- `cargo build -p pjson-rs` and `cargo build -p pjson-rs --all-features` succeed on stable 1.100 (the MSRV) and on the default toolchain.
 - `Error::category()` unit tests (`error.rs`) pass for every variant.
 - A per-feature build matrix exists in CI [open: #615].
 

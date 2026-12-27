@@ -102,7 +102,7 @@ When `HttpServerConfig::allowed_origins` is empty, the CORS layer shall deny all
 
 ### FR-004 Session creation
 
-When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_streams?, timeout_seconds?, client_info? }`, the handler shall default `max_concurrent_streams` to 10 and `timeout_seconds` to 3600, record the `User-Agent` header (also without `client_info`; truncated to 256 bytes), and return `{ session_id, expires_at }` where `expires_at = now + timeout_seconds`. The handler rejects `max_concurrent_streams` outside `1..=MAX_CONCURRENT_STREAMS_PER_SESSION` (1000), `timeout_seconds == 0`, and `timeout_seconds > MAX_SESSION_TIMEOUT_SECONDS` (604 800, seven days) with `ApplicationError::Validation` (HTTP 400). `SessionConfig` has no `enable_compression` field (#760); `ip_address` is always `None`.
+When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_streams?, timeout_seconds?, client_info? }`, the handler shall default `max_concurrent_streams` to 10 and `timeout_seconds` to 3600, record the `User-Agent` header (also without `client_info`; truncated to 256 bytes), and return `{ session_id, expires_at }` where `expires_at = now + timeout_seconds` (an absolute lifetime; activity does not extend it). The handler rejects `max_concurrent_streams` outside `1..=MAX_CONCURRENT_STREAMS_PER_SESSION` (1000), `timeout_seconds == 0`, and `timeout_seconds > MAX_SESSION_TIMEOUT_SECONDS` (604 800, seven days) with `ApplicationError::Validation` (HTTP 400). `SessionConfig` has no `enable_compression` field (#760); `ip_address` is always `None`.
 
 ### FR-005 Stream lifecycle
 
@@ -173,7 +173,7 @@ Every `PjsError` shall render as `{"error": "<message>"}` with the status below.
 | Bad UUID in path | 400 `Invalid session ID`/`Invalid stream ID` |
 | `?sort_by=` (empty) | 400 |
 | `null` stream data | 400 |
-| Malformed JSON body | axum `Json` extractor rejection (plain-text, not the envelope) [NEEDS CLARIFICATION: exact status/body not asserted in tests reviewed] |
+| Rejected JSON body (`POST /pjs/sessions`, `.../streams`, `.../generate-frames`) | JSON error envelope (`PjsError::InvalidBody`): 400 for malformed or mistyped JSON, 415 for a non-JSON `Content-Type`, 413 for an oversized body (#1000) |
 | `generate-frames` with no body | defaults used |
 
 ## Success Criteria

@@ -1,8 +1,9 @@
 [toolchain]
-channel = "1.100"
+channel = "1.101.0"
 components = ["rustfmt", "clippy"]
 targets = ["x86_64-unknown-linux-gnu", "aarch64-apple-darwin", "x86_64-pc-windows-msvc"]
 
-# Default is stable 1.100 (the MSRV of pjson-rs). pjson-rs-domain and pjs-wasm are
-# additionally checked on their own MSRV (1.89) by the `msrv` CI job.
+# An exact version: CI installs only toolchains whose manifest digest is pinned in
+# .github/actions/setup-rust. The MSRVs (1.100 pjson-rs, 1.89 pjson-rs-domain and
+# pjs-wasm) are checked by the `msrv` CI job.
 # Miri and cargo-fuzz need nightly: those CI jobs pass NIGHTLY_TOOLCHAIN (ci.yml env).

@@ -7,8 +7,7 @@
 import {
   Frame,
   FrameType,
-  JsonPath,
-  Priority
+  JsonPath
 } from '../types/index.js';
 import { tokenizeJsonPath } from '../core/json-path.js';
 
@@ -82,41 +81,13 @@ export function parseJsonPath(path: JsonPath): {
 }
 
 /**
- * Calculate priority based on JSON path and value heuristics
+ * A thrown value as an `Error`; one that is not an `Error` becomes the `cause`,
+ * so a `throw 'text'` in a callback is not lost.
  */
-export function calculateHeuristicPriority(path: JsonPath, value: any): Priority {
-  const pathLower = path.toLowerCase();
-  
-  // Critical fields (user identity, status)
-  if (pathLower.includes('id') && pathLower.includes('user')) return Priority.Critical;
-  if (pathLower.includes('status') || pathLower.includes('state')) return Priority.Critical;
-  if (pathLower.includes('error') || pathLower.includes('exception')) return Priority.Critical;
-  
-  // High priority fields (names, titles, key info)
-  if (pathLower.includes('name') || pathLower.includes('title')) return Priority.High;
-  if (pathLower.includes('email') || pathLower.includes('phone')) return Priority.High;
-  if (pathLower.includes('price') || pathLower.includes('cost')) return Priority.High;
-  
-  // Default based on data type and size (checked before path keywords)
-  if (typeof value === 'string' && value.length > 1000) return Priority.Low;
-
-  // Medium priority (descriptive content)
-  if (pathLower.includes('description') || pathLower.includes('summary')) return Priority.Medium;
-  if (pathLower.includes('content') || pathLower.includes('body')) return Priority.Medium;
-
-  // Low priority (metadata, timestamps)
-  if (pathLower.includes('created') || pathLower.includes('updated')) return Priority.Low;
-  if (pathLower.includes('metadata') || pathLower.includes('meta')) return Priority.Low;
-
-  // Background priority (large arrays, detailed info)
-  if (Array.isArray(value) && value.length > 10) return Priority.Background;
-  if (pathLower.includes('analytics') || pathLower.includes('stats')) return Priority.Background;
-  if (typeof value === 'object' && value !== null) {
-    const keys = Object.keys(value);
-    if (keys.length > 20) return Priority.Low;
-  }
-  
-  return Priority.Medium; // Default priority
+export function toError(thrown: unknown): Error {
+  if (thrown instanceof Error) return thrown;
+  const message = typeof thrown === 'string' ? thrown : 'A non-Error value was thrown';
+  return new Error(message, { cause: thrown });
 }
 
 /**
@@ -161,63 +132,6 @@ export function estimateObjectSize(obj: any): number {
   } catch {
     return 0;
   }
-}
-
-/**
- * Create a debounced function for UI updates
- */
-export function debounce<T extends (...args: any[]) => void>(
-  func: T,
-  wait: number
-): T & { cancel(): void } {
-  let timeout: ReturnType<typeof setTimeout> | null = null;
-  
-  const debounced = ((...args: Parameters<T>) => {
-    if (timeout) clearTimeout(timeout);
-    timeout = setTimeout(() => func(...args), wait);
-  }) as T & { cancel(): void };
-  
-  debounced.cancel = () => {
-    if (timeout) {
-      clearTimeout(timeout);
-      timeout = null;
-    }
-  };
-  
-  return debounced;
-}
-
-/**
- * Create a throttled function for high-frequency events
- */
-export function throttle<T extends (...args: any[]) => void>(
-  func: T,
-  wait: number
-): T & { cancel(): void } {
-  let timeout: ReturnType<typeof setTimeout> | null = null;
-  let lastArgs: Parameters<T> | null = null;
-  
-  const throttled = ((...args: Parameters<T>) => {
-    lastArgs = args;
-    
-    if (timeout) return;
-    
-    timeout = setTimeout(() => {
-      if (lastArgs) func(...lastArgs);
-      timeout = null;
-      lastArgs = null;
-    }, wait);
-  }) as T & { cancel(): void };
-  
-  throttled.cancel = () => {
-    if (timeout) {
-      clearTimeout(timeout);
-      timeout = null;
-      lastArgs = null;
-    }
-  };
-  
-  return throttled;
 }
 
 /**

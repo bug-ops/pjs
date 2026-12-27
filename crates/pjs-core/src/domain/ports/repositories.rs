@@ -13,7 +13,7 @@ use crate::domain::{
     principal::Principal,
     value_objects::{SessionId, StreamId},
 };
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
 
 // ============================================================================
@@ -495,6 +495,64 @@ pub struct SessionQueryResult {
     /// limit was exceeded before all items could be evaluated. Results are
     /// still valid but potentially incomplete.
     pub scan_limit_reached: bool,
+}
+
+/// Counters summed over retained sessions, as
+/// [`StreamRepositoryGat::aggregate_stats`](super::StreamRepositoryGat::aggregate_stats)
+/// reports them.
+///
+/// # Examples
+///
+/// ```
+/// use pjson_rs::domain::aggregates::StreamSession;
+/// use pjson_rs::domain::aggregates::stream_session::SessionConfig;
+/// use pjson_rs::domain::ports::SystemTotals;
+///
+/// let mut session = StreamSession::new(SessionConfig::default());
+/// session.activate()?;
+///
+/// let mut totals = SystemTotals::default();
+/// totals.add(&session);
+/// assert_eq!((totals.sessions, totals.active_sessions), (1, 1));
+/// # Ok::<(), pjson_rs::domain::DomainError>(())
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SystemTotals {
+    /// Sessions summed.
+    pub sessions: u64,
+    /// Sessions that are active.
+    pub active_sessions: u64,
+    /// Streams the sessions created.
+    pub streams: u64,
+    /// Streams that are active.
+    pub active_streams: u64,
+    /// Frames the sessions emitted.
+    pub frames: u64,
+    /// Payload bytes the sessions emitted.
+    pub bytes: u64,
+    /// Sessions that have completed, the ones [`Self::completed_duration`] covers.
+    pub completed_sessions: u64,
+    /// Sum of the lifetimes of the completed sessions.
+    pub completed_duration: SignedDuration,
+    /// Whether a scan bound left sessions out, so every figure is a lower bound.
+    pub scan_limit_reached: bool,
+}
+
+impl SystemTotals {
+    /// Count `session` into the totals.
+    pub fn add(&mut self, session: &StreamSession) {
+        let stats = session.stats();
+        self.sessions += 1;
+        self.active_sessions += u64::from(session.is_active());
+        self.streams += stats.total_streams;
+        self.active_streams += stats.active_streams;
+        self.frames += stats.total_frames;
+        self.bytes += stats.total_bytes;
+        if let Some(duration) = session.duration() {
+            self.completed_sessions += 1;
+            self.completed_duration = self.completed_duration.saturating_add(duration);
+        }
+    }
 }
 
 // Use the canonical PriorityDistribution from events

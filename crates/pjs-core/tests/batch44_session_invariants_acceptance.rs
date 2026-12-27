@@ -84,7 +84,6 @@ enum Op {
     Create,
     Start(usize),
     Complete(usize),
-    Fail(usize),
     Cancel(usize),
     Close,
 }
@@ -94,7 +93,6 @@ fn op() -> impl Strategy<Value = Op> {
         8 => Just(Op::Create),
         4 => (0..12_usize).prop_map(Op::Start),
         3 => (0..12_usize).prop_map(Op::Complete),
-        2 => (0..12_usize).prop_map(Op::Fail),
         2 => (0..12_usize).prop_map(Op::Cancel),
         1 => Just(Op::Close),
     ]
@@ -114,7 +112,6 @@ proptest! {
                 Op::Create => ids.extend(session.create_stream(JsonData::Null).ok()),
                 Op::Start(i) => drop(pick(&ids, i).map(|id| session.start_stream(id))),
                 Op::Complete(i) => drop(pick(&ids, i).map(|id| session.complete_stream(id))),
-                Op::Fail(i) => drop(pick(&ids, i).map(|id| session.fail_stream(id, "x".to_owned()))),
                 Op::Cancel(i) => drop(pick(&ids, i).map(|id| session.cancel_stream(id))),
                 Op::Close => drop(session.close()),
             }

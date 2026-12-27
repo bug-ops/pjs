@@ -67,16 +67,6 @@ fn test_stream_session_new_with_max_timeout_is_not_expired() {
     assert!(!session.is_expired());
 }
 
-#[test]
-fn test_extend_timeout_moves_expiry_strictly_forward() {
-    let mut session = StreamSession::new(SessionConfig::default());
-    let before = session.expires_at();
-    session
-        .extend_timeout(SessionTimeout::try_from(60u64).expect("in range"))
-        .expect("extension succeeds");
-    assert!(session.expires_at() > before);
-}
-
 fn session_json_with_stream() -> (Value, String) {
     let mut session = StreamSession::new(SessionConfig::default());
     session.activate().expect("activates");

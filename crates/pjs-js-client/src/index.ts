@@ -42,6 +42,7 @@ export { JsonReconstructor } from './core/json-reconstructor.js';
 // Transport implementations
 export { Transport } from './transport/base.js';
 export { HttpTransport } from './transport/http.js';
+export type { HttpFailureContext } from './transport/http.js';
 export { WebSocketTransport } from './transport/websocket.js';
 export { SSETransport } from './transport/sse.js';
 export { WasmBackend, createWasmBackend } from './transport/wasm-backend.js';

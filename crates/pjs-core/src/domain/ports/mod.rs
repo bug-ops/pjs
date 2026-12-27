@@ -20,7 +20,7 @@ pub use gat::{EventPublisherGat, FrameStoreGat, FrameStorePage, StreamRepository
 pub use repositories::{
     EvictedSession, OwnerFilter, Pagination, PriorityDistribution, SessionPagination,
     SessionQueryCriteria, SessionQueryCriteriaBuilder, SessionQueryResult, SessionSortField,
-    SortOrder,
+    SortOrder, SystemTotals,
 };
 
 // Legacy async_trait implementations removed - use GAT versions instead

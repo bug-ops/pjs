@@ -665,6 +665,9 @@ where
 {
     match query_system_stats(state, StatsScope::All).await {
         Ok(stats) => {
+            if stats.scan_limit_reached {
+                tracing::warn!("state gauges are lower bounds: session scan limit reached");
+            }
             metrics::gauge!(ACTIVE_SESSIONS).set(stats.active_sessions as f64);
             metrics::gauge!(ACTIVE_STREAMS).set(stats.active_streams as f64);
             true

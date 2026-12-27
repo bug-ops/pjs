@@ -143,7 +143,6 @@ fn test_session_health_response_from_domain() {
     let health = SessionHealth {
         is_healthy: true,
         active_streams: 5,
-        failed_streams: 2,
         is_expired: false,
         uptime_seconds: 3600,
     };
@@ -151,7 +150,6 @@ fn test_session_health_response_from_domain() {
     let response: SessionHealthResponse = health.into();
     assert!(response.is_healthy);
     assert_eq!(response.active_streams, 5);
-    assert_eq!(response.failed_streams, 2);
     assert!(!response.is_expired);
     assert_eq!(response.uptime_seconds, 3600);
 }
@@ -161,7 +159,6 @@ fn test_session_health_response_serialize() {
     let response = SessionHealthResponse {
         is_healthy: true,
         active_streams: 3,
-        failed_streams: 1,
         is_expired: false,
         uptime_seconds: 7200,
     };
@@ -169,7 +166,7 @@ fn test_session_health_response_serialize() {
     let json = serde_json::to_value(&response).unwrap();
     assert_eq!(json.get("is_healthy"), Some(&json!(true)));
     assert_eq!(json.get("active_streams"), Some(&json!(3)));
-    assert_eq!(json.get("failed_streams"), Some(&json!(1)));
+    assert_eq!(json.get("failed_streams"), None);
     assert_eq!(json.get("is_expired"), Some(&json!(false)));
     assert_eq!(json.get("uptime_seconds"), Some(&json!(7200)));
 }
@@ -179,7 +176,6 @@ fn test_session_health_response_expired_session() {
     let health = SessionHealth {
         is_healthy: false,
         active_streams: 0,
-        failed_streams: 0,
         is_expired: true,
         uptime_seconds: 0,
     };
@@ -253,7 +249,6 @@ fn test_session_health_response_large_uptime() {
     let health = SessionHealth {
         is_healthy: true,
         active_streams: 1000,
-        failed_streams: 500,
         is_expired: false,
         uptime_seconds: 86400 * 365,
     };

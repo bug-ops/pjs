@@ -7,12 +7,17 @@
 
 import {
   FrameType,
+  isMissingValue,
   isPatchOperationKind,
   PJSErrorType,
   Priority
 } from '../types/index.js';
 
 import { isValidJsonPath } from './json-path.js';
+
+/** The protocol priority range; {@link Priority} only names common levels. */
+const MIN_PRIORITY = 1;
+const MAX_PRIORITY = 255;
 
 /**
  * Processes and validates PJS frames according to protocol specification
@@ -53,8 +58,12 @@ export class FrameProcessor {
 
     if (typeof candidate.priority !== 'number') {
       errors.push('Frame missing numeric priority field');
-    } else if (candidate.priority < 0 || candidate.priority > 100) {
-      errors.push('Priority must be between 0 and 100');
+    } else if (
+      !Number.isInteger(candidate.priority) ||
+      candidate.priority < MIN_PRIORITY ||
+      candidate.priority > MAX_PRIORITY
+    ) {
+      errors.push(`Priority must be an integer from ${MIN_PRIORITY} to ${MAX_PRIORITY}`);
     }
 
     if (candidate.frame_type === FrameType.Skeleton) {
@@ -197,6 +206,8 @@ export class FrameProcessor {
 
     if (!isPatchOperationKind(candidate.operation)) {
       errors.push(`Patch operation ${index} has invalid operation: ${candidate.operation}`);
+    } else if (isMissingValue(candidate.operation, candidate.value)) {
+      errors.push(`Patch operation ${index} (${candidate.operation}) must have a value`);
     }
   }
 }

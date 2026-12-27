@@ -3,7 +3,7 @@
 use crate::domain::aggregates::{ClientInfo, ClientText};
 use axum::{
     Json,
-    extract::{Query, State},
+    extract::{Query, State, rejection::JsonRejection},
     http::{StatusCode, header},
 };
 
@@ -38,13 +38,15 @@ pub(crate) async fn create_session<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     RequestPrincipal(owner): RequestPrincipal,
     headers: axum::http::HeaderMap,
-    Json(request): Json<CreateSessionRequest>,
+    request: Result<Json<CreateSessionRequest>, JsonRejection>,
 ) -> Result<Json<CreateSessionResponse>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
     F: FrameStoreGat + Send + Sync + 'static,
 {
+    let Json(request) = request?;
+
     let session_timeout = request
         .timeout_seconds
         .map_or_else(|| Ok(SessionTimeout::default()), SessionTimeout::try_from)

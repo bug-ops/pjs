@@ -4,16 +4,29 @@ use crate::{
     application::{ApplicationError, ApplicationResult, handlers::QueryHandlerGat, queries::*},
     domain::{
         SessionState,
-        entities::Stream,
+        aggregates::StreamSession,
         ports::{
             FrameStoreGat, OwnerFilter, SessionPagination, SessionQueryCriteria,
             StreamRepositoryGat,
         },
+        value_objects::SessionId,
     },
 };
 use std::{sync::Arc, time::Instant};
 
 use crate::domain::config::MAX_FRAMES_PAGE_SIZE;
+
+/// The stored session, or [`ApplicationError::NotFound`].
+async fn load_session<R: StreamRepositoryGat>(
+    repository: &R,
+    session_id: SessionId,
+) -> ApplicationResult<StreamSession> {
+    repository
+        .find_session(session_id)
+        .await
+        .map_err(ApplicationError::Domain)?
+        .ok_or_else(|| ApplicationError::session_not_found(session_id))
+}
 
 /// Handler for session-related queries
 #[derive(Debug)]
@@ -49,10 +62,7 @@ where
         if owner.as_ref() == Some(&query.principal) {
             Ok(())
         } else {
-            Err(ApplicationError::NotFound(format!(
-                "Session {} not found",
-                query.session_id
-            )))
+            Err(ApplicationError::session_not_found(query.session_id))
         }
     }
 }
@@ -64,14 +74,7 @@ where
     type Response = SessionResponse;
 
     async fn handle(&self, query: GetSessionQuery) -> ApplicationResult<Self::Response> {
-        let session = self
-            .repository
-            .find_session(query.session_id.into())
-            .await
-            .map_err(ApplicationError::Domain)?
-            .ok_or_else(|| {
-                ApplicationError::NotFound(format!("Session {} not found", query.session_id))
-            })?;
+        let session = load_session(&*self.repository, query.session_id.into()).await?;
 
         Ok(SessionResponse { session })
     }
@@ -114,14 +117,7 @@ where
     type Response = HealthResponse;
 
     async fn handle(&self, query: GetSessionHealthQuery) -> ApplicationResult<Self::Response> {
-        let session = self
-            .repository
-            .find_session(query.session_id.into())
-            .await
-            .map_err(ApplicationError::Domain)?
-            .ok_or_else(|| {
-                ApplicationError::NotFound(format!("Session {} not found", query.session_id))
-            })?;
+        let session = load_session(&*self.repository, query.session_id.into()).await?;
 
         let health = session.health_check();
 
@@ -197,14 +193,7 @@ where
     type Response = SessionStatsResponse;
 
     async fn handle(&self, query: GetSessionStatsQuery) -> ApplicationResult<Self::Response> {
-        let session = self
-            .repository
-            .find_session(query.session_id.into())
-            .await
-            .map_err(ApplicationError::Domain)?
-            .ok_or_else(|| {
-                ApplicationError::NotFound(format!("Session {} not found", query.session_id))
-            })?;
+        let session = load_session(&*self.repository, query.session_id.into()).await?;
 
         let streams = session.streams();
         let active_stream_count = streams.values().filter(|s| s.is_active()).count();
@@ -256,51 +245,14 @@ where
     type Response = StreamResponse;
 
     async fn handle(&self, query: GetStreamQuery) -> ApplicationResult<Self::Response> {
-        let session = self
-            .session_repository
-            .find_session(query.session_id.into())
-            .await
-            .map_err(ApplicationError::Domain)?
-            .ok_or_else(|| {
-                ApplicationError::NotFound(format!("Session {} not found", query.session_id))
-            })?;
+        let session = load_session(&*self.session_repository, query.session_id.into()).await?;
 
         let stream = session
             .stream(query.stream_id.into())
-            .ok_or_else(|| {
-                ApplicationError::NotFound(format!("Stream {} not found", query.stream_id))
-            })?
+            .ok_or_else(|| ApplicationError::stream_not_found(query.stream_id))?
             .clone();
 
         Ok(StreamResponse { stream })
-    }
-}
-
-impl<R, F> QueryHandlerGat<GetStreamsForSessionQuery> for StreamQueryHandler<R, F>
-where
-    R: StreamRepositoryGat + Send + Sync,
-    F: FrameStoreGat + Send + Sync,
-{
-    type Response = StreamsResponse;
-
-    async fn handle(&self, query: GetStreamsForSessionQuery) -> ApplicationResult<Self::Response> {
-        let session = self
-            .session_repository
-            .find_session(query.session_id.into())
-            .await
-            .map_err(ApplicationError::Domain)?
-            .ok_or_else(|| {
-                ApplicationError::NotFound(format!("Session {} not found", query.session_id))
-            })?;
-
-        let streams: Vec<Stream> = session
-            .streams()
-            .values()
-            .filter(|stream| query.include_inactive || stream.is_active())
-            .cloned()
-            .collect();
-
-        Ok(StreamsResponse { streams })
     }
 }
 
@@ -324,11 +276,11 @@ where
                 .session_exists(query.session_id.into())
                 .await
                 .map_err(ApplicationError::Domain)?;
-            return Err(ApplicationError::NotFound(if session_exists {
-                format!("Stream {} not found", query.stream_id)
+            return Err(if session_exists {
+                ApplicationError::stream_not_found(query.stream_id)
             } else {
-                format!("Session {} not found", query.session_id)
-            }));
+                ApplicationError::session_not_found(query.session_id)
+            });
         }
 
         // Cap requested page size to MAX_FRAMES_PAGE_SIZE so a client cannot
@@ -415,53 +367,31 @@ where
             StatsScope::All => OwnerFilter::Any,
             StatsScope::OwnedBy(principal) => OwnerFilter::Only(principal),
         };
-        let sessions = self
+        let totals = self
             .repository
-            .find_sessions(SessionQueryCriteria::new(owner))
+            .aggregate_stats(owner)
             .await
             .map_err(ApplicationError::Domain)?;
 
-        let total_sessions = sessions.len() as u64;
-        let active_sessions = sessions.iter().filter(|s| s.is_active()).count() as u64;
-
-        let mut total_streams = 0u64;
-        let mut active_streams = 0u64;
-        let mut total_frames = 0u64;
-        let mut total_bytes = 0u64;
-        let mut total_duration_ms = 0f64;
-        let mut completed_sessions = 0u64;
-
-        for session in &sessions {
-            let stats = session.stats();
-            total_streams += stats.total_streams;
-            active_streams += stats.active_streams;
-            total_frames += stats.total_frames;
-            total_bytes += stats.total_bytes;
-
-            if let Some(duration) = session.duration() {
-                total_duration_ms += duration.as_millis() as f64;
-                completed_sessions += 1;
-            }
-        }
-
-        let average_session_duration_seconds = if completed_sessions > 0 {
-            total_duration_ms / completed_sessions as f64 / 1000.0
+        let average_session_duration_seconds = if totals.completed_sessions > 0 {
+            totals.completed_duration.as_secs_f64() / totals.completed_sessions as f64
         } else {
             0.0
         };
 
         // Floor to 1 to avoid divide-by-zero when the query runs immediately on startup.
         let uptime_seconds = self.started_at.elapsed().as_secs().max(1);
-        let frames_per_second = total_frames as f64 / uptime_seconds as f64;
-        let bytes_per_second = total_bytes as f64 / uptime_seconds as f64;
+        let frames_per_second = totals.frames as f64 / uptime_seconds as f64;
+        let bytes_per_second = totals.bytes as f64 / uptime_seconds as f64;
 
         Ok(SystemStatsResponse {
-            total_sessions,
-            active_sessions,
-            total_streams,
-            active_streams,
-            total_frames,
-            total_bytes,
+            total_sessions: totals.sessions,
+            active_sessions: totals.active_sessions,
+            total_streams: totals.streams,
+            active_streams: totals.active_streams,
+            total_frames: totals.frames,
+            total_bytes: totals.bytes,
+            scan_limit_reached: totals.scan_limit_reached,
             average_session_duration_seconds,
             frames_per_second,
             bytes_per_second,
@@ -475,8 +405,9 @@ mod tests {
     use super::*;
     use crate::domain::{
         aggregates::{ClientInfo, StreamSession, stream_session::SessionConfig},
+        entities::Frame,
         ports::TimeProvider,
-        value_objects::SessionId,
+        value_objects::{JsonData, Priority, SessionId},
     };
     use crate::test_support::MockRepository;
     use core::assert_matches;
@@ -698,6 +629,78 @@ mod tests {
             "uptime_seconds should be at least 10, got {}",
             result.uptime_seconds
         );
+    }
+
+    struct SteppedClock(parking_lot::Mutex<Timestamp>);
+
+    impl TimeProvider for SteppedClock {
+        fn now(&self) -> Timestamp {
+            *self.0.lock()
+        }
+    }
+
+    /// A session that delivered one stream of `data` and, when `lifetime` is
+    /// given, was closed that many seconds after it was created.
+    fn delivered_session(data: JsonData, lifetime: Option<i64>) -> (StreamSession, Vec<Frame>) {
+        let start = Timestamp::now();
+        let clock = Arc::new(SteppedClock(parking_lot::Mutex::new(start)));
+        let mut session =
+            StreamSession::with_time_provider(SessionConfig::default(), clock.clone());
+        session.activate().unwrap();
+        let stream_id = session.create_stream(data).unwrap();
+        session.start_stream(stream_id).unwrap();
+        let delivery = session
+            .claim_delivery(stream_id, std::time::Instant::now())
+            .unwrap()
+            .prepare(Priority::BACKGROUND, std::num::NonZeroUsize::MIN)
+            .unwrap();
+        let frames = session.complete_delivery(delivery).unwrap();
+        if let Some(seconds) = lifetime {
+            *clock.0.lock() = start + jiff::SignedDuration::from_secs(seconds);
+            session.close().unwrap();
+        }
+        (session, frames)
+    }
+
+    #[tokio::test]
+    async fn test_system_stats_sum_traffic_and_completed_lifetimes() {
+        use std::time::{Duration, Instant};
+
+        let repository = Arc::new(MockRepository::new());
+        let mut frames = Vec::new();
+        for (data, lifetime) in [
+            (serde_json::json!({"a": 1}), Some(40)),
+            (serde_json::json!({"b": "text", "c": 2}), Some(20)),
+            (serde_json::json!({"d": true}), None),
+        ] {
+            let (session, delivered) = delivered_session(data.into(), lifetime);
+            repository.add_session(session);
+            frames.extend(delivered);
+        }
+        let total_frames = frames.len() as u64;
+        let total_bytes: u64 = frames.iter().map(|f| f.estimated_size() as u64).sum();
+        let started_at = Instant::now()
+            .checked_sub(Duration::from_secs(100))
+            .unwrap();
+        let handler = SystemQueryHandler::with_start_time(repository, started_at);
+
+        let stats = QueryHandlerGat::handle(
+            &handler,
+            GetSystemStatsQuery {
+                scope: crate::application::queries::StatsScope::All,
+            },
+        )
+        .await
+        .unwrap();
+
+        let uptime = stats.uptime_seconds as f64;
+        assert!(stats.uptime_seconds >= 100);
+        assert_eq!(stats.total_frames, total_frames);
+        assert_eq!(stats.total_bytes, total_bytes);
+        assert_eq!(stats.frames_per_second, total_frames as f64 / uptime);
+        assert_eq!(stats.bytes_per_second, total_bytes as f64 / uptime);
+        // The open session has no lifetime to average yet.
+        assert_eq!(stats.average_session_duration_seconds, 30.0);
     }
 
     #[tokio::test]
@@ -1385,16 +1388,12 @@ mod tests {
             ))
             .unwrap();
         heavy.start_stream(heavy_stream).unwrap();
-        let plan = heavy
-            .plan_stream_frames(heavy_stream, Priority::LOW)
+        let delivery = heavy
+            .claim_delivery(heavy_stream, Instant::now())
+            .unwrap()
+            .prepare(Priority::LOW, std::num::NonZeroUsize::new(100).unwrap())
             .unwrap();
-        heavy
-            .commit_stream_frames(
-                heavy_stream,
-                plan,
-                std::num::NonZeroUsize::new(100).unwrap(),
-            )
-            .unwrap();
+        heavy.complete_delivery(delivery).unwrap();
         let heavy_id = heavy.id();
 
         // Session with no streams, so total_bytes stays zero.

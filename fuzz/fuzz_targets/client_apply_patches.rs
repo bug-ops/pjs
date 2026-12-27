@@ -8,6 +8,8 @@ use pjson_rs::{
 
 const CAP_UNIT: usize = 16;
 const HEAD_BYTES: usize = 3;
+/// The accounted size of the empty state `{}`; a cap below it cannot be kept.
+const MIN_CAP: usize = 2;
 const WHOLE_BATCH: u8 = 1;
 
 fn assert_within_cap(harness: &ClientPatchHarness, max_bytes: usize) {
@@ -64,7 +66,7 @@ fuzz_target!(|data: &[u8]| {
     let Some((head, body)) = data.split_first_chunk::<HEAD_BYTES>() else {
         return;
     };
-    let max_bytes = usize::from(u16::from_le_bytes([head[1], head[2]])) * CAP_UNIT;
+    let max_bytes = (usize::from(u16::from_le_bytes([head[1], head[2]])) * CAP_UNIT).max(MIN_CAP);
     let Ok(patches) = serde_json::from_slice::<Vec<WirePatch>>(body) else {
         return;
     };

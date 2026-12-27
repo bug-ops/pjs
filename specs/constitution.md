@@ -31,7 +31,7 @@ related:
 
 ## II. Technology Stack
 
-- Rust edition 2024, resolver 3. MSRV 1.89 for `pjson-rs-domain` and `pjs-wasm`, MSRV 1.100 for `pjson-rs` (`rust-version = "1.100"`, no nightly-only language or library features, checked in CI: 1.89 by the `msrv` job, 1.100 by the ordinary jobs on the default toolchain). `rust-toolchain.toml` selects stable 1.100 as the default toolchain; no nightly is pinned as the default. Nightly is used only by the Miri and fuzz CI jobs, which install one dated nightly explicitly (amended 2026-12-06, see Amendments).
+- Rust edition 2024, resolver 3. MSRV 1.89 for `pjson-rs-domain` and `pjs-wasm`, MSRV 1.100 for `pjson-rs` (`rust-version = "1.100"`, no nightly-only language or library features, checked in CI: 1.89 and 1.100 by the `msrv` job). `rust-toolchain.toml` selects stable 1.101.0 as the default toolchain (#1012); no nightly is pinned as the default. Nightly is used only by the Miri and fuzz CI jobs, which install one dated nightly explicitly (amended 2026-12-06, see Amendments).
 - Primary parser backend: `sonic-rs` (SIMD) selected at runtime in `parser/hybrid.rs`; zero-copy and simple parsers are fallbacks; `jiter` for partial parsing behind `partial-parse`.
 - Transport: `axum` 0.8 / `hyper` / `tokio-tungstenite`; compression via `brotli`, `flate2`, `zstd` behind `compression`.
 - The `mimalloc` allocator is opt-in and must not conflict with a consumer's `#[global_allocator]`; see [[decisions/adr-001-allocator-decision]].

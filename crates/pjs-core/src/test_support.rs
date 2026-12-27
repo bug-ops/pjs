@@ -12,8 +12,8 @@ use crate::domain::{
     entities::{Frame, SourceDocument, stream::StreamConfig},
     events::DomainEvent,
     ports::{
-        EventPublisherGat, EvictedSession, SessionPagination, SessionQueryCriteria,
-        SessionQueryResult, SessionSortField, SortOrder, StreamRepositoryGat,
+        EventPublisherGat, EvictedSession, OwnerFilter, SessionPagination, SessionQueryCriteria,
+        SessionQueryResult, SessionSortField, SortOrder, StreamRepositoryGat, SystemTotals,
     },
     principal::Principal,
     value_objects::{Priority, SessionId, StreamId},
@@ -83,19 +83,6 @@ impl StreamRepositoryGat for MockRepository {
             DomainError::SessionNotFound(format!("Session {session_id} not found"))
         })?;
         session.start_stream(stream_id)?;
-        Ok(session.take_events().into_iter().collect())
-    }
-
-    async fn complete_stream_atomic(
-        &self,
-        session_id: SessionId,
-        stream_id: StreamId,
-    ) -> DomainResult<Vec<DomainEvent>> {
-        let mut sessions = self.sessions.lock();
-        let session = sessions.get_mut(&session_id).ok_or_else(|| {
-            DomainError::SessionNotFound(format!("Session {session_id} not found"))
-        })?;
-        session.complete_stream(stream_id)?;
         Ok(session.take_events().into_iter().collect())
     }
 
@@ -205,6 +192,17 @@ impl StreamRepositoryGat for MockRepository {
             .filter(|session| criteria.matches(session))
             .cloned()
             .collect())
+    }
+
+    async fn aggregate_stats(&self, owner: OwnerFilter) -> DomainResult<SystemTotals> {
+        let criteria = SessionQueryCriteria::new(owner);
+        let mut totals = SystemTotals::default();
+        for session in self.sessions.lock().values() {
+            if criteria.matches(session) {
+                totals.add(session);
+            }
+        }
+        Ok(totals)
     }
 
     async fn find_sessions_by_criteria(

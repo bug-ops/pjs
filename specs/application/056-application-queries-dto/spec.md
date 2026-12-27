@@ -55,7 +55,7 @@ Document queries, response types, handler behaviour (limits, defaults, errors) a
 ## 3. Functional Requirements
 
 ### FR-001 Query set
-The crate shall define `GetSessionQuery`, `GetActiveSessionsQuery { limit, offset }`, `GetStreamQuery`, `GetStreamsForSessionQuery { include_inactive }`, `GetSessionHealthQuery`, `GetStreamFramesQuery { since_sequence, priority_filter, limit }`, `GetSessionStatsQuery`, `GetSystemStatsQuery { scope: StatsScope }`, `AuthorizeSessionAccessQuery`, `SearchSessionsQuery { filters: SessionFilters, sort_by, sort_order, limit, offset }`. Responses: `SessionResponse`, `SessionsResponse { sessions, total_count, has_more }`, `StreamResponse`, `StreamsResponse`, `FramesResponse { frames, total_count }`, `HealthResponse`, `SessionStatsResponse`, `SystemStatsResponse`.
+The crate shall define `GetSessionQuery`, `GetActiveSessionsQuery { limit, offset }`, `GetStreamQuery`, `GetSessionHealthQuery`, `GetStreamFramesQuery { since_sequence, priority_filter, limit }`, `GetSessionStatsQuery`, `GetSystemStatsQuery { scope: StatsScope }`, `AuthorizeSessionAccessQuery`, `SearchSessionsQuery { filters: SessionFilters, sort_by, sort_order, limit, offset }`. Responses: `SessionResponse`, `SessionsResponse { sessions, total_count, has_more }`, `StreamResponse`, `FramesResponse { frames, total_count }`, `HealthResponse`, `SessionStatsResponse`, `SystemStatsResponse`.
 Code: `application/queries/mod.rs`.
 
 ### FR-002 QueryHandlerGat
@@ -77,13 +77,13 @@ The handler shall clamp `limit` to `1..=100` (default 100) and `offset` to at mo
 Code: `query_handlers.rs`.
 
 ### FR-006 Stream queries
-`GetStreamQuery` and `GetStreamsForSessionQuery` shall read the stream from the owning session (`find_session` then `session.stream(id)`), returning `NotFound` for a missing session or stream. `include_inactive == false` keeps only streams for which `Stream::is_active()` (`Preparing` or `Streaming`).
+`GetStreamQuery` shall read the stream from the owning session (`find_session` then `session.stream(id)`), returning `NotFound` for a missing session or stream.
 
 ### FR-007 GetStreamFrames
 The handler shall verify the stream with `stream_exists` (on `false`, `session_exists` picks the "Session not found" or "Stream not found" `NotFound`), cap `limit` to `MAX_FRAMES_PAGE_SIZE` (1002; `None` becomes the cap), convert `priority_filter` via `Priority::try_from` (0 becomes a `Domain` error), and call `FrameStoreGat::get_frames`. `FramesResponse.total_count` is `FrameStorePage::total_matching`. `since_sequence` is exclusive. An evicted stream is `NotFound`.
 
 ### FR-008 System stats
-`GetSystemStatsQuery` shall call `find_sessions` for `StatsScope::All` or `StatsScope::OwnedBy(principal)` and sum the stats of the sessions the repository retains, closed ones included until eviction ([[055-application-commands/spec|055]] FR-014); they are a snapshot, not lifetime counters: totals do not drop when a session closes (#892), they drop when it is evicted. `GET /pjs/stats` uses `OwnedBy(caller)`; the public `/metrics` gauges use `All`. Rates are computed over `uptime_seconds = max(1, elapsed)`. The adapter caps scans at 10 000 across all owners.
+`GetSystemStatsQuery` shall call `aggregate_stats` for `StatsScope::All` or `StatsScope::OwnedBy(principal)`, which sums in place the stats of the sessions the repository retains, closed ones included until eviction ([[055-application-commands/spec|055]] FR-014); they are a snapshot, not lifetime counters: totals do not drop when a session closes (#892), they drop when it is evicted. `GET /pjs/stats` uses `OwnedBy(caller)`; the public `/metrics` gauges use `All`. Rates are computed over `uptime_seconds = max(1, elapsed)`. The adapter caps scans at 10 000 across all owners; `scan_limit_reached` in the response (and a `warn!` from the `/metrics` gauges) reports truncated totals (#999).
 
 ### FR-009 Id DTO
 `IdDto<T: IdMarker>` shall serialize transparently as a UUID string; aliases `SessionIdDto`, `StreamIdDto`. `From<Id<T>>`/`Into<Id<T>>` are infallible; `from_string` returns `uuid::Error` on a bad UUID; `Display` prints the UUID.
@@ -100,7 +100,8 @@ Code: `dto/schema_dto.rs`. No handler or endpoint consumes these DTOs yet.
 ## 4. Non-Functional Requirements
 - NFR-SEC-001: every page size is capped (sessions 100, frames 1000); offset is capped at 1 000 000.
 - NFR-SEC-002: schema DTO nesting is bounded during deserialization (60 unit tests in `schema_dto.rs` include depth cases).
-- NFR-PERF-001: stats and listings clone sessions out of the store; the cost is bounded by the adapter's scan/result caps (10 000).
+- NFR-PERF-001: stats copy no session and listings copy only the returned page (#999); the scan is bounded by the adapter's caps (10 000).
+- `SessionResponse` and `SessionsResponse` serialize only; they implement no `Deserialize` (#1001).
 
 ## 5. Data Model
 See FR-001. `SessionFilters { state: Option<SessionState>, created_after, created_before, client_info: Option<String>, has_active_streams }`. `SessionSortField` is re-exported from `domain::ports`; `application::queries::SortOrder` is separate from `domain::ports::SortOrder`.
@@ -130,7 +131,6 @@ See FR-001. `SessionFilters { state: Option<SessionState>, created_after, create
 - `GetActiveSessionsQuery` returns all states while `SearchSessions` defaults to `Active` and not expired; align or rename. [NEEDS CLARIFICATION]
 - Offset pagination order is unstable without `sort_by` because the store iterates a `DashMap` (see [[057-in-memory-repositories/spec|057]]); [[008-cursor-pagination-active-sessions/spec|008]] remains the place for cursor semantics.
 - The 10 000 scan cap applies across all tenants before the owner filter, so large deployments get truncated listings and sums (documented in SECURITY.md).
-- `GetStreamsForSessionQuery` is not used by any HTTP route.
 - `SessionResponse`/`StreamResponse` embed full domain entities (`StreamSession`, `Stream`, including `pending_events` and `source_data`, which is `null` for finished streams) in the response, leaking domain shape through the serialization boundary.
 - `ValidationErrorDto.error_type`, `SchemaRegistrationDto.id`, `ValidationRequestDto.schema_id` are `String` (stringly typed); `PriorityDto` deserialization is unvalidated.
 - Schema DTOs and `ValidationService` ([[054-domain-services/spec|054]]) are not wired to any endpoint.

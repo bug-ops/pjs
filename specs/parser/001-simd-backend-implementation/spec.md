@@ -22,7 +22,6 @@ code:
   - crates/pjs-core/Cargo.toml
   - crates/pjs-core/build.rs
   - .cargo/config.toml
-  - crates/pjs-core/src/parser/simd/mod.rs
 verified: 2026-11-15
 ---
 
@@ -34,7 +33,7 @@ verified: 2026-11-15
 > Evidence:
 > - Issue #115 closed 2026-04-28; delivered by PR #157 (`1af0eb6`, "activate SIMD backend and wire AVX-512 feature flag") together with #137 (`3356eaa`), which deleted `parser/hybrid.rs` (`HybridParser`, `SimdBackend`, `SerdeBackend`) as never-wired dead code (CHANGELOG, "Removed", #126).
 > - The replacement `Parser`/`SonicParser`/`SimpleParser` facade was itself removed in #495 (`fd15815`, CHANGELOG "BREAKING ... `pjson_rs::{Parser, SimpleParser, SonicParser, ParseConfig, ParseStats}`"). `rg 'HybridParser|SimdBackend' crates` returns no hits.
-> - Remaining SIMD surface: Cargo feature `simd-auto` (empty feature, default) and `simd-avx512 = ["sonic-rs/avx512"]` in `crates/pjs-core/Cargo.toml`; `crates/pjs-core/build.rs` (emits `cfg(pjs_simd)`, which has no readers in `pjs-core`); `.cargo/config.toml` (`-C target-cpu=native` for x86_64/aarch64); `parser/simd/mod.rs` (`SimdClassifier`, `SimdNumericOps` over `sonic_rs` values, used only by tests).
+> - Remaining SIMD surface: Cargo feature `simd-auto` (empty feature, default) and `simd-avx512 = ["sonic-rs/avx512"]` in `crates/pjs-core/Cargo.toml`; `crates/pjs-core/build.rs` (emits `cfg(pjs_simd)`, which has no readers in `pjs-core`); `.cargo/config.toml` (`-C target-cpu=native` for x86_64/aarch64).
 >
 > Drift from original spec:
 > - `simd-avx2`, `simd-neon`, `simd-sse42` features were removed (#368, `ab5aeec`); only `simd-auto` and `simd-avx512` remain.
@@ -52,7 +51,7 @@ verified: 2026-11-15
 
 | FR | Requirement | Status |
 |----|-------------|--------|
-| 1 | `SimdBackend` delegates to `sonic-rs` | superseded: struct removed; `sonic-rs` is a direct dependency used for serialization (`infrastructure/http/streaming.rs`) and in `parser/simd/mod.rs` |
+| 1 | `SimdBackend` delegates to `sonic-rs` | superseded: struct removed; `sonic-rs` is a direct dependency used for serialization (`infrastructure/http/streaming.rs`) |
 | 2 | `simd-auto` performs runtime CPU detection | superseded: handled inside `sonic-rs`; `simd-auto` only sets `cfg(pjs_simd)` in `build.rs` |
 | 3 | `HybridParser::simd_parser` is `Some` on supported platforms | superseded: type removed |
 | 4 | Existing parser correctness tests keep passing | done |

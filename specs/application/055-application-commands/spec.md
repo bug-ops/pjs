@@ -30,7 +30,7 @@ verified: 2026-12-07
 # Spec 055: Application Commands and Command Handlers
 
 > [!info] Verification (2026-11-15)
-> **State: implemented.** Seven commands are handled by `SessionCommandHandler<R, P, F>`. Mutations go through atomic repository methods; frame generation is store-then-commit (#889). `CompleteStreamCommand.checksum` is accepted and never read.
+> **State: implemented.** Six commands are handled by `SessionCommandHandler<R, P, F>`. Mutations go through atomic repository methods; frame generation is store-then-commit (#889).
 
 ## 1. Overview
 
@@ -53,11 +53,11 @@ Document commands, `CommandHandlerGat`, `SessionCommandHandler`, `CommandValidat
 ## 3. Functional Requirements
 
 ### FR-001 Commands are plain serde DTOs
-The crate shall define `CreateSessionCommand { config: SessionConfig, client: ClientInfo, owner: Principal }`, `CreateStreamCommand { session_id, source_data: JsonData, config: Option<StreamConfig> }`, `StartStreamCommand`, `GenerateFramesCommand { session_id, stream_id, priority_threshold: PriorityDto, max_frames }`, `CompleteStreamCommand { session_id, stream_id, checksum }`, `CloseSessionCommand`, `CancelStreamCommand { session_id, stream_id }`. Ids are `SessionIdDto`/`StreamIdDto`, priority is `PriorityDto`.
+The crate shall define `CreateSessionCommand { config: SessionConfig, client: ClientInfo, owner: Principal }`, `CreateStreamCommand { session_id, source_data: JsonData, config: Option<StreamConfig> }`, `StartStreamCommand`, `GenerateFramesCommand { session_id, stream_id, priority_threshold: PriorityDto, max_frames }`, `CloseSessionCommand`, `CancelStreamCommand { session_id, stream_id }`. Ids are `SessionIdDto`/`StreamIdDto`, priority is `PriorityDto`.
 Code: `application/commands/mod.rs`.
 
 ### FR-002 GAT handler traits
-`CommandHandlerGat<TCommand>` shall declare `type Response` and `fn handle(&self, command: TCommand) -> impl Future<Output = ApplicationResult<Self::Response>> + Send;` (return-position `impl Trait` in traits, stable, #806; implementors write `async fn handle`). `SessionCommandHandler<R, P, F>` shall implement it for all seven commands, with `R: StreamRepositoryGat`, `P: EventPublisherGat`, `F: FrameStoreGat`. Responses: `SessionId`, `StreamId`, `()`, `Vec<Frame>`.
+`CommandHandlerGat<TCommand>` shall declare `type Response` and `fn handle(&self, command: TCommand) -> impl Future<Output = ApplicationResult<Self::Response>> + Send;` (return-position `impl Trait` in traits, stable, #806; implementors write `async fn handle`). `SessionCommandHandler<R, P, F>` shall implement it for all six commands, with `R: StreamRepositoryGat`, `P: EventPublisherGat`, `F: FrameStoreGat`. Responses: `SessionId`, `StreamId`, `()`, `Vec<Frame>`.
 Code: `application/handlers/mod.rs`, `command_handlers.rs`.
 
 ### FR-003 Construction
@@ -66,15 +66,15 @@ Code: `application/handlers/mod.rs`, `command_handlers.rs`.
 ### FR-004 CreateSession
 When `CreateSessionCommand` is handled, the handler shall validate it (FR-009), build the session with the command's `owner`, set the command's `client` on it, call `activate()`, `save_session` and `publish_batch` of the drained events, and return the new `SessionId`. WHEN `save_session` fails with `ResourceExhausted` THE SYSTEM SHALL evict ended sessions with zero grace (FR-014) and save once more. The save-and-publish path (`save_and_publish`) drains events from the session before saving, so a later command on the stored session does not re-publish them.
 
-### FR-005 CreateStream, StartStream, CompleteStream, CloseSession
-Each shall call exactly one `*_atomic` repository method (`create_stream_atomic`, `start_stream_atomic`, `complete_stream_atomic`, `cancel_stream_atomic`, `close_session_atomic`) and then `publish_batch` the returned events; `CloseSession` then calls `evict_session` (an error is logged with `warn!`). `CreateStream` shall validate first (`source_data` must not be `JsonData::Null`), then build the `SourceDocument` outside any repository lock; WHEN `create_stream_atomic` fails with `ResourceExhausted` THE SYSTEM SHALL evict ended sessions with zero grace (FR-014) and try once more. Inside a Tokio runtime the command runs in its own task, so the frames of a stream retired to make room are deleted even when the caller is dropped. `DomainError::SessionNotFound` shall map to `ApplicationError::NotFound("Session {id} not found")`; every other `DomainError` maps to `ApplicationError::Domain`.
+### FR-005 CreateStream, StartStream, CancelStream, CloseSession
+Each shall call exactly one `*_atomic` repository method (`create_stream_atomic`, `start_stream_atomic`,  `cancel_stream_atomic`, `close_session_atomic`) and then `publish_batch` the returned events; `CloseSession` then calls `evict_session` (an error is logged with `warn!`). `CreateStream` shall validate first (`source_data` must not be `JsonData::Null`), then build the `SourceDocument` outside any repository lock, on the blocking pool under a per-handler permit (one per CPU) when the document is large (about 1000 values, or 32 KiB of text and patch paths, #995). The permit is waited for by the caller's future and held until the document is stored or refused. The crate-internal `create_stream_encoded(encoded_len, read)`, used by the HTTP adapter, decodes inside the same job when the input exceeds 32 KiB, so the number of decoded documents does not grow with the number of callers; WHEN `create_stream_atomic` fails with `ResourceExhausted` THE SYSTEM SHALL evict ended sessions with zero grace (FR-014) and try once more. Inside a Tokio runtime the command runs in its own task, so the frames of a stream retired to make room are deleted even when the caller is dropped. `DomainError::SessionNotFound` and `StreamNotFound` shall map to `ApplicationError::NotFound` in every command and query handler (one definition, `lookup_error`, #996); every other `DomainError` maps to `ApplicationError::Domain`.
 Code: `CommandHandlerGat` impls.
 
 ### FR-006 GenerateFrames
 The handler shall validate (`max_frames` in `1..=MAX_FRAMES_PER_REQUEST`, passed on as `NonZeroUsize`) and convert `PriorityDto` to `Priority`, then run the delivery in a detached Tokio task, so request cancellation does not cancel it (#889, #888). Without a Tokio runtime it returns an error instead of panicking.
 1. `begin_stream_delivery_atomic`, then `delete_frames_for_stream` unconditionally (a `Streaming` stream has no committed frames), then `append_frames`. Only this part runs under `DELIVERY_WALL_LIMIT` (30 s).
 2. `complete_stream_delivery_atomic` runs outside the wall limit.
-3. Rollback: a purge or append error abandons the claim without deleting; a wall-limit timeout neither deletes nor abandons (the lease expires and the next delivery purges); `StreamNotDeliverable` deletes then abandons; `ClaimLost` does nothing; a repository error leaves frames and claim.
+3. Rollback: a purge or append error abandons the claim without deleting; a wall-limit timeout during `begin_stream_delivery_atomic` releases the claim; a later one neither deletes nor abandons (the lease expires and the next delivery purges); `StreamNotDeliverable` deletes then abandons; `ClaimLost` does nothing; a repository error leaves frames and claim.
 4. After commit: publish events, increment `pjs_frames_total` (feature `metrics`), feed the dictionary corpus (feature `compression`, not wasm) only while `wants_samples` is true.
 
 ### FR-007 BatchGenerateFrames (removed)
@@ -138,12 +138,10 @@ WHEN a command's events contain `StreamEvicted` THE SYSTEM SHALL call `delete_fr
 ## 8. Agent Boundaries
 - Always: use `*_atomic` repository methods for mutations; store frames before committing a delivery; return `NotFound` for missing session.
 - Ask first: adding a field to a command (serialized); changing which `DomainError` become `NotFound`.
-- Never: mutate a `StreamSession` outside the repository lock; construct `ApplicationError::Domain` for a missing session.
+- Never: mutate a `StreamSession` outside the repository lock; construct `ApplicationError::Domain` for a missing session or stream.
 
 ## 9. Open Questions
-- `CompleteStreamCommand.checksum` is never read or verified.
-- `Start/Complete/Close` have no validators.
-- Inconsistent `NotFound` mapping: `StartStream`/`CompleteStream` return `Domain(StreamNotFound)`; the HTTP layer maps both forms to 404.
+- `Start/Close` have no validators.
 - No outbox: if `publish_batch` fails after the atomic state change, the state stays changed and drained events are lost.
 - `ApplicationError` is not `Clone`/`non_exhaustive`, and carries `String` payloads (stringly typed); `Authorization`, `Concurrency`, `Conflict`, `Logic` have no producer in handlers.
 - `AdjustmentUrgency` is dead code.

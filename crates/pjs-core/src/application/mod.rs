@@ -6,19 +6,25 @@
 pub mod commands;
 pub mod dto;
 pub mod handlers;
+pub(crate) mod offload;
 pub mod queries;
 pub mod shared;
 
+use crate::domain::{
+    DomainError,
+    value_objects::{SessionId, StreamId},
+};
+
 pub use commands::{
-    CancelStreamCommand, CloseSessionCommand, CompleteStreamCommand, CreateSessionCommand,
-    CreateStreamCommand, GenerateFramesCommand, StartStreamCommand,
+    CancelStreamCommand, CloseSessionCommand, CreateSessionCommand, CreateStreamCommand,
+    GenerateFramesCommand, StartStreamCommand,
 };
 pub use queries::{
     AuthorizeSessionAccessQuery, FramesResponse, GetActiveSessionsQuery, GetSessionHealthQuery,
     GetSessionQuery, GetSessionStatsQuery, GetStreamFramesQuery, GetStreamQuery,
-    GetStreamsForSessionQuery, GetSystemStatsQuery, HealthResponse, SearchSessionsQuery,
-    SessionFilters, SessionResponse, SessionSortField, SessionStatsResponse, SessionsResponse,
-    SortOrder, StatsScope, StreamResponse, StreamsResponse, SystemStatsResponse,
+    GetSystemStatsQuery, HealthResponse, SearchSessionsQuery, SessionFilters, SessionResponse,
+    SessionSortField, SessionStatsResponse, SessionsResponse, SortOrder, StatsScope,
+    StreamResponse, SystemStatsResponse,
 };
 pub use shared::AdjustmentUrgency;
 
@@ -55,4 +61,29 @@ pub enum ApplicationError {
     /// Generic application-layer logic error not covered by other variants.
     #[error("Application logic error: {0}")]
     Logic(String),
+}
+
+impl ApplicationError {
+    pub(crate) fn session_not_found(session_id: impl std::fmt::Display) -> Self {
+        Self::NotFound(format!("Session {session_id} not found"))
+    }
+
+    pub(crate) fn stream_not_found(stream_id: impl std::fmt::Display) -> Self {
+        Self::NotFound(format!("Stream {stream_id} not found"))
+    }
+}
+
+/// Maps the error of a repository call on `session_id`, so that an unknown
+/// session and an unknown `stream_id` are both [`ApplicationError::NotFound`].
+pub(crate) fn lookup_error(
+    session_id: SessionId,
+    stream_id: Option<StreamId>,
+) -> impl FnOnce(DomainError) -> ApplicationError {
+    move |error| match (error, stream_id) {
+        (DomainError::SessionNotFound(_), _) => ApplicationError::session_not_found(session_id),
+        (DomainError::StreamNotFound(_), Some(stream_id)) => {
+            ApplicationError::stream_not_found(stream_id)
+        }
+        (other, _) => ApplicationError::Domain(other),
+    }
 }

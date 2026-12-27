@@ -381,7 +381,8 @@ where
 pub struct CreateSessionRequest {
     /// Maximum number of streams the session is allowed to host concurrently.
     pub max_concurrent_streams: Option<usize>,
-    /// Idle timeout for the session, in seconds.
+    /// Lifetime of the session, in seconds from its creation; activity does not
+    /// extend it.
     pub timeout_seconds: Option<u64>,
     /// Optional human-readable client identifier.
     pub client_info: Option<String>,
@@ -408,17 +409,6 @@ pub struct StartStreamRequest {
     /// A `null` payload is rejected with `400 Bad Request`, after the caller's
     /// access to the session is checked and before any stream is created.
     pub data: JsonData,
-}
-
-/// Stream response parameters
-#[derive(Debug, Deserialize)]
-pub struct StreamParams {
-    /// Identifier of the streaming session.
-    pub session_id: String,
-    /// Optional minimum priority filter applied to emitted frames.
-    pub priority: Option<u8>,
-    /// Optional response format selector (for example, `"json"` or `"sse"`).
-    pub format: Option<String>,
 }
 
 /// Request body for generating priority-filtered frames on an existing stream.
@@ -462,8 +452,6 @@ pub struct SessionHealthResponse {
     pub is_healthy: bool,
     /// Number of streams currently in an active state.
     pub active_streams: usize,
-    /// Number of streams that have terminated with an error.
-    pub failed_streams: usize,
     /// Whether the session has passed its expiry instant.
     pub is_expired: bool,
     /// Number of seconds since the session was created.
@@ -475,7 +463,6 @@ impl From<SessionHealth> for SessionHealthResponse {
         Self {
             is_healthy: health.is_healthy,
             active_streams: health.active_streams,
-            failed_streams: health.failed_streams,
             is_expired: health.is_expired,
             uptime_seconds: health.uptime_seconds,
         }
@@ -845,7 +832,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// On the current streaming route (`GET .../frames/stream`, #511) this layer is
 /// close to a no-op even for the producer-stall case it does cover:
 /// `stream_stream_frames` fully materializes its frames into a `Vec` (bounded by
-/// `MAX_PAGINATION_LIMIT`) before streaming begins, and `BatchFrameStream` then
+/// `MAX_FRAMES_PAGE_SIZE`) before streaming begins, and `BatchFrameStream` then
 /// iterates that already-in-memory `Vec` — there is no upstream source that can
 /// actually stall mid-stream on this route today. This layer still has value for
 /// any future or other route whose data source can genuinely stall while producing

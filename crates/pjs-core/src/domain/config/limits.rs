@@ -61,8 +61,7 @@ pub const MAX_FINISHED_STREAMS_PER_SESSION: usize = 100;
 /// Maximum allowed session timeout (7 days).
 ///
 /// Enforced by `SessionTimeout`'s validating constructor, so every
-/// `SessionConfig` and `StreamSession::extend_timeout` call is in range. The
-/// 7-day ceiling is an operational choice, not a correctness requirement —
+/// `SessionConfig` is in range. The 7-day ceiling is an operational choice, not a correctness requirement —
 /// sessions are not meant to be long-lived resources.
 pub const MAX_SESSION_TIMEOUT_SECONDS: u64 = 604_800;
 

@@ -19,7 +19,7 @@ Spec: [[039-partial-json-jiter-parser/spec|039]]. Index: [[MOC-specs]].
 
 ## Architecture
 
-`JiterPartialParser::parse_partial` builds a `jiter::Jiter` over the input, wraps it in a private `Tokens` (jiter plus input length, so cursors are clamped), and calls a recursive `walk` that returns a `WalkOutcome`:
+`JiterPartialParser::parse_partial` builds a `jiter::Jiter` over the input and calls a recursive `walk` that returns a `WalkOutcome`:
 
 - `Complete { value, cursor, diagnostics }`
 - `Truncated { partial, cursor, diagnostics }` (tolerated EOF-class errors)
@@ -40,7 +40,7 @@ flowchart TD
   R2 --> H
 ```
 
-Helpers: `walk_string`, `walk_number`, `walk_array`, `walk_object`, `walk_with_peek`, `build_streaming_hint`, `collect_leaves`, `is_partial_tolerated` (re-implements jiter's `pub(crate)` tolerated-error set: EOF while parsing list/object/string/value, expected list/object comma or end).
+Helpers: `walk_string`, `walk_number`, `walk_array`, `walk_object`, `walk_with_peek`, `build_streaming_hint`, `collect_leaves`, `is_partial_tolerated` (re-implements jiter's `pub(crate)` tolerated-error set: EOF while parsing list/object/string/value only).
 
 ## Design decisions
 
@@ -59,7 +59,7 @@ Helpers: `walk_string`, `walk_number`, `walk_array`, `walk_object`, `walk_with_p
 | Function | Preconditions | Postconditions | Undefined / notes |
 |---|---|---|---|
 | `parse_partial(input)` | none (any bytes) | `Ok(r)` implies `r.consumed <= input.len()`; `r.is_complete` implies `consumed == input.len()` | `Err(LimitExceeded{InputSize})` above `max_input_size`; `Err(InvalidJson)` for hard syntax errors and depth overflow |
-| `parse_partial` on prefix `P` of a valid document `D` | `P` is a prefix of `D` | no error except truncated numbers `1.`/`1e` | the unparsed tail is `&input[consumed..]` |
+| `parse_partial` on prefix `P` of a valid document `D` | `P` is a prefix of `D` | no error | the unparsed tail is `&input[consumed..]` |
 | `JiterConfig::default()` | none | 100 MiB, depth 64, hints on, partial strings on; `NaN`, `Infinity` and out-of-range numbers are always refused (#966) | |
 | `streaming_hint` | `emit_streaming_hint` and container root | every leaf path in exactly one of the two vectors | tentative choice is hash-order dependent when objects have several keys |
 
@@ -72,5 +72,5 @@ Helpers: `walk_string`, `walk_number`, `walk_array`, `walk_object`, `walk_with_p
 
 ## Security notes
 
-- Bounded by `max_input_size` and `max_depth`; `consumed` clamping removes a past out-of-range slice hazard when partial strings step over a missing closing quote.
+- Bounded by `max_input_size` and `max_depth`; `consumed <= input.len()` relies on `jiter` >= 0.21 keeping its cursor in bounds when partial strings lack a closing quote; the exhaustive prefix tests and the fuzz target check it.
 - jiter's `num-bigint` feature means huge integer literals allocate; their cost is bounded by `max_input_size`.
