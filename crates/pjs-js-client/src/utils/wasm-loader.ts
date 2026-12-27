@@ -41,28 +41,31 @@ let cachedNodeModulePromise: Promise<typeof import('pjs-wasm')> | null = null;
 
 /**
  * Rewrites wasm-bindgen's `--target web` output — `export class`/`export
- * function` declarations plus one trailing `export { a, b as c };` — into a
+ * function` declarations plus `export { a, b as c };` lists (a `--dev` build
+ * emits two) — into a
  * CommonJS module body, and evaluates it via the standard
  * `(exports, require, module, __filename, __dirname)` wrapper. Only the two
  * export forms wasm-bindgen actually emits are supported; anything else
  * throws rather than silently producing a broken module.
+ *
+ * Exported for its tests; `index.ts` does not re-export it.
  */
-function evaluateEsmGlueAsCjs(
+export function evaluateEsmGlueAsCjs(
   source: string,
   filename: string,
   dirname: string,
   esmUrl: string,
   req: NodeRequire
 ): Record<string, unknown> {
-  const exportListMatch = source.match(/export\s*\{([^}]*)\}\s*;?\s*$/);
-  if (!exportListMatch || exportListMatch.index === undefined) {
+  const exportListPattern = /^export\s*\{([^}]*)\}\s*;?/gm;
+  const exportLists = Array.from(source.matchAll(exportListPattern), (match) => match[1]);
+  if (exportLists.length === 0) {
     throw new Error(
-      `pjs-wasm's generated module has an unexpected shape: no trailing "export { ... }" statement found in ${filename}`
+      `pjs-wasm's generated module has an unexpected shape: no "export { ... }" statement found in ${filename}`
     );
   }
 
-  const withoutExportList =
-    source.slice(0, exportListMatch.index) + source.slice(exportListMatch.index + exportListMatch[0].length);
+  const withoutExportList = source.replace(exportListPattern, '');
 
   const declExportPattern = /^export\s+(?:class|function|async\s+function|const|let)\s+([A-Za-z_$][\w$]*)/gm;
   const declExportedNames: string[] = [];
@@ -77,8 +80,8 @@ function evaluateEsmGlueAsCjs(
     // of an ES module.
     .replace(/import\.meta\.url/g, JSON.stringify(esmUrl));
 
-  const aggregateExportAssignments = exportListMatch[1]
-    .split(',')
+  const aggregateExportAssignments = exportLists
+    .flatMap((list) => list.split(','))
     .map((entry) => entry.trim())
     .filter(Boolean)
     .map((entry) => {

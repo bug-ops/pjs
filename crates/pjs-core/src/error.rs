@@ -31,8 +31,6 @@ pub enum LimitKind {
     ObjectKeys,
     /// String length
     StringLength,
-    /// WebSocket frame size in bytes
-    WebSocketFrameSize,
     /// Pooled buffer size in bytes
     BufferSize,
     /// Reconstructed data held for one client session, in bytes
@@ -47,7 +45,6 @@ impl fmt::Display for LimitKind {
             Self::ArrayLength => "Array length",
             Self::ObjectKeys => "Object key count",
             Self::StringLength => "String length",
-            Self::WebSocketFrameSize => "WebSocket frame size",
             Self::BufferSize => "Buffer size",
             Self::SessionBytes => "Reconstructed session data size",
         })
@@ -108,25 +105,6 @@ impl fmt::Display for CodecOperation {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum SessionIdViolation {
-    /// Shorter than the minimum length
-    #[error("{len} characters (minimum {min})")]
-    TooShort {
-        /// Actual length
-        len: usize,
-        /// Minimum length
-        min: usize,
-    },
-    /// Longer than the maximum length
-    #[error("{len} characters (maximum {max})")]
-    TooLong {
-        /// Actual length
-        len: usize,
-        /// Maximum length
-        max: usize,
-    },
-    /// Contains a character other than alphanumerics, hyphens and underscores
-    #[error("only alphanumeric characters, hyphens and underscores are allowed")]
-    InvalidCharacter,
     /// The nil UUID
     #[error("the nil session id is not allowed")]
     Nil,

@@ -40,6 +40,22 @@ fn create_repository_with_sessions(count: usize) -> GatInMemoryStreamRepository 
     repo
 }
 
+/// The id of one stored session, for the single-key lookups.
+async fn any_session_id(repo: &GatInMemoryStreamRepository) -> SessionId {
+    let result = repo
+        .find_sessions_by_criteria(
+            SessionQueryCriteria::new(OwnerFilter::Any),
+            SessionPagination::default(),
+        )
+        .await
+        .unwrap();
+    result
+        .sessions
+        .first()
+        .map(|s| s.id())
+        .unwrap_or_else(SessionId::new)
+}
+
 fn bench_find_session(c: &mut Criterion) {
     let mut group = c.benchmark_group("gat_find_session");
     group.throughput(Throughput::Elements(1));
@@ -51,47 +67,12 @@ fn bench_find_session(c: &mut Criterion) {
             .build()
             .unwrap();
 
-        // Get a valid session ID for lookup
-        let session_id = rt.block_on(async {
-            let sessions = repo
-                .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
-                .await
-                .unwrap();
-            sessions
-                .first()
-                .map(|s| s.id())
-                .unwrap_or_else(SessionId::new)
-        });
+        let session_id = rt.block_on(any_session_id(&repo));
 
         group.bench_with_input(BenchmarkId::new("O(1)_lookup", size), size, |b, _| {
             b.iter(|| {
                 rt.block_on(async {
                     let result = repo.find_session(black_box(session_id)).await;
-                    black_box(result)
-                })
-            });
-        });
-    }
-    group.finish();
-}
-
-fn bench_find_sessions(c: &mut Criterion) {
-    let mut group = c.benchmark_group("gat_find_sessions");
-
-    for size in [100, 500, 1000].iter() {
-        group.throughput(Throughput::Elements(*size as u64));
-        let repo = create_repository_with_sessions(*size);
-        let rt = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .unwrap();
-
-        group.bench_with_input(BenchmarkId::new("O(n)_filter", size), size, |b, _| {
-            b.iter(|| {
-                rt.block_on(async {
-                    let result = repo
-                        .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
-                        .await;
                     black_box(result)
                 })
             });
@@ -150,16 +131,7 @@ fn bench_session_exists(c: &mut Criterion) {
             .build()
             .unwrap();
 
-        let session_id = rt.block_on(async {
-            let sessions = repo
-                .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
-                .await
-                .unwrap();
-            sessions
-                .first()
-                .map(|s| s.id())
-                .unwrap_or_else(SessionId::new)
-        });
+        let session_id = rt.block_on(any_session_id(&repo));
 
         group.bench_with_input(BenchmarkId::new("O(1)_check", size), size, |b, _| {
             b.iter(|| {
@@ -218,7 +190,10 @@ fn bench_concurrent_operations(c: &mut Criterion) {
                             let repo_clone = repo.clone();
                             handles.push(tokio::spawn(async move {
                                 let _ = repo_clone
-                                    .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
+                                    .find_sessions_by_criteria(
+                                        SessionQueryCriteria::new(OwnerFilter::Any),
+                                        SessionPagination::default(),
+                                    )
                                     .await;
                             }));
                         }
@@ -254,16 +229,7 @@ fn bench_latency_distribution(c: &mut Criterion) {
         .build()
         .unwrap();
 
-    let session_id = rt.block_on(async {
-        let sessions = repo
-            .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
-            .await
-            .unwrap();
-        sessions
-            .first()
-            .map(|s| s.id())
-            .unwrap_or_else(SessionId::new)
-    });
+    let session_id = rt.block_on(any_session_id(&repo));
 
     group.bench_function("p99_find_session", |b| {
         b.iter(|| {
@@ -289,7 +255,6 @@ fn bench_latency_distribution(c: &mut Criterion) {
 criterion_group!(
     benches,
     bench_find_session,
-    bench_find_sessions,
     bench_find_sessions_by_criteria,
     bench_session_exists,
     bench_save_session,

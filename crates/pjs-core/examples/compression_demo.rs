@@ -113,15 +113,18 @@ fn demo_dictionary_compression() -> Result<(), Box<dyn std::error::Error>> {
     let compressor =
         SchemaCompressor::with_strategy(CompressionStrategy::Dictionary { dictionary });
 
-    let data = json!({
-        "product": {
-            "name": "MacBook",
+    // Each dictionary entry has to repeat, otherwise the dictionary outweighs the savings.
+    let products = ["MacBook", "iMac", "iPhone", "iPad", "AirPods", "HomePod"].map(|name| {
+        json!({
+            "name": name,
             "category": "Electronics",
             "brand": "Apple",
             "status": "available"
-        },
-        "store_status": "operational"
+        })
     });
+    let stores = ["San Francisco", "New York", "London"]
+        .map(|city| json!({"city": city, "status": "operational"}));
+    let data = json!({ "products": products, "stores": stores });
 
     let original_size = serde_json::to_string(&data)?.len();
     let compressed = compressor.compress(&data)?;

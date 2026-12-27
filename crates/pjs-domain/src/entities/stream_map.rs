@@ -133,16 +133,6 @@ impl StreamMut<'_> {
         self.0.start_streaming()
     }
 
-    /// Forwards to [`Stream::complete`].
-    pub fn complete(&mut self) -> DomainResult<()> {
-        self.0.complete()
-    }
-
-    /// Forwards to [`Stream::fail`].
-    pub fn fail(&mut self, error: String) -> DomainResult<()> {
-        self.0.fail(error)
-    }
-
     /// Forwards to [`Stream::cancel`].
     pub fn cancel(&mut self) -> DomainResult<()> {
         self.0.cancel()

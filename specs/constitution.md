@@ -32,7 +32,7 @@ related:
 ## II. Technology Stack
 
 - Rust edition 2024, resolver 3. MSRV 1.89 for `pjson-rs-domain` and `pjs-wasm`, MSRV 1.100 for `pjson-rs` (`rust-version = "1.100"`, no nightly-only language or library features, checked in CI: 1.89 and 1.100 by the `msrv` job). `rust-toolchain.toml` selects stable 1.101.0 as the default toolchain (#1012); no nightly is pinned as the default. Nightly is used only by the Miri and fuzz CI jobs, which install one dated nightly explicitly (amended 2026-12-06, see Amendments).
-- Primary parser backend: `sonic-rs` (SIMD) selected at runtime in `parser/hybrid.rs`; zero-copy and simple parsers are fallbacks; `jiter` for partial parsing behind `partial-parse`.
+- Parsing: the zero-copy parser in `parser/zero_copy.rs`; `jiter` for partial parsing behind `partial-parse`. `sonic-rs` (SIMD, `http-server`) serializes streaming responses and parses nothing.
 - Transport: `axum` 0.8 / `hyper` / `tokio-tungstenite`; compression via `brotli`, `flate2`, `zstd` behind `compression`.
 - The `mimalloc` allocator is opt-in and must not conflict with a consumer's `#[global_allocator]`; see [[decisions/adr-001-allocator-decision]].
 - YAML is validated with `fy` (fast-yaml); `serde_yaml` and `serde_yml` are not used.
@@ -65,7 +65,7 @@ related:
 
 ## VI. Performance
 
-- Performance is a core value: SIMD parsing, GAT zero-overhead ports, zero-copy where possible.
+- Performance is a core value: zero-overhead static-dispatch ports, SIMD serialization of streaming responses, zero-copy where possible.
 - Every change touching `parser/`, `stream/priority.rs` or `domain/ports/gat/` is benchmarked (`cargo bench -p pjs-bench`); a regression above 10 percent is P1.
 - No avoidable allocations or lost SIMD eligibility on hot paths.
 
@@ -88,6 +88,9 @@ related:
 
 > [!info] 2026-12-06, issue batch #807
 > Amended by explicit maintainer decision, recorded through the approved plan decisions U5 (MSRV 1.100 and stable return-position `impl Trait` in traits, issue #806, which supersedes #580) and the P4 lint work (#809): section I, async ports (RPITIT instead of nightly `impl_trait_in_assoc_type`); section II, MSRV and toolchain (pjs-core MSRV 1.100; the dated nightly default was dropped in this batch, #813, per [[decisions/adr-003-stable-default-toolchain|ADR-003]], because nightly is needed only for Miri and fuzz and rustfmt no longer needs it); section III, crate-level unsafe gate in `pjson-rs`. Effective when the batch PR merges.
+
+> [!info] 2026-12-27, issue #1031
+> Amended by explicit maintainer decision: factual correction of sections II and VI, which named `parser/hybrid.rs` and SIMD parsing, neither of which exists. Effective when the PR merges.
 
 ## See Also
 

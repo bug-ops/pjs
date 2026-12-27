@@ -1,6 +1,6 @@
 # PJS - Priority JSON Streaming Protocol
 
-High-performance Rust library for priority-based JSON streaming with SIMD acceleration (sonic-rs backend, runtime CPU dispatch).
+High-performance Rust library for priority-based JSON streaming. Streaming responses are serialized with `sonic-rs` (SIMD, runtime CPU dispatch); parsing does not use `sonic-rs`.
 
 ## Rust Toolchain
 

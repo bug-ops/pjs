@@ -28,8 +28,6 @@ pub enum StreamState {
     Streaming,
     /// Stream completed successfully
     Completed,
-    /// Stream failed with error
-    Failed,
     /// Stream was cancelled
     Cancelled,
 }
@@ -66,13 +64,12 @@ pub struct StreamStats {
 }
 
 /// Lifecycle position of a [`Stream`]; owns the data that only exists in a
-/// given state, so `completed_at` and the failure reason cannot disagree with it.
+/// given state, so `completed_at` cannot disagree with it.
 #[derive(Debug, Clone)]
 enum Lifecycle {
     Preparing,
     Streaming,
     Completed { at: Timestamp },
-    Failed { at: Timestamp, reason: String },
     Cancelled { at: Timestamp },
 }
 
@@ -117,10 +114,9 @@ pub struct FramePlan {
 ///
 /// # Wire format
 ///
-/// Serializes as the stream layout with `state`, `completed_at` and, only in
-/// the `Failed` state, `failure_reason`. Decoding validates that these agree
-/// with the state and that `next_sequence` is at least 1. The clock is not part
-/// of the wire format; a decoded stream uses the system clock.
+/// Serializes as the stream layout with `state` and `completed_at`. Decoding
+/// validates that these agree and that `next_sequence` is at least 1. The clock
+/// is not part of the wire format; a decoded stream uses the system clock.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(try_from = "StreamWire")]
 pub struct Stream {
@@ -154,8 +150,6 @@ struct StreamWire {
     created_at: Timestamp,
     updated_at: Timestamp,
     completed_at: Option<Timestamp>,
-    #[serde(default)]
-    failure_reason: Option<String>,
     next_sequence: u64,
     source_data: Option<JsonData>,
     metadata: HashMap<String, String>,
@@ -174,8 +168,6 @@ struct StreamRef<'a> {
     created_at: Timestamp,
     updated_at: Timestamp,
     completed_at: Option<Timestamp>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    failure_reason: Option<&'a str>,
     next_sequence: u64,
     source_data: Option<&'a JsonData>,
     metadata: &'a HashMap<String, String>,
@@ -192,7 +184,6 @@ impl Serialize for Stream {
             created_at: self.created_at,
             updated_at: self.updated_at,
             completed_at: self.completed_at(),
-            failure_reason: self.failure_reason(),
             next_sequence: self.next_sequence,
             source_data: self.source_data(),
             metadata: &self.metadata,
@@ -205,16 +196,14 @@ impl TryFrom<StreamWire> for Stream {
     type Error = DomainError;
 
     fn try_from(wire: StreamWire) -> DomainResult<Self> {
-        let lifecycle = match (wire.state, wire.completed_at, wire.failure_reason) {
-            (StreamState::Preparing, None, None) => Lifecycle::Preparing,
-            (StreamState::Streaming, None, None) => Lifecycle::Streaming,
-            (StreamState::Completed, Some(at), None) => Lifecycle::Completed { at },
-            (StreamState::Cancelled, Some(at), None) => Lifecycle::Cancelled { at },
-            (StreamState::Failed, Some(at), Some(reason)) => Lifecycle::Failed { at, reason },
-            (state, completed_at, failure_reason) => {
+        let lifecycle = match (wire.state, wire.completed_at) {
+            (StreamState::Preparing, None) => Lifecycle::Preparing,
+            (StreamState::Streaming, None) => Lifecycle::Streaming,
+            (StreamState::Completed, Some(at)) => Lifecycle::Completed { at },
+            (StreamState::Cancelled, Some(at)) => Lifecycle::Cancelled { at },
+            (state, completed_at) => {
                 return Err(DomainError::InvalidStreamState(format!(
-                    "state {state:?} disagrees with completed_at {completed_at:?} and \
-                     failure_reason {failure_reason:?}"
+                    "state {state:?} disagrees with completed_at {completed_at:?}"
                 )));
             }
         };
@@ -350,7 +339,6 @@ impl Stream {
             Lifecycle::Preparing => &StreamState::Preparing,
             Lifecycle::Streaming => &StreamState::Streaming,
             Lifecycle::Completed { .. } => &StreamState::Completed,
-            Lifecycle::Failed { .. } => &StreamState::Failed,
             Lifecycle::Cancelled { .. } => &StreamState::Cancelled,
         }
     }
@@ -379,20 +367,7 @@ impl Stream {
     pub fn completed_at(&self) -> Option<Timestamp> {
         match self.lifecycle {
             Lifecycle::Preparing | Lifecycle::Streaming => None,
-            Lifecycle::Completed { at }
-            | Lifecycle::Failed { at, .. }
-            | Lifecycle::Cancelled { at } => Some(at),
-        }
-    }
-
-    /// Reason the stream failed, `Some` only in the `Failed` state.
-    ///
-    /// Independent of [`Self::metadata`]: writing an `error` metadata entry
-    /// neither sets nor changes it.
-    pub fn failure_reason(&self) -> Option<&str> {
-        match &self.lifecycle {
-            Lifecycle::Failed { reason, .. } => Some(reason),
-            _ => None,
+            Lifecycle::Completed { at } | Lifecycle::Cancelled { at } => Some(at),
         }
     }
 
@@ -429,7 +404,7 @@ impl Stream {
                 self.source_bytes.saturating_add(self.frame_bytes)
             }
             Lifecycle::Completed { .. } => self.frame_bytes,
-            Lifecycle::Failed { .. } | Lifecycle::Cancelled { .. } => 0,
+            Lifecycle::Cancelled { .. } => 0,
         };
         STREAM_OVERHEAD_BYTES.saturating_add(held)
     }
@@ -467,20 +442,6 @@ impl Stream {
                 Ok(())
             }
             _ => Err(self.invalid_transition("complete stream")),
-        }
-    }
-
-    /// Fail stream with error; the reason is readable through
-    /// [`Self::failure_reason`].
-    pub fn fail(&mut self, error: String) -> DomainResult<()> {
-        match self.lifecycle {
-            Lifecycle::Preparing | Lifecycle::Streaming => {
-                let at = self.update_timestamp();
-                self.lifecycle = Lifecycle::Failed { at, reason: error };
-                self.source_data = None;
-                Ok(())
-            }
-            _ => Err(self.invalid_transition("fail stream")),
         }
     }
 
@@ -781,8 +742,8 @@ impl Stream {
                 }
             }
             StreamState::Completed => 1.0,
-            StreamState::Failed | StreamState::Cancelled => {
-                // Partial progress before failure/cancellation
+            StreamState::Cancelled => {
+                // Partial progress before cancellation
                 (self.stats.total_frames as f64 / 100.0).min(0.99)
             }
         }
@@ -1286,11 +1247,7 @@ mod tests {
 
     #[test]
     fn terminal_transitions_release_source_data_and_decode_enforces_it() {
-        let finishes: [fn(&mut Stream) -> DomainResult<()>; 3] = [
-            Stream::complete,
-            |stream| stream.fail("boom".to_string()),
-            Stream::cancel,
-        ];
+        let finishes: [fn(&mut Stream) -> DomainResult<()>; 2] = [Stream::complete, Stream::cancel];
         for finish in finishes {
             let mut stream = Stream::new(SessionId::new(), JsonData::Null, StreamConfig::default());
             stream.start_streaming().unwrap();

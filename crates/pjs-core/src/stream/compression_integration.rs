@@ -449,7 +449,13 @@ impl StreamingDecompressor {
                             "Invalid delta value: expected number".to_string(),
                         )
                     })?;
-                    JsonValue::from(base + delta)
+                    serde_json::Number::from_f64(base + delta)
+                        .map(JsonValue::Number)
+                        .ok_or_else(|| {
+                            DomainError::CompressionError(format!(
+                                "Delta-decoded value {base} + {delta} overflows f64"
+                            ))
+                        })?
                 }
             };
             original_values.push(original);
@@ -1990,6 +1996,14 @@ mod tests {
     fn test_decompress_delta_integer_sum_overflow_is_error() {
         let result = decode_delta(json!([delta_header(json!(1)), u64::MAX]));
         assert_matches!(result, Err(DomainError::CompressionError(_)));
+    }
+
+    #[test]
+    fn test_decompress_delta_float_sum_overflow_is_error() {
+        for delta in [1e308, -1e308] {
+            let result = decode_delta(json!([delta_header(json!(delta)), delta]));
+            assert_matches!(result, Err(DomainError::CompressionError(_)));
+        }
     }
 
     #[test]

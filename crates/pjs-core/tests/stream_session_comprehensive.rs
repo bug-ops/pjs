@@ -97,6 +97,10 @@ fn json_int(key: &str, value: i64) -> JsonData {
     json_data_object(&[(key, JsonData::Integer(value))])
 }
 
+fn complete(session: &mut StreamSession, stream_id: StreamId) {
+    generate(session, stream_id, Priority::BACKGROUND, 16);
+}
+
 // ============================================================================
 // Session Creation and Initialization
 // ============================================================================
@@ -382,9 +386,9 @@ fn test_complete_stream_success() {
     let stream_id = session.create_stream(json_str("test", "data")).unwrap();
     session.start_stream(stream_id).unwrap();
 
-    let result = session.complete_stream(stream_id);
+    complete(&mut session, stream_id);
 
-    assert!(result.is_ok());
+    assert!(session.stream(stream_id).unwrap().is_finished());
 }
 
 #[test]
@@ -398,7 +402,7 @@ fn test_complete_stream_updates_stats() {
     assert_eq!(session.stats().active_streams, 1);
     assert_eq!(session.stats().completed_streams, 0);
 
-    session.complete_stream(stream_id).unwrap();
+    complete(&mut session, stream_id);
 
     assert_eq!(session.stats().active_streams, 0);
     assert_eq!(session.stats().completed_streams, 1);
@@ -412,7 +416,7 @@ fn test_complete_stream_generates_event() {
     session.start_stream(stream_id).unwrap();
     session.take_events(); // Clear previous events
 
-    session.complete_stream(stream_id).unwrap();
+    complete(&mut session, stream_id);
 
     let events = session.pending_events();
     let has_stream_completed = events
@@ -461,7 +465,7 @@ fn test_close_emits_one_stream_cancelled_per_active_stream_before_session_closed
     session.start_stream(streaming).unwrap();
     let completed = session.create_stream(json_str("c", "3")).unwrap();
     session.start_stream(completed).unwrap();
-    session.complete_stream(completed).unwrap();
+    complete(&mut session, completed);
     session.take_events();
 
     session.close().unwrap();
@@ -777,9 +781,9 @@ fn test_multiple_stream_completions() {
     session.start_stream(stream2).unwrap();
     session.start_stream(stream3).unwrap();
 
-    session.complete_stream(stream1).unwrap();
-    session.complete_stream(stream2).unwrap();
-    session.complete_stream(stream3).unwrap();
+    complete(&mut session, stream1);
+    complete(&mut session, stream2);
+    complete(&mut session, stream3);
 
     assert_eq!(session.stats().completed_streams, 3);
     assert_eq!(session.stats().active_streams, 0);
@@ -798,9 +802,9 @@ fn test_mixed_stream_outcomes() {
     session.start_stream(stream2).unwrap();
     session.start_stream(stream3).unwrap();
 
-    session.complete_stream(stream1).unwrap();
+    complete(&mut session, stream1);
     session.cancel_stream(stream2).unwrap();
-    session.complete_stream(stream3).unwrap();
+    complete(&mut session, stream3);
 
     assert_eq!(session.stats().completed_streams, 2);
     assert_eq!(session.stats().active_streams, 0);

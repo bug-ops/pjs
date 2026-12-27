@@ -12,6 +12,7 @@
 )]
 
 use pjson_rs::domain::{
+    DomainError, DomainResult,
     aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
     entities::{Frame, SourceDocument, Stream},
     events::DomainEvent,
@@ -23,7 +24,21 @@ use pjson_rs::domain::{
     value_objects::{Priority, SessionId, StreamId},
 };
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::time::Instant;
+
+/// Completes a streaming stream the only way the aggregate offers: claim,
+/// prepare and commit a delivery.
+pub fn complete_stream(session: &mut StreamSession, stream_id: StreamId) -> DomainResult<()> {
+    let delivery = session
+        .claim_delivery(stream_id, Instant::now())?
+        .prepare(Priority::BACKGROUND, NonZeroUsize::MAX)?;
+    session
+        .complete_delivery(delivery)
+        .map(drop)
+        .map_err(|rejected| DomainError::InvalidStreamState(rejected.to_string()))
+}
 
 /// Thread-safe mock repository for StreamSession entities
 pub struct MockRepository {
@@ -226,19 +241,6 @@ impl StreamRepositoryGat for MockRepository {
         Ok(evicted)
     }
 
-    async fn find_sessions(
-        &self,
-        criteria: SessionQueryCriteria,
-    ) -> pjson_rs::domain::DomainResult<Vec<StreamSession>> {
-        Ok(self
-            .sessions
-            .lock()
-            .values()
-            .filter(|session| criteria.matches(session))
-            .cloned()
-            .collect())
-    }
-
     async fn aggregate_stats(
         &self,
         owner: OwnerFilter,
@@ -258,7 +260,13 @@ impl StreamRepositoryGat for MockRepository {
         criteria: SessionQueryCriteria,
         pagination: SessionPagination,
     ) -> pjson_rs::domain::DomainResult<SessionQueryResult> {
-        let sessions = self.find_sessions(criteria).await?;
+        let sessions: Vec<_> = self
+            .sessions
+            .lock()
+            .values()
+            .filter(|session| criteria.matches(session))
+            .cloned()
+            .collect();
         let total_count = sessions.len();
         let paginated: Vec<_> = sessions
             .into_iter()

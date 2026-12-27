@@ -153,7 +153,8 @@ pub struct PartialParseResult {
     pub consumed: usize,
 
     /// `true` when `consumed == input.len()` and parsing reached the
-    /// document's natural end. `false` when truncation was tolerated.
+    /// document's natural end. `false` when truncation was tolerated, also
+    /// for an unterminated top-level string whose bytes are all consumed.
     pub is_complete: bool,
 
     /// Optional skeleton + patch decomposition of `value`, useful for the
@@ -374,7 +375,8 @@ impl PartialJsonParser for JiterPartialParser {
             } => {
                 // Absorb trailing whitespace for is_complete detection.
                 let consumed = cursor + count_trailing_whitespace(input, cursor);
-                let is_complete = consumed >= input.len();
+                let is_complete = consumed >= input.len()
+                    && !(self.config.allow_trailing_strings && is_open_string(input, &value));
                 let hint = if self.config.emit_streaming_hint {
                     build_streaming_hint(&value, &path, false)
                 } else {
@@ -554,6 +556,12 @@ fn walk_string(jiter: &mut Jiter<'_>, pre_open: usize) -> WalkOutcome {
     }
 }
 
+/// Partial mode returns an open string as complete, so only a strict re-read tells whether the
+/// closing quote arrived. An open nested string already truncates its container.
+fn is_open_string(input: &[u8], value: &JsonData) -> bool {
+    matches!(value, JsonData::String(_)) && Jiter::new(input).next_str().is_err()
+}
+
 /// A number beyond `f64` range has no `JsonData` representation. At the input
 /// end it may still be a prefix of a valid stream, so it is truncated like a
 /// bare `-`; once a byte follows, the number is complete and out of range.
@@ -634,15 +642,6 @@ fn walk_number(
                 cursor: pre,
                 diagnostics: vec![],
             }
-        }
-        Err(e)
-            if matches!(
-                e.error_type,
-                JiterErrorType::JsonError(JsonErrorType::InvalidNumber)
-            ) =>
-        {
-            // Truncated number like `1.` or `1e` — boundary case (b): NOT tolerated.
-            WalkOutcome::Hard(e)
         }
         Err(e) => WalkOutcome::Hard(e),
     }
@@ -1039,6 +1038,25 @@ mod tests {
         let input = b"\":[2,3";
         let r = parser().parse_partial(input).unwrap();
         assert!(r.consumed <= input.len());
+        assert!(!r.is_complete);
+    }
+
+    #[test]
+    fn test_unterminated_top_level_string_is_not_complete() {
+        for input in [&b"\"adm"[..], b" \"adm ", b"\"", b"\"a\\\""] {
+            let r = parser().parse_partial(input).unwrap();
+            assert_matches!(r.value, JsonData::String(_));
+            assert_eq!(r.consumed, input.len(), "{input:?}");
+            assert!(!r.is_complete, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn test_closed_top_level_string_is_complete() {
+        for input in [&br#""adm""#[..], b" \"a\\\"\" \n"] {
+            let r = parser().parse_partial(input).unwrap();
+            assert!(r.is_complete, "{input:?}");
+        }
     }
 
     #[test]
@@ -1321,7 +1339,7 @@ mod tests {
         // `"\u00` (5 bytes: `"`, `\`, `u`, `0`, `0`) — with allow_trailing_strings=true,
         // jiter's parse_escape gets EofWhileParsingString from parse_u4, which is
         // caught by the partial-string handler in decode_to_tape and returns Ok("").
-        // The cursor advances to the end of input, so consumed=5, is_complete=true.
+        // The cursor advances to the end of input, so consumed=5; the string is still open.
         // Spec draft claimed this was a hard error; jiter 0.14 tolerates it as a
         // partial (empty) string.
         let result = parser().parse_partial(b"\"\\u00");
@@ -1332,7 +1350,7 @@ mod tests {
         let r = result.unwrap();
         assert_matches!(r.value, JsonData::String(_));
         assert_eq!(r.consumed, 5, "all 5 bytes consumed");
-        assert!(r.is_complete, "consumed == input.len() so is_complete");
+        assert!(!r.is_complete, "the closing quote is missing");
     }
 
     #[test]
@@ -1484,7 +1502,6 @@ mod tests {
 
         let mut security = SecurityConfig::default();
         security.json.max_input_size = 1 << 20;
-        security.network.max_websocket_frame_size = 1 << 20;
         let parser = JiterPartialParser::new(JiterConfig::from(&security.validated().unwrap()));
 
         let document = vec![b' '; 2 << 20];

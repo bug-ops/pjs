@@ -7,6 +7,7 @@ use crate::{
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// Frame types for different stages of streaming
 ///
@@ -185,6 +186,9 @@ impl Serialize for FrameBody {
 
 /// Individual frame in a priority stream
 ///
+/// The body is immutable and shared between clones, so copying a frame, for
+/// example out of a frame store, never copies its payload.
+///
 /// # Wire format
 ///
 /// A frame encodes as `stream_id`, `frame_type`, `priority`, `sequence`,
@@ -199,7 +203,7 @@ pub struct Frame {
     priority: Priority,
     sequence: u64,
     timestamp: Timestamp,
-    body: FrameBody,
+    body: Arc<FrameBody>,
     metadata: HashMap<String, String>,
 }
 
@@ -233,7 +237,7 @@ impl TryFrom<FrameWire> for Frame {
             priority: wire.priority,
             sequence: wire.sequence,
             timestamp: wire.timestamp,
-            body,
+            body: Arc::new(body),
             metadata: wire.metadata,
         })
     }
@@ -290,7 +294,7 @@ impl Frame {
             priority,
             sequence,
             timestamp: Timestamp::now(),
-            body,
+            body: Arc::new(body),
             metadata: HashMap::new(),
         }
     }
@@ -425,7 +429,7 @@ impl Frame {
         let mut counter = ByteCounter(0);
         // A `FrameBody` serializes into a counting writer without error: the
         // writer never fails and `JsonData` has only string keys.
-        let _ = serde_json::to_writer(&mut counter, &self.body);
+        let _ = serde_json::to_writer(&mut counter, self.body());
         let metadata_size: usize = self
             .metadata
             .iter()
@@ -541,6 +545,13 @@ mod tests {
         assert_eq!(frame.frame_type(), &FrameType::Patch);
         assert_eq!(frame.priority(), Priority::HIGH);
         assert_eq!(frame.sequence(), 2);
+    }
+
+    #[test]
+    fn a_cloned_frame_shares_its_body() {
+        let frame = Frame::skeleton(StreamId::new(), 1, JsonData::Null);
+
+        assert!(std::ptr::eq(frame.body(), frame.clone().body()));
     }
 
     #[test]

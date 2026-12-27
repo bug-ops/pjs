@@ -8,7 +8,6 @@
 use core::assert_matches;
 use pjson_rs::{
     SecureWebSocketHandler,
-    config::SecurityConfig,
     infrastructure::websocket::WsMessage,
     security::{RateLimitConfig, RateLimitError},
 };
@@ -234,26 +233,23 @@ async fn test_concurrent_rate_limiting() {
     let _guard3 = security_handler.create_connection_guard(client_ip).unwrap();
 }
 
-/// Test security configuration integration
+/// Test a high-throughput rate limit configuration
 #[tokio::test]
-async fn test_security_config_integration() {
-    let security_config = SecurityConfig::high_throughput();
-
-    // The frame limit comes from the security config
+async fn test_high_throughput_rate_limit_config() {
     let rate_config = RateLimitConfig {
         max_requests_per_window: 1000,
         window_duration: Duration::from_mins(1),
         max_connections_per_ip: 50,
         max_messages_per_second: 100,
         burst_allowance: 20,
-        max_frame_size: security_config.network.max_websocket_frame_size,
+        max_frame_size: 100 * 1024 * 1024,
         ..Default::default()
     };
 
     let security_handler = SecureWebSocketHandler::new(rate_config);
     let client_ip = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 10));
 
-    // Should allow many requests for high throughput config
+    // Should allow many requests
     for _ in 0..10 {
         assert!(security_handler.check_upgrade_request(client_ip).is_ok());
     }

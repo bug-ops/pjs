@@ -146,7 +146,7 @@ Not applicable; constants and config structs are listed in their owning specs.
 
 - `http-client` documented but nonexistent: either remove from README/CLAUDE.md or implement; no spec covers a Rust HTTP client.
 - Resolved by #703: the write timeout default is the single `DEFAULT_WRITE_TIMEOUT` in `security::rate_limit`.
-- Resolved by #704: the HTTP `RateLimitConfig` wrapper was removed; `security::rate_limit::RateLimitConfig` is the only one. Still open: `config::security::NetworkLimits.max_websocket_frame_size` (16 MiB default, used by `security.rs` validation) which is separate from the 1 MiB transport cap [NEEDS CLARIFICATION: confirm which cap governs what].
+- Resolved by #704: the HTTP `RateLimitConfig` wrapper was removed; `security::rate_limit::RateLimitConfig` is the only one. Resolved by #1026: `RateLimitConfig::max_frame_size` is the only WebSocket frame cap; the unenforced `NetworkLimits.max_websocket_frame_size` was removed.
 - No consolidated runtime config object binds these limits (`PjsConfig` validation does not cover them).
 
 ## See Also

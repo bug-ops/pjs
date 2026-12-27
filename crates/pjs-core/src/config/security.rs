@@ -15,9 +15,6 @@ pub struct SecurityConfig {
 
     /// Network and connection limits
     pub network: NetworkLimits,
-
-    /// Session management limits
-    pub sessions: SessionLimits,
 }
 
 /// Hard ceiling on [`JsonLimits::max_depth`], enforced by [`SecurityConfig::validate`].
@@ -128,24 +125,11 @@ pub struct BufferLimits {
 /// Network and connection security limits
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkLimits {
-    /// Maximum WebSocket frame size
-    pub max_websocket_frame_size: usize,
-
     /// Connection timeout in seconds
     pub connection_timeout_secs: u64,
 
     /// Maximum payload size for HTTP requests
     pub max_http_payload_size: usize,
-}
-
-/// Session management security limits
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionLimits {
-    /// Maximum session ID length
-    pub max_session_id_length: usize,
-
-    /// Minimum session ID length
-    pub min_session_id_length: usize,
 }
 
 impl Default for JsonLimits {
@@ -174,18 +158,8 @@ impl Default for BufferLimits {
 impl Default for NetworkLimits {
     fn default() -> Self {
         Self {
-            max_websocket_frame_size: 16 * 1024 * 1024, // 16MB
             connection_timeout_secs: 30,
             max_http_payload_size: 50 * 1024 * 1024, // 50MB
-        }
-    }
-}
-
-impl Default for SessionLimits {
-    fn default() -> Self {
-        Self {
-            max_session_id_length: 128,
-            min_session_id_length: 8,
         }
     }
 }
@@ -193,17 +167,15 @@ impl Default for SessionLimits {
 impl SecurityConfig {
     /// Validate all security configuration values.
     ///
-    /// Returns `Err` if any invariant is violated (e.g. `min_session_id_length`
-    /// exceeds `max_session_id_length`, or a size limit is zero).
+    /// Returns `Err` if any invariant is violated (e.g. `max_depth` exceeds
+    /// [`MAX_SAFE_JSON_DEPTH`], or a size limit is zero).
     ///
     /// # Errors
     ///
     /// Returns [`ConfigError::MustBePositive`] when any limit, count or timeout is zero.
-    /// Returns [`ConfigError::InconsistentBounds`] when min > max for session
-    /// ID length, `max_depth` exceeds [`MAX_SAFE_JSON_DEPTH`], or a limit exceeds
-    /// the budget that contains it (`buffers.max_buffer_size` against
-    /// `buffers.max_total_memory`,
-    /// `network.max_websocket_frame_size` against `json.max_input_size`).
+    /// Returns [`ConfigError::InconsistentBounds`] when `max_depth` exceeds
+    /// [`MAX_SAFE_JSON_DEPTH`] or `buffers.max_buffer_size` exceeds
+    /// `buffers.max_total_memory`.
     ///
     /// # Examples
     ///
@@ -213,15 +185,6 @@ impl SecurityConfig {
     /// SecurityConfig::default().validate().expect("defaults are valid");
     /// ```
     pub fn validate(&self) -> Result<(), ConfigError> {
-        let s = "security.sessions";
-
-        if self.sessions.min_session_id_length > self.sessions.max_session_id_length {
-            return Err(ConfigError::InconsistentBounds {
-                section: s,
-                message: "min_session_id_length must be <= max_session_id_length",
-            });
-        }
-
         if self.json.max_depth > MAX_SAFE_JSON_DEPTH {
             return Err(ConfigError::InconsistentBounds {
                 section: "security.json",
@@ -259,23 +222,8 @@ impl SecurityConfig {
         );
         must_be_positive!(
             "security.network",
-            "max_websocket_frame_size",
-            self.network.max_websocket_frame_size
-        );
-        must_be_positive!(
-            "security.network",
             "max_http_payload_size",
             self.network.max_http_payload_size
-        );
-        must_be_positive!(
-            "security.sessions",
-            "max_session_id_length",
-            self.sessions.max_session_id_length
-        );
-        must_be_positive!(
-            "security.sessions",
-            "min_session_id_length",
-            self.sessions.min_session_id_length
         );
         must_be_positive!(
             "security.json",
@@ -309,12 +257,6 @@ impl SecurityConfig {
                 message: "max_buffer_size must be <= max_total_memory",
             });
         }
-        if self.network.max_websocket_frame_size > self.json.max_input_size {
-            return Err(ConfigError::InconsistentBounds {
-                section: "security.network",
-                message: "max_websocket_frame_size must be <= json.max_input_size",
-            });
-        }
 
         Ok(())
     }
@@ -336,13 +278,8 @@ impl SecurityConfig {
                 max_buffers_per_bucket: 200,
             },
             network: NetworkLimits {
-                max_websocket_frame_size: 100 * 1024 * 1024, // 100MB
                 connection_timeout_secs: 60,
                 max_http_payload_size: 200 * 1024 * 1024, // 200MB
-            },
-            sessions: SessionLimits {
-                max_session_id_length: 256,
-                min_session_id_length: 16,
             },
         }
     }
@@ -364,13 +301,8 @@ impl SecurityConfig {
                 max_buffers_per_bucket: 10,
             },
             network: NetworkLimits {
-                max_websocket_frame_size: 1024 * 1024, // 1MB
                 connection_timeout_secs: 15,
                 max_http_payload_size: 5 * 1024 * 1024, // 5MB
-            },
-            sessions: SessionLimits {
-                max_session_id_length: 64,
-                min_session_id_length: 8,
             },
         }
     }
@@ -392,13 +324,8 @@ impl SecurityConfig {
                 max_buffers_per_bucket: 25,
             },
             network: NetworkLimits {
-                max_websocket_frame_size: 10 * 1024 * 1024, // 10MB
                 connection_timeout_secs: 30,
                 max_http_payload_size: 25 * 1024 * 1024, // 25MB
-            },
-            sessions: SessionLimits {
-                max_session_id_length: 128,
-                min_session_id_length: 8,
             },
         }
     }
@@ -428,7 +355,6 @@ mod tests {
         assert!(config.json.max_input_size > 0);
         assert!(config.buffers.max_buffer_size > 0);
         assert!(config.network.max_http_payload_size > 0);
-        assert!(config.sessions.max_session_id_length >= config.sessions.min_session_id_length);
     }
 
     #[test]
@@ -436,21 +362,6 @@ mod tests {
         SecurityConfig::default()
             .validate()
             .expect("SecurityConfig::default() must be valid");
-    }
-
-    #[test]
-    fn test_rejects_min_session_id_length_greater_than_max() {
-        let mut config = SecurityConfig::default();
-        config.sessions.min_session_id_length = 200;
-        config.sessions.max_session_id_length = 100;
-        let err = config.validate().unwrap_err();
-        assert_matches!(
-            err,
-            ConfigError::InconsistentBounds {
-                section: "security.sessions",
-                ..
-            }
-        );
     }
 
     #[test]

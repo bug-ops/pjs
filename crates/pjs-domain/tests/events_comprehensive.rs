@@ -3,7 +3,7 @@
 //! This test suite aims to achieve 80%+ coverage by testing:
 //! - All DomainEvent variants
 //! - Event properties (session_id, stream_id, timestamp, event_type)
-//! - Event classification (is_critical, is_error, is_completion)
+//! - Event classification (is_completion)
 //! - EventStore implementations
 //! - Event serialization/deserialization
 //! - PriorityDistribution calculations
@@ -32,8 +32,6 @@ mod domain_event_creation_tests {
         assert!(event.stream_id().is_none());
         assert_eq!(event.timestamp(), timestamp);
         assert_eq!(event.event_type(), "session_activated");
-        assert!(!event.is_critical());
-        assert!(!event.is_error());
         assert!(!event.is_completion());
     }
 
@@ -49,42 +47,7 @@ mod domain_event_creation_tests {
 
         assert_eq!(event.session_id(), session_id);
         assert_eq!(event.event_type(), "session_closed");
-        assert!(!event.is_critical());
         assert!(event.is_completion());
-    }
-
-    #[test]
-    fn test_session_timed_out_event() {
-        let session_id = SessionId::new();
-        let timestamp = Timestamp::now();
-
-        let event = DomainEvent::SessionTimedOut {
-            session_id,
-            original_state: SessionState::Active,
-            timeout: std::time::Duration::from_secs(3600),
-            timestamp,
-        };
-
-        assert_eq!(event.session_id(), session_id);
-        assert_eq!(event.event_type(), "session_timed_out");
-        assert!(event.is_critical());
-    }
-
-    #[test]
-    fn test_session_timeout_extended_event() {
-        let session_id = SessionId::new();
-        let timestamp = Timestamp::now();
-        let new_expires_at = Timestamp::now() + jiff::SignedDuration::from_secs(7200);
-
-        let event = DomainEvent::SessionTimeoutExtended {
-            session_id,
-            additional: std::time::Duration::from_secs(3600),
-            new_expires_at,
-            timestamp,
-        };
-
-        assert_eq!(event.session_id(), session_id);
-        assert_eq!(event.event_type(), "session_timeout_extended");
     }
 
     #[test]
@@ -135,26 +98,6 @@ mod domain_event_creation_tests {
         assert_eq!(event.stream_id(), Some(stream_id));
         assert_eq!(event.event_type(), "stream_completed");
         assert!(event.is_completion());
-        assert!(!event.is_error());
-    }
-
-    #[test]
-    fn test_stream_failed_event() {
-        let session_id = SessionId::new();
-        let stream_id = StreamId::new();
-        let timestamp = Timestamp::now();
-
-        let event = DomainEvent::StreamFailed {
-            session_id,
-            stream_id,
-            error: "Connection lost".to_string(),
-            timestamp,
-        };
-
-        assert_eq!(event.event_type(), "stream_failed");
-        assert!(event.is_critical());
-        assert!(event.is_error());
-        assert!(!event.is_completion());
     }
 
     #[test]
@@ -170,7 +113,6 @@ mod domain_event_creation_tests {
         };
 
         assert_eq!(event.event_type(), "stream_cancelled");
-        assert!(!event.is_critical());
     }
 
     #[test]
@@ -501,22 +443,6 @@ mod event_serialization_tests {
 
         assert_eq!(event, deserialized);
     }
-
-    #[test]
-    fn test_serialize_stream_failed() {
-        let session_id = SessionId::new();
-        let stream_id = StreamId::new();
-        let event = DomainEvent::StreamFailed {
-            session_id,
-            stream_id,
-            error: "Test error".to_string(),
-            timestamp: Timestamp::now(),
-        };
-
-        let serialized = serde_json::to_string(&event).expect("should serialize");
-        assert!(serialized.contains("stream_failed"));
-        assert!(serialized.contains("Test error"));
-    }
 }
 
 mod session_state_tests {
@@ -590,48 +516,6 @@ mod event_id_tests {
 
 mod event_classification_tests {
     use super::*;
-
-    #[test]
-    fn test_all_critical_events() {
-        let session_id = SessionId::new();
-        let stream_id = StreamId::new();
-        let timestamp = Timestamp::now();
-
-        let critical_events: Vec<DomainEvent> = vec![
-            DomainEvent::StreamFailed {
-                session_id,
-                stream_id,
-                error: "Error".to_string(),
-                timestamp,
-            },
-            DomainEvent::SessionTimedOut {
-                session_id,
-                original_state: SessionState::Active,
-                timeout: std::time::Duration::from_secs(60),
-                timestamp,
-            },
-        ];
-
-        for event in critical_events {
-            assert!(event.is_critical());
-        }
-    }
-
-    #[test]
-    fn test_all_error_events() {
-        let session_id = SessionId::new();
-        let stream_id = StreamId::new();
-        let timestamp = Timestamp::now();
-
-        let error_event = DomainEvent::StreamFailed {
-            session_id,
-            stream_id,
-            error: "Error".to_string(),
-            timestamp,
-        };
-
-        assert!(error_event.is_error());
-    }
 
     #[test]
     fn test_all_completion_events() {

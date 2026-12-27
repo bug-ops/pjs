@@ -65,7 +65,7 @@ Guards: custom `serde` implementations of `pjs-domain` and constructor cost.
 Status: done.
 
 ### FR-005 gat_query_benchmarks
-The bench shall measure `GatInMemoryStreamRepository` (`StreamRepositoryGat`) over 100/500/1000 sessions: `find_session` (O(1)), `find_sessions` (O(n), group `gat_find_sessions`), `find_sessions_by_criteria` (filter, sort, paginate), `session_exists`, `save_session`, a mixed concurrent read/write group, and a 1000-sample latency distribution (`p99_find_session`, `p99_session_exists`).
+The bench shall measure `GatInMemoryStreamRepository` (`StreamRepositoryGat`) over 100/500/1000 sessions: `find_session` (O(1)), `find_sessions_by_criteria` (filter, sort, paginate), `session_exists`, `save_session`, a mixed concurrent read/write group, and a 1000-sample latency distribution (`p99_find_session`, `p99_session_exists`).
 Guards: stated targets in the file header, namely every query under 1 ms for 1000 sessions, no `Box<dyn Future>` allocations, lock-free `DashMap` operations. The targets are not asserted in code; they are read from Criterion output.
 Status: done.
 

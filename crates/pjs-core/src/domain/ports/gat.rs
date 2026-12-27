@@ -140,6 +140,9 @@ gat_port! {
         /// (`StreamNotDeliverable`), is reported inside `Ok`. An `Err` means the
         /// outcome is unknown: the caller keeps the stored frames and lets the
         /// claim expire.
+        ///
+        /// An implementation may await after committing, so a caller that
+        /// needs the frames and events must drive the future to completion.
         async fn complete_stream_delivery_atomic(
             &self,
             session_id: SessionId,
@@ -185,10 +188,6 @@ gat_port! {
             &self,
             grace: std::time::Duration
         ) -> Vec<EvictedSession>;
-
-        /// Every session matching `criteria`, unpaginated but bounded by the
-        /// implementation's scan limits.
-        async fn find_sessions(&self, criteria: SessionQueryCriteria) -> Vec<StreamSession>;
 
         /// Sum the counters of the sessions `owner` admits, without copying
         /// them.

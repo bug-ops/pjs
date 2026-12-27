@@ -46,8 +46,7 @@ flowchart TD
 |---|---|---|---|
 | `activate` | state `Initializing` | state `Active`, `SessionActivated` queued | error otherwise |
 | `create_stream` | `is_active()`, below limit, byte room | `stats.total_streams` and `active_streams` +1, `StreamCreated` queued; oldest finished streams evicted to fit `MAX_SESSION_RETAINED_BYTES` | `TooManyStreams`, `InvalidInput` for a document above the bound |
-| `complete_stream` | stream `Streaming` | `completed_streams` +1, duration means updated, `StreamCompleted` queued | `duration_ms` uses `as_millis() as f64` (`jiff::SignedDuration`) |
-| `complete_delivery` | claim current, stream `Streaming` and unchanged | Skeleton, at most `max_patch_frames` patches and Complete committed; stream completed | `CompleteRejected` |
+| `complete_delivery` | claim current, stream `Streaming` and unchanged | Skeleton, at most `max_patch_frames` patches and Complete committed; stream completed, `completed_streams` +1, duration means updated (`as_millis() as f64`), `StreamCompleted` queued | `CompleteRejected` |
 | `claim_delivery` / `complete_delivery` | `is_active()`, stream `Streaming`, no unexpired claim | one committed delivery per stream (spec FR-005) | `ConcurrencyConflict`, `CompleteRejected` |
 | `close` | effective state `Active` or `Expired`, not yet closed | state `Completed`, active streams cancelled, `SessionClosed` queued | `stats.active_streams` reduced per cancelled stream |
 | `is_evictable` | none | `true` once ended for `grace` with no live delivery claim | read-only |

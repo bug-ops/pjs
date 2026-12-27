@@ -76,6 +76,7 @@ The handler shall validate (`max_frames` in `1..=MAX_FRAMES_PER_REQUEST`, passed
 2. `complete_stream_delivery_atomic` runs outside the wall limit.
 3. Rollback: a purge or append error abandons the claim without deleting; a wall-limit timeout during `begin_stream_delivery_atomic` releases the claim; a later one neither deletes nor abandons (the lease expires and the next delivery purges); `StreamNotDeliverable` deletes then abandons; `ClaimLost` does nothing; a repository error leaves frames and claim.
 4. After commit: publish events, increment `pjs_frames_total` (feature `metrics`), feed the dictionary corpus (feature `compression`, not wasm) only while `wants_samples` is true.
+5. Work that grows with the document does not run in one step on the async worker (#1022). Frames are large when their values and text, counted by length without encoding and only up to `INLINE_DOCUMENT_MAX_COST` (32 KiB), pass that limit. A large response is encoded and released on the blocking pool under the document permits, as is each large training sample, and training yields between samples. `complete_stream_delivery_atomic` releases the replaced source document on the blocking pool under the delivery permits when the document is large, and `InMemoryFrameStore::delete_frames_for_stream` does the same for a large frame history under its own permits (eviction, purge and discard). `CancelStream` and `CloseSession` run in their own task, as delivery and eviction do, so the frame release awaited after their commit cannot lose events or skip the rest of the cleanup when the caller drops the future.
 
 ### FR-007 BatchGenerateFrames (removed)
 `BatchGenerateFramesCommand` had no production consumer and was removed (#893).
@@ -106,7 +107,7 @@ WHEN a command's events contain `StreamEvicted` THE SYSTEM SHALL call `delete_fr
 
 ### FR-014 Session eviction
 
-`SessionCommandHandler::evict_ended_sessions(grace)` shall call `StreamRepositoryGat::evict_ended_sessions`, then for every reported session call `delete_frames_for_stream` per stream and `DictionaryStore::evict_session`, and return the number of sessions removed. A failed delete is logged with `warn!` and does not stop the eviction. Inside a Tokio runtime the work runs in its own task, so a dropped caller does not leave data of a removed session behind.
+`SessionCommandHandler::evict_ended_sessions(grace)` shall call `StreamRepositoryGat::evict_ended_sessions`, then for every reported session call `delete_frames_for_stream` per stream and `DictionaryStore::evict_session`, and return the number of sessions removed. Eviction publishes no domain events (#987). A failed delete is logged with `warn!` and does not stop the eviction. Inside a Tokio runtime the work runs in its own task, so a dropped caller does not leave data of a removed session behind.
 
 ## 4. Non-Functional Requirements
 - NFR-CONC-001: no handler performs find-mutate-save for stream/session mutations except `CreateSession`; concurrent deliveries of one stream are serialized by the claim.

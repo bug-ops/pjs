@@ -429,6 +429,114 @@ describeWasmPkg('WasmBackend Integration Tests', () => {
     });
   });
 
+  describe('Stopping from a listener (#1023) and rejected input (#1024)', () => {
+    const options: WasmStreamOptions = {
+      jsonData: '{"id":1,"name":"Ada","bio":"x","tags":["a","b"]}',
+      sessionId: 'test',
+      streamId: 'stop'
+    };
+    let frames: Frame[];
+    let errors: PJSError[];
+    let free: jest.SpiedFunction<() => void>;
+
+    beforeEach(async () => {
+      await backend.connect();
+      frames = [];
+      errors = [];
+      backend.on('error', (error: PJSError) => errors.push(error));
+      free = jest.spyOn((await loadWasmModule()).PriorityStream.prototype, 'free');
+    });
+
+    afterEach(() => {
+      free.mockRestore();
+    });
+
+    test.each([
+      ['stopStream', PJSErrorType.StreamError, 'Stream stopped'],
+      ['disconnect', PJSErrorType.ConnectionError, 'Client disconnected']
+    ] as const)('%s ends delivery and rejects the pending call', async (method, type, message) => {
+      let stopped: Promise<void> | undefined;
+      backend.on('frame', (frame: Frame) => {
+        frames.push(frame);
+        stopped = backend[method]();
+      });
+
+      await expect(backend.startStream('test', options)).rejects.toMatchObject({ type, message });
+      await expect(stopped).resolves.toBeUndefined();
+      expect(frames).toHaveLength(1);
+      expect(errors).toEqual([]);
+      expect(free).toHaveBeenCalledTimes(1);
+    });
+
+    test('keeps what a listener throws after stopping the stream', async () => {
+      const thrown = new Error('listener bug');
+      backend.on('frame', () => {
+        void backend.stopStream();
+        throw thrown;
+      });
+
+      await expect(backend.startStream('test', options))
+        .rejects.toMatchObject({ message: 'Stream stopped', originalError: thrown });
+      expect(errors).toEqual([]);
+    });
+
+    test('keeps what an error listener throws on a rejected input', async () => {
+      const thrown = new Error('listener bug');
+      backend.on('error', () => {
+        throw thrown;
+      });
+
+      await expect(backend.startStream('test', { ...options, jsonData: '{"bad' }))
+        .rejects.toMatchObject({ originalError: thrown });
+      expect(errors).toHaveLength(1);
+    });
+
+    test('a stream started by the listener that stopped the previous one is delivered in full', async () => {
+      let second: Promise<void> | undefined;
+      let restarted = false;
+      backend.on('frame', (frame: Frame) => {
+        frames.push(frame);
+        // A flag, not `second`: the nested stream delivers before `startStream` returns.
+        if (restarted) return;
+        restarted = true;
+        void backend.stopStream();
+        second = backend.startStream('second', { ...options, jsonData: '[1]' });
+      });
+
+      await expect(backend.startStream('test', options)).rejects.toThrow('Stream stopped');
+      await expect(second).resolves.toBeUndefined();
+      expect(frames[frames.length - 1].frame_type).toBe(FrameType.Complete);
+      expect(free).toHaveBeenCalledTimes(1);
+    });
+
+    test('a stop from the Complete frame listener has nothing left to stop', async () => {
+      backend.on('frame', (frame: Frame) => {
+        if (frame.frame_type === FrameType.Complete) void backend.stopStream();
+      });
+
+      await expect(backend.startStream('test', options)).resolves.toBeUndefined();
+      expect(free).toHaveBeenCalledTimes(1);
+    });
+
+    test('a rejected input emits one error event and rejects with it', async () => {
+      const failure: unknown = await backend
+        .startStream('test', { ...options, jsonData: '{"bad' })
+        .catch((error: unknown) => error);
+
+      expect(errors).toHaveLength(1);
+      expect(errors[0].message).toContain('WASM streaming error: Parse error');
+      expect(failure).toBe(errors[0]);
+    });
+
+    test('a stop from the error listener keeps the failure as the rejection', async () => {
+      backend.on('error', () => void backend.stopStream());
+
+      await expect(backend.startStream('test', { ...options, jsonData: '{"bad' }))
+        .rejects.toThrow('WASM streaming error: Parse error');
+      expect(free).toHaveBeenCalledTimes(1);
+    });
+  });
+
   describe('Memory Management', () => {
     beforeEach(async () => {
       await backend.connect();

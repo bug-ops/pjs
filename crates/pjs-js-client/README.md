@@ -214,7 +214,9 @@ The WASM transport applies `priorityThreshold` too, as the minimum priority of
 the local module. A frame listener that throws stops delivery and rejects the
 stream. `WasmParser.stream()` rejects the same way when a callback throws, with
 the exception as `originalError`. A thrown value that is not an `Error` is the
-`cause` of `originalError`.
+`cause` of `originalError`. A frame listener may call `disconnect()` (or, on a
+`WasmBackend`, `stopStream()`): delivery stops and the pending call rejects with
+`Client disconnected` (or `Stream stopped`).
 
 Limits: one stream at a time (a second `stream()` rejects the first with
 `STREAM_ERROR`); the frames are generated once, not a live tail; at most 1000
@@ -369,6 +371,11 @@ Server requirements (Rust side):
 - `PJSClient` no longer extends Node's `EventEmitter`. It provides `on`, `off`,
   `once`, `emit`, `removeListener`, `removeAllListeners` and `listenerCount`.
 - HTTP and SSE require a server that sends Skeleton and Complete frames.
+- The package has an `exports` map: deep imports such as
+  `@pjson/node/dist/index.js` no longer resolve, and the ESM bundle is
+  `dist/index.mjs` (was `dist/index.esm.js`). Import from `@pjson/node`.
+- Node ESM `import` loads the ESM bundle, which has no default export: use
+  named imports.
 
 ### Server-Sent Events
 

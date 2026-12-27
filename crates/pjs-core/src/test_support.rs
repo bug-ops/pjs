@@ -181,19 +181,6 @@ impl StreamRepositoryGat for MockRepository {
         Ok(evicted)
     }
 
-    async fn find_sessions(
-        &self,
-        criteria: SessionQueryCriteria,
-    ) -> DomainResult<Vec<StreamSession>> {
-        Ok(self
-            .sessions
-            .lock()
-            .values()
-            .filter(|session| criteria.matches(session))
-            .cloned()
-            .collect())
-    }
-
     async fn aggregate_stats(&self, owner: OwnerFilter) -> DomainResult<SystemTotals> {
         let criteria = SessionQueryCriteria::new(owner);
         let mut totals = SystemTotals::default();

@@ -29,6 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SecureCompressor` logs routine operations at `debug` with structured fields (#1033)
 - `jiter` 0.21 (#1033)
 - README diagrams are animated SVGs drawn from captured protocol frames instead of the unimplemented draft format (#992)
+- **Breaking:** removed `Stream::fail`, `Stream::failure_reason`, `StreamState::Failed`, `StreamMut::{fail, complete}`, the `StreamFailed`, `SessionTimedOut` and `SessionTimeoutExtended` events, `DomainEvent::{is_critical, is_error}`, `serde_support::duration_secs` and `StreamSession::complete_stream`; stored `Failed` streams and sessions holding a `session_timeout_extended`, `session_timed_out` or `stream_failed` event in `pending_events` no longer decode (#PR)
+- **Breaking:** removed `StreamRepositoryGat::find_sessions`; use `find_sessions_by_criteria` (#PR)
+- **Breaking:** removed the unenforced `NetworkLimits::max_websocket_frame_size`, `SessionLimits`, `SecurityConfig::sessions`, `LimitKind::WebSocketFrameSize` and `SessionIdViolation::{TooShort, TooLong, InvalidCharacter}`; configs carrying the keys still load; the frame size limit is `RateLimitConfig::max_frame_size` (#PR)
+- **Breaking:** `pjs-js-client` has an `exports` map, the ESM bundle is `dist/index.mjs`, and deep imports no longer resolve; Node ESM `import` loads the ESM bundle, which has no default export: use named imports (#PR)
+- `pjs-js-client`: cheaper copy of array patch values when applying patches (#PR)
+- Requests refused for lack of capacity are logged at `warn`, rate-limited (#PR)
+- Docs no longer claim SIMD parsing through `sonic-rs`; `simd-auto` is documented as having no effect (#PR)
 
 ### Fixed
 
@@ -40,6 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pjs-js-client`: nested `merge` patches apply in place, and later patches no longer mutate earlier frame values, at the cost of cloning large patch values (#1033)
 - Session `timeout_seconds` is documented as an absolute lifetime, and the frames page cap is corrected (#1033)
 - `http_serve_lifecycle` no longer exhausts ephemeral ports; the fuzz explore job runs every target (#1033)
+- `generate-frames` no longer holds a Tokio worker for milliseconds on large documents, including when a large evicted or purged frame history is released (#PR)
+- The partial parser reports an unterminated top-level string as incomplete (#PR)
+- Delta decompression returns an error instead of `null` when a float sum overflows (#PR)
+- The `compression_demo` dictionary section shows real savings (#PR)
+- `pjs-js-client`: stopping or disconnecting from a frame listener ends WASM delivery and rejects the pending call (#PR)
+- `pjs-js-client`: a rejected WASM input emits one `error` event (#PR)
+- `pjs-js-client`: the Node loader loads a `wasm-pack build --dev` package (#PR)
+- Release workflow: the already-published npm checks no longer race under `pipefail` (#PR)
 
 ### Removed
 

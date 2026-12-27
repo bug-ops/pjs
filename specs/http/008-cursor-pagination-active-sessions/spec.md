@@ -35,7 +35,7 @@ verified: 2026-12-07
 > - No cursor: `GetActiveSessionsQuery` has only `limit`/`offset`; `Pagination<S>` has `offset, limit, sort_by, sort_order`; `SessionsResponse` has no `next_cursor`; `PaginationParams` (HTTP) has only `limit`, `offset`. A follow-up for cursors was not found [NEEDS CLARIFICATION: no open issue located].
 > - Max page size 100 is a hard-coded `const MAX_PAGE_SIZE` in the handler, not configurable via `PjsAppState`.
 > - `GetActiveSessionsQuery` does not clamp `offset` (unlike `SearchSessionsQuery`, which caps at `MAX_PAGINATION_OFFSET`) and uses default criteria (no state/expiry filter), so it is not strictly "active only".
-> - Statistics use the unpaginated `find_sessions(criteria)` port method, so a capped scan remains for stats (#892).
+> - Statistics use `aggregate_stats`, whose scan is capped (#999); the unpaginated `find_sessions` port method was removed (#1027).
 > - `MemoryRepository` placeholder (#133) was replaced by `infrastructure/adapters/gat_memory_repository.rs`.
 
 **Type**: enhancement | **Priority**: P3 | **Status**: partial

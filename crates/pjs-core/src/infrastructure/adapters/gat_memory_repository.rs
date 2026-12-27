@@ -18,10 +18,10 @@
 //!
 //! # Iteration Consistency
 //!
-//! Query methods that iterate over multiple items (`find_sessions_by_criteria`,
-//! `find_sessions`) provide weakly consistent results. Items added or removed
-//! during query execution may or may not be included in the results. For
-//! authoritative checks on specific items, use single-key lookups
+//! `find_sessions_by_criteria`, which iterates over multiple items, provides
+//! weakly consistent results. Items added or removed during query execution may
+//! or may not be included in the results. For authoritative checks on specific
+//! items, use single-key lookups
 //! (`find_session`, `session_exists`).
 
 use std::cmp;
@@ -384,11 +384,30 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         session_id: SessionId,
         delivery: StreamDelivery,
     ) -> DomainResult<Result<(Vec<Frame>, Vec<DomainEvent>), CompleteRejected>> {
+        let stream_id = delivery.stream_id();
         let outcome = self.update_session(session_id, |session| {
+            // A second handle on the stream that the commit replaces, so that
+            // its source document is not released under the shard lock.
+            let replaced = session.stream(stream_id).cloned();
             let frames = session.complete_delivery(delivery)?;
-            Ok((frames, session.take_events().into_iter().collect()))
+            Ok((
+                frames,
+                session.take_events().into_iter().collect(),
+                replaced,
+            ))
         });
-        Ok(outcome.unwrap_or(Err(CompleteRejected::StreamNotDeliverable)))
+        match outcome.unwrap_or(Err(CompleteRejected::StreamNotDeliverable)) {
+            Ok((frames, events, replaced)) => {
+                if let Some(replaced) = replaced {
+                    // Not `retained_bytes`: it counts more than releasing costs.
+                    let large = replaced.source_data().is_some_and(offload::is_large);
+                    offload::run_bounded(&self.delivery_permits, large, move || drop(replaced))
+                        .await;
+                }
+                Ok(Ok((frames, events)))
+            }
+            Err(rejected) => Ok(Err(rejected)),
+        }
     }
 
     async fn abandon_stream_delivery_atomic(
@@ -439,18 +458,6 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
             false
         });
         Ok(evicted)
-    }
-
-    async fn find_sessions(
-        &self,
-        criteria: SessionQueryCriteria,
-    ) -> DomainResult<Vec<StreamSession>> {
-        let (sessions, _) = self.store.filter_limited(
-            |session| criteria.matches(session),
-            MAX_RESULTS_LIMIT,
-            MAX_SCAN_LIMIT,
-        );
-        Ok(sessions)
     }
 
     async fn aggregate_stats(&self, owner: OwnerFilter) -> DomainResult<SystemTotals> {
@@ -1263,11 +1270,14 @@ mod tests {
             repo.save_session(session).await.unwrap();
         }
 
-        let sessions = repo
-            .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
+        let result = repo
+            .find_sessions_by_criteria(
+                SessionQueryCriteria::new(OwnerFilter::Any),
+                SessionPagination::default(),
+            )
             .await
             .unwrap();
-        assert_eq!(sessions.len(), 5);
+        assert_eq!(result.sessions.len(), 5);
     }
 
     // ===== stream completion concurrency tests (#457, #458) =====
@@ -1698,6 +1708,54 @@ mod tests {
                     .await;
                 assert!(retried.is_ok(), "{retried:?}");
             }
+        }
+    }
+
+    /// The commit releases the source document of a large stream on the
+    /// blocking pool, so without a permit only a small one commits.
+    #[tokio::test(start_paused = true)]
+    async fn test_only_a_large_source_document_waits_for_a_permit_on_commit() {
+        // About 1 KB: far below the limit, though the stream's retained size,
+        // with its overhead and predicted frames, is above it.
+        let records: Vec<_> = (0..20)
+            .map(|id| serde_json::json!({"id": id, "name": "item", "score": 1.5, "ok": true}))
+            .collect();
+        for (data, inline) in [
+            (JsonData::array(vec![JsonData::integer(1); 10]), true),
+            (
+                JsonData::from(serde_json::json!({ "items": records })),
+                true,
+            ),
+            (JsonData::array(vec![JsonData::integer(1); 2_000]), false),
+        ] {
+            let case = serde_json::to_string(&data).unwrap().len();
+            let mut repo = GatInMemoryStreamRepository::new();
+            let session = active_session();
+            let id = session.id();
+            repo.save_session(session).await.unwrap();
+            let (stream_id, _) = repo
+                .create_stream_atomic(id, data.into(), None)
+                .await
+                .unwrap();
+            repo.start_stream_atomic(id, stream_id).await.unwrap();
+            let delivery = repo
+                .begin_stream_delivery_atomic(
+                    id,
+                    stream_id,
+                    Priority::BACKGROUND,
+                    NonZeroUsize::MIN,
+                )
+                .await
+                .unwrap();
+            repo.delivery_permits = Arc::new(Semaphore::new(0));
+
+            let committed = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                repo.complete_stream_delivery_atomic(id, delivery),
+            )
+            .await;
+
+            assert_eq!(committed.is_ok(), inline, "{case}-byte document");
         }
     }
 }

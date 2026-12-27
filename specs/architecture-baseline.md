@@ -96,7 +96,7 @@ A file under `domain/` MUST NOT contain `use tokio::`, `use axum::`, `use sonic_
 | Entity | Path | Identity | State |
 |---|---|---|---|
 | `Frame` | `pjs-domain/src/entities/frame.rs` | `(stream_id, sequence)` | immutable after construction; `FramePatch` models changes |
-| `Stream` | `entities/stream.rs` | `StreamId` (private field, `id()` accessor) | `StreamState`: `Preparing -> Streaming -> Completed \| Failed \| Cancelled`; transitions are methods returning `DomainResult` |
+| `Stream` | `entities/stream.rs` | `StreamId` (private field, `id()` accessor) | `StreamState`: `Preparing -> Streaming -> Completed \| Cancelled`; transitions are methods returning `DomainResult` |
 | `StreamMap` | `entities/stream_map.rs` | key is always `stream.id()` | `insert` derives the key from the stream; `Deserialize` rejects entries whose key differs from the stream id; wire format is a map keyed by UUID string |
 
 All `Stream` fields are private. `StreamMap::get_mut` is `pub` and can in principle be used to overwrite a whole value (documented caveat; only the aggregate should expose it). `Stream::generate_skeleton` is still a "Simplified" private helper reachable only through `create_skeleton_frame`, which has no production caller (tests only) — D12, latent.
@@ -107,7 +107,7 @@ All `Stream` fields are private. `StreamMap::get_mut` is `pub` and can in princi
 
 - All fields private; children held in `streams: StreamMap`; `pending_events: VecDeque<DomainEvent>`; injectable `TimeProvider` (`with_time_provider`, port `TimeProvider` in `domain/ports/mod.rs`).
 - Invariants enforced in the root: `create_stream` checks `is_active()` and `SessionConfig::max_concurrent_streams`; `activate`, `close` enforce the session state machine `Initializing -> Active -> Closing -> Completed | Failed`; `SessionStats` updated inside aggregate methods.
-- Child mutation goes through the root: `update_stream_config`, `create_stream_with_config`, `claim_delivery`, `complete_delivery`, `abandon_delivery`, `start_stream`, `complete_stream`, `cancel_stream`. Each bumps `updated_at` and raises events.
+- Child mutation goes through the root: `update_stream_config`, `create_stream_with_config`, `claim_delivery`, `complete_delivery`, `abandon_delivery`, `start_stream`, `cancel_stream`. Each bumps `updated_at` and raises events.
 - Reads: `streams() -> &StreamMap`, `stream(id) -> Option<&Stream>`. The former `get_stream_mut` was removed (#259).
 - Events are raised only via private `add_event`, drained by `take_events()`.
 
@@ -115,7 +115,7 @@ All `Stream` fields are private. `StreamMap::get_mut` is `pub` and can in princi
 
 ### 2.4 Domain events
 
-**Status:** Compliant. `DomainEvent` (`pjs-domain/src/events/mod.rs`) is a tagged enum (`#[serde(tag = "event_type", rename_all = "snake_case")]`; adding a variant changes the wire format). The 11 variants cover session lifecycle (`SessionActivated/Closed/TimedOut/TimeoutExtended`), stream lifecycle (`StreamCreated/Started/Completed/Failed/Cancelled`, `StreamConfigUpdated`) and frame batching (`FramesBatched`); every one is emitted, and `StreamCancelled` is raised when a session close or forced timeout cancels an active stream (#808). `DomainEventKind` is the `Copy` discriminant (`DomainEvent::kind()`, `as_str()` equals the serde tag) used by `InMemoryEventPublisher::events_by_type`.
+**Status:** Compliant. `DomainEvent` (`pjs-domain/src/events/mod.rs`) is a tagged enum (`#[serde(tag = "event_type", rename_all = "snake_case")]`; adding a variant changes the wire format). The 9 variants cover session lifecycle (`SessionActivated/Closed`), stream lifecycle (`StreamCreated/Started/Completed/Cancelled/Evicted`, `StreamConfigUpdated`) and frame batching (`FramesBatched`); every one is emitted, and `StreamCancelled` is raised when a session close cancels an active stream (#808). `DomainEventKind` is the `Copy` discriminant (`DomainEvent::kind()`, `as_str()` equals the serde tag) used by `InMemoryEventPublisher::events_by_type`.
 
 Events leave the application layer only through `EventPublisherGat::publish_batch`. The handler helper `save_and_publish` drains events **before** persisting the cloned session (so the stored copy has an empty buffer; #466/#467); events are dropped, not retried, if the save fails.
 

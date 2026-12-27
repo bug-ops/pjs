@@ -15,6 +15,10 @@ updates:
     ignore:
       # headers-accept 0.3 pins mediatype 0.21; types must match until it updates
       - dependency-name: "mediatype"
+      # smallvec 2.0 needs MSRV 1.100 (domain and wasm declare 1.89) and changes public Schema types (#1009)
+      - dependency-name: "smallvec"
+        update-types:
+          - "version-update:semver-major"
     labels:
       - "dependencies"
       - "rust"
@@ -43,6 +47,10 @@ updates:
     ignore:
       # headers-accept 0.3 pins mediatype 0.21; types must match until it updates
       - dependency-name: "mediatype"
+      # smallvec 2.0 needs MSRV 1.100 (domain and wasm declare 1.89) and changes public Schema types (#1009)
+      - dependency-name: "smallvec"
+        update-types:
+          - "version-update:semver-major"
     labels:
       - "dependencies"
       - "rust"

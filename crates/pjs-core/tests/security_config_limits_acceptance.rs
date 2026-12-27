@@ -148,16 +148,6 @@ fn test_validate_buffer_larger_than_total_memory_rejected() {
 }
 
 #[test]
-fn test_validate_websocket_frame_larger_than_json_input_rejected() {
-    let mut config = SecurityConfig::default();
-    config.network.max_websocket_frame_size = config.json.max_input_size * 2;
-    assert_matches!(
-        config.validate(),
-        Err(ConfigError::InconsistentBounds { .. })
-    );
-}
-
-#[test]
 fn test_validate_default_and_presets_accepted() {
     for (name, config) in [
         ("default", SecurityConfig::default()),

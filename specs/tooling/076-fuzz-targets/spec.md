@@ -74,7 +74,7 @@ Code: `secure_decompress.rs`.
 Status: done.
 
 ### FR-005 streaming_decompressor
-The target shall build a `CompressedFrame` from `Unstructured` input (strategy `None`, `Dictionary`, `Delta`, `RunLength`, `Hybrid`; arbitrary `dictionary_map: HashMap<u16,String>`, `delta_bases: HashMap<String,f64>`; remaining bytes parsed as JSON data or a lossy string) and call `StreamingDecompressor::new().decompress_frame`.
+The target shall build a `CompressedFrame` from `Unstructured` input (strategy `None`, `Dictionary`, `Delta`, `RunLength`, `Hybrid`; arbitrary `dictionary: Vec<String>`; remaining bytes parsed as JSON data or a lossy string) and call `StreamingDecompressor::new().decompress_frame`.
 Code: `streaming_decompressor.rs`.
 Status: done.
 

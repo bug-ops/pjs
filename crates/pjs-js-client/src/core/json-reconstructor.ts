@@ -359,15 +359,27 @@ export class JsonReconstructor {
     return container[index];
   }
 
+  // Plain loops with the primitive check inlined: this copy dominates `applyPatch` for large values.
   private deepClone<T>(obj: T): T {
     if (obj === null || typeof obj !== 'object') return obj;
-    if (obj instanceof Date) return new Date((obj as any).getTime()) as T;
-    if (Array.isArray(obj)) return (obj as any[]).map(item => this.deepClone(item)) as T;
+    if (obj instanceof Date) return new Date(obj.getTime()) as T;
+    if (Array.isArray(obj)) {
+      const source = obj as unknown[];
+      const items = new Array<unknown>(source.length);
+      for (let i = 0; i < source.length; i++) {
+        const item = source[i];
+        items[i] = typeof item === 'object' && item !== null ? this.deepClone(item) : item;
+      }
+      return items as T;
+    }
+    const source = obj as Record<string, unknown>;
     // Object.create(null) produces a prototype-free object, preventing prototype
     // pollution if user-controlled keys like __proto__ appear in the data.
     const cloned: Record<string, unknown> = Object.create(null);
-    for (const key of Object.keys(obj)) {
-      cloned[key] = this.deepClone((obj as any)[key]);
+    const keys = Object.keys(source);
+    for (let i = 0; i < keys.length; i++) {
+      const item = source[keys[i]];
+      cloned[keys[i]] = typeof item === 'object' && item !== null ? this.deepClone(item) : item;
     }
     return cloned as T;
   }

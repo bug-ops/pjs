@@ -149,7 +149,7 @@ Status: done.
 
 ## Open Questions
 
-- `simd-auto` and the `pjs_simd` cfg do nothing at compile time except trigger a warning; `sonic-rs` (present only with `http-server`) is built with its default features regardless. Either remove the feature (breaking) or give it a reader. The `build.rs` doc itself says its consumer was removed in #486/#488.
+- Resolved by #1031: `simd-auto` stays as a default feature, documented as having no effect. It and the `pjs_simd` cfg only trigger a build warning; `sonic-rs` (present only with `http-server`) is built with its default features regardless. Removing the feature (breaking) stays under "Ask first".
 - `KeyScanResult` hard-codes domain-specific keys (`timestamp`, `coordinates`, `type`) in a generic scanner.
 - `fast_array_sum` returns `None` on the first non-number but silently skips numbers that do not fit `f64`; `ValueClass::Null` is returned for any value that is not number/string/array/object/bool.
 - `README.md` lists `simd-avx512` as requiring `-C target-cpu=native`; because `.cargo/config.toml` already applies it, the statement is only relevant outside this repository.

@@ -131,10 +131,10 @@ Follow [Conventional Commits 1.0.0](https://www.conventionalcommits.org/en/v1.0.
 
 **Examples:**
 ```
-feat(parser): add SIMD-accelerated JSON parsing
+feat(parser): parse arrays lazily
 
-Implement AVX2-optimized parsing for 6x performance gain on large payloads.
-Uses sonic-rs backend with zero-copy operations.
+Defer element parsing until first access, so unread elements are never
+materialized.
 
 Closes #123
 ```
@@ -521,7 +521,7 @@ crates/
 │   │                    # async ports, services, validated config types
 │   ├── application/     # CQRS commands, queries, handlers, DTOs
 │   ├── infrastructure/  # HTTP (axum), WebSocket, adapters, repositories
-│   ├── parser/          # SIMD JSON parsing, buffer pool
+│   ├── parser/          # JSON parsing, buffer pool
 │   ├── stream/          # Priority streaming engine
 │   ├── compression/     # Compression with bomb protection
 │   ├── security/        # Rate limiting, compression bomb detection
@@ -556,7 +556,7 @@ formal/                  # Lean 4 reference model and test oracle
 PJS uses feature flags to minimize compile times and binary size. Be mindful when adding dependencies:
 
 ### Default Features
-- `simd-auto` - Auto-detect SIMD support at runtime (x86_64 and aarch64)
+- `simd-auto` - No effect; kept for compatibility
 - `schema-validation` - Schema validation engine
 - `compression` - Compression codecs (zlib/gzip, brotli, zstd)
 - `http-server` - Axum HTTP server

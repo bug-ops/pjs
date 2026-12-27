@@ -18,7 +18,7 @@ let consumerDir: string;
 
 const BUNDLES = [
   ['CommonJS', 'load.cjs', `const pjs = require('@pjs/client');`],
-  ['ESM', 'load.mjs', `import * as pjs from '@pjs/client/dist/index.esm.js';`]
+  ['ESM', 'load.mjs', `import * as pjs from '@pjs/client';`]
 ];
 
 function run(file: string, source: string): string {
@@ -69,6 +69,32 @@ pjs.createPJSClient(config);
 `;
 
     expect(() => run(file, `${load}\n${use}`)).not.toThrow();
+  });
+});
+
+// #910: without an `exports` map Node ignored `module` and gave ESM importers the CommonJS bundle.
+describe('package entry points', () => {
+  test('import resolves to the ESM bundle and require to the CommonJS one', () => {
+    const printed = run(
+      'resolve.mjs',
+      `import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+process.stdout.write(JSON.stringify([
+  import.meta.resolve('@pjs/client'),
+  require.resolve('@pjs/client'),
+  require('@pjs/client/package.json').name
+]));
+`
+    );
+    const [esm, cjs, name] = JSON.parse(printed) as string[];
+
+    expect(esm).toMatch(/dist\/index\.mjs$/);
+    expect(cjs).toMatch(/dist\/index\.js$/);
+    expect(name).toBe('@pjs/client');
+  });
+
+  test('files outside the map cannot be imported', () => {
+    expect(() => run('deep.cjs', `require('@pjs/client/dist/index.js');`)).toThrow('ERR_PACKAGE_PATH_NOT_EXPORTED');
   });
 });
 
