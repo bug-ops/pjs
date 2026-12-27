@@ -9,13 +9,18 @@
 //! [`crate::domain::config::DEFAULT_FRAME_HISTORY_PER_STREAM`]); once reached,
 //! the oldest frames are evicted FIFO. This prevents a long-lived stream from
 //! growing the store without bound.
+//!
+//! A large deleted history is released on the blocking pool, so deletion never
+//! holds an async worker for the size of the history.
 
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
 use dashmap::DashMap;
+use tokio::sync::Semaphore;
 
+use crate::application::offload;
 use crate::domain::{
     DomainResult,
     config::DEFAULT_FRAME_HISTORY_PER_STREAM,
@@ -35,6 +40,7 @@ const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(DEFAULT_FRAME_HISTORY_P
 pub struct InMemoryFrameStore {
     frames: Arc<DashMap<StreamId, VecDeque<Frame>>>,
     max_frames_per_stream: NonZeroUsize,
+    release_permits: Arc<Semaphore>,
 }
 
 impl InMemoryFrameStore {
@@ -60,6 +66,7 @@ impl InMemoryFrameStore {
         Self {
             frames: Arc::new(DashMap::new()),
             max_frames_per_stream,
+            release_permits: offload::default_permits(),
         }
     }
 
@@ -133,7 +140,11 @@ impl FrameStoreGat for InMemoryFrameStore {
     }
 
     async fn delete_frames_for_stream(&self, stream_id: StreamId) -> DomainResult<()> {
-        self.frames.remove(&stream_id);
+        // The guard of the removal is gone before the frames are released.
+        if let Some((_, history)) = self.frames.remove(&stream_id) {
+            let large = offload::are_frames_large(&history);
+            offload::run_bounded(&self.release_permits, large, move || drop(history)).await;
+        }
         Ok(())
     }
 }
@@ -285,6 +296,30 @@ mod tests {
         let page = store.get_frames(stream_id, None, None, None).await.unwrap();
         assert!(page.frames.is_empty());
         assert_eq!(page.total_matching, 0);
+    }
+
+    /// Without a permit only a history released inline can be deleted.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_large_history_waits_for_a_release_permit() {
+        for (values, inline) in [(10, true), (2_000, false)] {
+            let mut store = InMemoryFrameStore::new();
+            store.release_permits = Arc::new(Semaphore::new(0));
+            let stream_id = StreamId::new();
+            let data = JsonData::array(vec![JsonData::integer(1); values]);
+            store
+                .append_frames(stream_id, vec![Frame::skeleton(stream_id, 1, data)])
+                .await
+                .unwrap();
+
+            let deleted = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                store.delete_frames_for_stream(stream_id),
+            )
+            .await;
+
+            assert_eq!(deleted.is_ok(), inline, "{values} values");
+            assert_eq!(store.stream_count(), 0, "{values} values");
+        }
     }
 
     #[tokio::test]

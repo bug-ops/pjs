@@ -1054,21 +1054,6 @@ impl StreamSession {
         Ok(())
     }
 
-    /// Complete a specific stream
-    pub fn complete_stream(&mut self, stream_id: StreamId) -> DomainResult<()> {
-        self.ensure_active()?;
-        let mut stream = self
-            .streams
-            .get_mut(stream_id)
-            .ok_or_else(|| DomainError::StreamNotFound(stream_id.to_string()))?;
-
-        stream.complete()?;
-        let duration = stream.duration();
-        self.record_completion(stream_id, duration);
-
-        Ok(())
-    }
-
     /// Cancel an active stream, releasing its slot.
     ///
     /// Allowed on an expired session so that a client can still clean up.
@@ -1304,7 +1289,7 @@ mod tests {
     fn completed_stream(session: &mut StreamSession, mib: usize) -> StreamId {
         let stream_id = session.create_stream(reserved_document(mib)).unwrap();
         session.start_stream(stream_id).unwrap();
-        session.complete_stream(stream_id).unwrap();
+        generate(session, stream_id);
         stream_id
     }
 
@@ -1381,7 +1366,7 @@ mod tests {
         assert!(session.start_stream(stream_id).is_ok());
 
         // Complete stream
-        assert!(session.complete_stream(stream_id).is_ok());
+        generate(&mut session, stream_id);
         assert_eq!(session.stats().active_streams, 0);
         assert_eq!(session.stats().completed_streams, 1);
     }
@@ -1435,7 +1420,7 @@ mod tests {
         let stream_id = session.create_stream(source_data).unwrap();
         assert!(session.start_stream(stream_id).is_ok());
         std::thread::sleep(std::time::Duration::from_millis(15));
-        assert!(session.complete_stream(stream_id).is_ok());
+        generate(&mut session, stream_id);
 
         let d1 = session.stream(stream_id).unwrap().duration().unwrap();
         let d1_ms = d1.as_millis() as f64;
@@ -1460,7 +1445,7 @@ mod tests {
         let stream_id_1 = session.create_stream(source_data.clone()).unwrap();
         assert!(session.start_stream(stream_id_1).is_ok());
         std::thread::sleep(std::time::Duration::from_millis(15));
-        assert!(session.complete_stream(stream_id_1).is_ok());
+        generate(&mut session, stream_id_1);
         let d1_ms = session
             .stream(stream_id_1)
             .unwrap()
@@ -1471,7 +1456,7 @@ mod tests {
         let stream_id_2 = session.create_stream(source_data).unwrap();
         assert!(session.start_stream(stream_id_2).is_ok());
         std::thread::sleep(std::time::Duration::from_millis(30));
-        assert!(session.complete_stream(stream_id_2).is_ok());
+        generate(&mut session, stream_id_2);
         let d2_ms = session
             .stream(stream_id_2)
             .unwrap()
@@ -1500,7 +1485,7 @@ mod tests {
             .unwrap();
         assert!(session.start_stream(stream_id).is_ok());
         std::thread::sleep(std::time::Duration::from_millis(15));
-        assert!(session.complete_stream(stream_id).is_ok());
+        generate(&mut session, stream_id);
 
         let d1_ms = session
             .stream(stream_id)
@@ -1534,7 +1519,7 @@ mod tests {
                 .unwrap();
             assert!(session.start_stream(stream_id).is_ok());
             std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
-            assert!(session.complete_stream(stream_id).is_ok());
+            generate(&mut session, stream_id);
             durations_ms.push(
                 session
                     .stream(stream_id)
@@ -1605,7 +1590,7 @@ mod tests {
     /// The commit runs under a lock the preparation did not hold, so it must
     /// refuse a stream that finished in between (#457).
     #[test]
-    fn test_delivery_of_a_stream_completed_since_the_claim_is_rejected() {
+    fn test_delivery_of_a_stream_cancelled_since_the_claim_is_rejected() {
         let mut session = StreamSession::new(SessionConfig::default());
         session.activate().unwrap();
         let stream_id = session
@@ -1618,7 +1603,7 @@ mod tests {
             .prepare(Priority::BACKGROUND, NonZeroUsize::MIN)
             .unwrap();
 
-        session.complete_stream(stream_id).unwrap();
+        session.cancel_stream(stream_id).unwrap();
 
         assert_matches!(
             session.complete_delivery(delivery),
@@ -1719,8 +1704,7 @@ mod tests {
 
     #[test]
     fn test_every_finishing_path_releases_source_data() {
-        let finishes: [fn(&mut StreamSession, StreamId); 4] = [
-            |s, id| s.complete_stream(id).unwrap(),
+        let finishes: [fn(&mut StreamSession, StreamId); 3] = [
             |s, id| s.cancel_stream(id).unwrap(),
             |s, _| s.close().unwrap(),
             |s, id| drop(generate(s, id)),

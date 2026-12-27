@@ -59,7 +59,7 @@ describe('browser bundles (#866)', () => {
     expect(typeof (sandbox.PJS as { PJSClient?: unknown } | undefined)?.PJSClient).toBe('function');
   });
 
-  test.each(['index.esm.js', 'index.js', 'index.umd.js'])('%s does not import events', (file) => {
+  test.each(['index.mjs', 'index.js', 'index.umd.js'])('%s does not import events', (file) => {
     expect(EVENTS_IMPORT.test(built(file))).toBe(false);
   });
 });

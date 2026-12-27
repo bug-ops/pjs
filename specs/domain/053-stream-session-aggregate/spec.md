@@ -82,15 +82,15 @@ Code: `create_stream`, `create_stream_with_config`, `update_stream_config`.
 
 ### FR-004 Stream lifecycle
 - `start_stream(id)`: `Preparing -> Streaming`, emits `StreamStarted`.
-- `complete_stream(id)`: `Streaming -> Completed`; `active_streams -= 1` (saturating), `completed_streams += 1`; updates `average_stream_duration_ms` (Welford running mean over completed streams) and `recent_avg_duration_ms` (EMA alpha 0.5, seeded with the first sample); emits `StreamCompleted`. PR #472 added the EMA.
 - Unknown id: `DomainError::StreamNotFound`. Invalid transition: `InvalidStateTransition` (from `Stream`).
-Code: `start_stream`, `complete_stream`.
+A stream completes only through a committed delivery (FR-005); there is no direct completion and no failure transition (#1025).
+Code: `start_stream`.
 
 ### FR-005 Frame delivery: claim, store, commit
 Frames of a stream come from exactly one committed delivery (#889, #888; `domain/aggregates/delivery.rs`).
 - `claim_delivery(stream_id, now: Instant) -> DeliveryClaim` needs an active session and a `Streaming` stream. An unexpired claim yields `ConcurrencyConflict`; otherwise a new `DeliveryEpoch` is registered with `expires_at = now + DELIVERY_LEASE` (35 s; `DELIVERY_WALL_LIMIT` = 30 s).
 - `DeliveryClaim::prepare(threshold, max_patch_frames: NonZeroUsize) -> StreamDelivery` plans on a copy of the stream, outside any session lock, and yields `[Skeleton, Patch.., Complete]` ([[044-domain-entities-events-priority-heuristic/spec|044]] FR-044-013).
-- `complete_delivery(delivery)` commits only if the epoch is still current: it replaces the stream, counts frames and bytes, completes the stream with the bookkeeping of `complete_stream`, emits `FramesBatched`, `StreamCompleted` and any `StreamEvicted`, and releases the claim. `CompleteRejected::ClaimLost` releases nothing; `CompleteRejected::StreamNotDeliverable` (closed, cancelled, evicted, not `Streaming` or modified since the claim) keeps the claim for the caller to abandon after cleanup. A stream withholding values by threshold still completes (#829).
+- `complete_delivery(delivery)` commits only if the epoch is still current: it replaces the stream, counts frames and bytes, completes the stream (`active_streams -= 1` (saturating), `completed_streams += 1`, `average_stream_duration_ms` as the Welford running mean over completed streams and `recent_avg_duration_ms` as an EMA with alpha 0.5 seeded with the first sample, PR #472), emits `FramesBatched`, `StreamCompleted` and any `StreamEvicted`, and releases the claim. `CompleteRejected::ClaimLost` releases nothing; `CompleteRejected::StreamNotDeliverable` (closed, cancelled, evicted, not `Streaming` or modified since the claim) keeps the claim for the caller to abandon after cleanup. A stream withholding values by threshold still completes (#829).
 - `abandon_delivery(stream_id, epoch)` releases only a matching epoch and is idempotent.
 - The all-streams batch API (`create_priority_frames`, `extract_prioritized_patches_for_active_streams`, `commit_priority_frames`) was removed (#893).
 - `priority_threshold` is an inclusive minimum.
@@ -131,7 +131,7 @@ WHEN a stream finishes (complete, cancel, close, auto-complete) and the session 
 - NFR-TEST-001: all FRs covered by `tests/stream_session_comprehensive.rs` (`ManualTimeProvider`) and unit tests in `stream_session.rs`.
 
 ## 5. Data Model
-`StreamSession { id, profile: Arc<{ owner, config, client }> (shared by clones, #1020), delivery claims, state, stats, created_at, updated_at, expires_at, completed_at, streams: StreamMap, pending_events: VecDeque<DomainEvent>, finished_streams: VecDeque<StreamId>, time_provider }`. `StreamState`: `Preparing | Streaming | Completed | Failed | Cancelled` (`#[non_exhaustive]`). `StreamMap` wraps `HashMap<StreamId, Stream>`.
+`StreamSession { id, profile: Arc<{ owner, config, client }> (shared by clones, #1020), delivery claims, state, stats, created_at, updated_at, expires_at, completed_at, streams: StreamMap, pending_events: VecDeque<DomainEvent>, finished_streams: VecDeque<StreamId>, time_provider }`. `StreamState`: `Preparing | Streaming | Completed | Cancelled` (`#[non_exhaustive]`). `StreamMap` wraps `HashMap<StreamId, Stream>`.
 
 ## 6. Edge Cases and Errors
 
@@ -157,11 +157,10 @@ WHEN a stream finishes (complete, cancel, close, auto-complete) and the session 
 - Never: call `Stream` mutators from handlers or adapters; bypass `take_events` inside `*_atomic` repository methods.
 
 ## 9. Open Questions
-- `StreamState::Failed` and the `StreamFailed` and `SessionTimeoutExtended` events have no producer.
-- Nothing emits `SessionTimedOut`: an expired session is evicted without events ([[055-application-commands/spec|055]] FR-014).
+- An expired session is evicted without events ([[055-application-commands/spec|055]] FR-014).
 - `SessionConfig` fields are `pub`; both `max_concurrent_streams` (`MaxConcurrentStreams`, 1..=1000, #769) and the timeout range are typed.
 - `pending_events` is unbounded if no caller drains it; only `*_atomic` methods and `save_and_publish` drain.
 - Streams of closed sessions drop their frames at close; those of expired sessions keep them until eviction.
 
 ## 10. See Also
-[[053-stream-session-aggregate/plan|plan]], [[052-domain-gat-ports/spec|052]], [[055-application-commands/spec|055]], `crates/pjs-domain/src/events/mod.rs` for the 20 `DomainEvent` variants.
+[[053-stream-session-aggregate/plan|plan]], [[052-domain-gat-ports/spec|052]], [[055-application-commands/spec|055]], `crates/pjs-domain/src/events/mod.rs` for the `DomainEvent` variants.

@@ -4,7 +4,7 @@ applyTo: "crates/pjs-core/src/parser/**/*.rs"
 
 # Parser Layer Instructions
 
-SIMD-accelerated JSON parsing on the sonic-rs backend, with runtime CPU dispatch.
+Zero-copy and partial JSON parsing, and the aligned buffer pool. No parser uses `sonic-rs`: it only serializes streaming responses.
 
 ## Performance Requirements
 
@@ -29,8 +29,8 @@ See `crates/pjs-bench/README.md` for the A/B procedure. Criterion flags need an 
 
 ## SIMD Feature Flags
 
-- `simd-auto` - Enable the sonic-rs SIMD backend, runtime-dispatched to the best available instruction set (AVX-512/AVX2/SSE4.2/NEON) for the host CPU (default)
-- `simd-avx512` - x86_64-only. Additionally forwards to `sonic-rs/avx512`; requires `RUSTFLAGS="-C target-cpu=native"` to take effect
+- `simd-auto` - No effect; kept for compatibility (default)
+- `simd-avx512` - x86_64-only. Forwards to `sonic-rs/avx512` for response serialization; requires `RUSTFLAGS="-C target-cpu=native"` to take effect
 
 ## Memory Safety
 
@@ -50,8 +50,8 @@ See `crates/pjs-bench/README.md` for the A/B procedure. Criterion flags need an 
 
 Changes to these require benchmarking:
 
-- `simd/` - SIMD classification and dispatch
 - `zero_copy.rs` - Zero-copy string handling
+- `partial.rs` - Partial JSON parsing (`partial-parse`)
 - `buffer_pool.rs` - Aligned buffer management
 - Token iteration paths
 

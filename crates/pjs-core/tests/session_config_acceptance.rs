@@ -9,9 +9,12 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
+mod common;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use common::complete_stream;
 use jiff::{SignedDuration, Timestamp};
 use pjson_rs::domain::DomainError;
 use pjson_rs::domain::aggregates::StreamSession;
@@ -136,7 +139,7 @@ fn streams_created_by_a_session_use_the_sessions_injected_clock() {
     clock.advance(SignedDuration::from_secs(10));
     session.start_stream(id).expect("starts");
     clock.advance(SignedDuration::from_secs(20));
-    session.complete_stream(id).expect("completes");
+    complete_stream(&mut session, id).expect("completes");
 
     let stream = session.stream(id).expect("stream");
     assert_eq!(stream.created_at(), Timestamp::UNIX_EPOCH);

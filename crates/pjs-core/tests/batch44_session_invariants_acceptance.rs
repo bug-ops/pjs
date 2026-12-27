@@ -6,8 +6,11 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
+mod common;
+
 use std::sync::Arc;
 
+use common::complete_stream;
 use jiff::Timestamp;
 use pjson_rs::domain::{
     aggregates::{StreamSession, stream_session::SessionConfig},
@@ -52,7 +55,7 @@ fn active_count(session: &StreamSession) -> u64 {
 fn finished_stream(session: &mut StreamSession) -> StreamId {
     let id = session.create_stream(JsonData::Null).expect("create");
     session.start_stream(id).expect("start");
-    session.complete_stream(id).expect("complete");
+    complete_stream(session, id).expect("complete");
     id
 }
 
@@ -111,7 +114,7 @@ proptest! {
             match op {
                 Op::Create => ids.extend(session.create_stream(JsonData::Null).ok()),
                 Op::Start(i) => drop(pick(&ids, i).map(|id| session.start_stream(id))),
-                Op::Complete(i) => drop(pick(&ids, i).map(|id| session.complete_stream(id))),
+                Op::Complete(i) => drop(pick(&ids, i).map(|id| complete_stream(&mut session, id))),
                 Op::Cancel(i) => drop(pick(&ids, i).map(|id| session.cancel_stream(id))),
                 Op::Close => drop(session.close()),
             }

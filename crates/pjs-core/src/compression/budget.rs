@@ -69,14 +69,12 @@ impl ByteBudget {
 
     /// [`Self::try_reserve`] for the decoder, failing before any allocation happens.
     pub(crate) fn charge(&mut self, unit_bytes: usize, count: usize) -> DomainResult<()> {
-        self.try_reserve(unit_bytes, count)
-            .then_some(())
-            .ok_or_else(|| {
-                DomainError::CompressionError(format!(
-                    "Decompressed size exceeds maximum {}",
-                    self.limit
-                ))
-            })
+        self.try_reserve(unit_bytes, count).ok_or_else(|| {
+            DomainError::CompressionError(format!(
+                "Decompressed size exceeds maximum {}",
+                self.limit
+            ))
+        })
     }
 }
 

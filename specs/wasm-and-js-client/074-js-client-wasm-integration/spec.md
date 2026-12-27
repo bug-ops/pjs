@@ -49,16 +49,16 @@ Part of [[MOC-specs]]; see [[constitution]].
 ## Functional Requirements
 
 ### FR-001 Module loading
-`loadWasmModule()` shall: in Node (`process.versions.node`) read `pjs-wasm/package.json` via `require.resolve`, read the `main` glue file, evaluate it as CommonJS (`require` comes from the CJS scope or, in the ESM bundle, `createRequire(import.meta.url)`; `evaluateEsmGlueAsCjs`: strips `export` statements, rewrites `import.meta.url`, injects `TextEncoder`/`TextDecoder` from `util`, runs under `'use strict'` via `new Function`), read `<main without .js>_bg.wasm` into a cached `Buffer`, and call `init({ module_or_path: buffer })`; in browsers `await import('pjs-wasm')` then `default()`. The in-flight promise is cached so concurrent callers share one instance; a failure clears the cache and rethrows with `cause`.
+`loadWasmModule()` shall: in Node (`process.versions.node`) read `pjs-wasm/package.json` via `require.resolve`, read the `main` glue file, evaluate it as CommonJS (`require` comes from the CJS scope or, in the ESM bundle, `createRequire(import.meta.url)`; `evaluateEsmGlueAsCjs`: strips `export` statements, every `export { ... }` list included (a `--dev` build has two, #1018), rewrites `import.meta.url`, injects `TextEncoder`/`TextDecoder` from `util`, runs under `'use strict'` via `new Function`), read `<main without .js>_bg.wasm` into a cached `Buffer`, and call `init({ module_or_path: buffer })`; in browsers `await import('pjs-wasm')` then `default()`. The in-flight promise is cached so concurrent callers share one instance; a failure clears the cache and rethrows with `cause`.
 Code: `wasm-loader.ts`.
 Status: done.
 
 ### FR-002 Loader failure modes
-The loader shall throw explicit errors when no `require` can be obtained, `main` is missing or not a string, or the glue file lacks a trailing `export { ... }` statement.
+The loader shall throw explicit errors when no `require` can be obtained, `main` is missing or not a string, or the glue file has no `export { ... }` statement.
 Status: done.
 
 ### FR-003 WasmBackend transport
-`WasmBackend extends Transport` shall: `connect()` load the module and return `sessionId: 'wasm-local'` with features `['wasm','local-streaming','priority-streaming']` (idempotent when connected; failure becomes `PJSError(InitializationError)`); `startStream(endpoint, {jsonData?, data?, minPriority?})` require a connected backend, a document (`jsonData`, else serialized `data`), and no active stream, then build a `PriorityStream`, `setMinPriority(minPriority ?? config.priorityThreshold)`, wire callbacks and call `start(jsonData)`; `stopStream()` and `disconnect()` `free()` the active stream.
+`WasmBackend extends Transport` shall: `connect()` load the module and return `sessionId: 'wasm-local'` with features `['wasm','local-streaming','priority-streaming']` (idempotent when connected; failure becomes `PJSError(InitializationError)`); `startStream(endpoint, {jsonData?, data?, minPriority?})` require a connected backend, a document (`jsonData`, else serialized `data`), and no active stream, then build a `PriorityStream`, `setMinPriority(minPriority ?? config.priorityThreshold)`, wire callbacks and call `start(jsonData)`; `stopStream()` and `disconnect()` detach the held stream and `free()` it, or, while `start()` still borrows it, leave freeing to `startStream` after `start()` returns. A stop requested from a listener before completion delivers no further frame and `startStream` rejects with `PJSError(StreamError)` `Stream stopped` (`disconnect`: `ConnectionError` `Client disconnected`), without an `error` event (what a listener throws after the stop, or an `error` listener throws on a rejected input, is the `originalError` of the rejection); a stop from the Complete frame listener leaves `startStream` to resolve (#1023). A finished stream stays held until `stopStream()`.
 Code: `wasm-backend.ts`.
 Status: done.
 
@@ -67,7 +67,7 @@ Status: done.
 Status: done.
 
 ### FR-005 Completion
-The backend shall end a stream with exactly one `Complete` frame (#1002): it holds back the module's `complete` frame and on `onComplete` emits it with `total_frames` set to the number of frames emitted, itself included; on `onError(msg)` it shall emit `PJSError(StreamError)`. An exception from a frame listener stops delivery and `startStream` rejects with `PJSError(StreamError)` whose `originalError` is that exception, or an `Error` with a non-`Error` value as `cause` (#994).
+The backend shall end a stream with exactly one `Complete` frame (#1002): it holds back the module's `complete` frame and on `onComplete` emits it with `total_frames` set to the number of frames emitted, itself included; on `onError(msg)` it shall emit one `PJSError(StreamError)` and `startStream` rejects with that same error (#1024). An exception from a frame listener stops delivery and `startStream` rejects with `PJSError(StreamError)` whose `originalError` is that exception, or an `Error` with a non-`Error` value as `cause` (#994).
 Status: done.
 
 ### FR-006 WasmParser
@@ -100,6 +100,7 @@ Status: done.
 | `startStream` before `connect` | `ConnectionError` |
 | no `jsonData` and no `data` | `ValidationError` |
 | second `startStream` while one is active | `StreamError` |
+| `stopStream()` / `disconnect()` from a listener during delivery | `StreamError` `Stream stopped` / `ConnectionError` `Client disconnected` |
 | unknown frame type from WASM | `ValidationError` |
 | payload not JSON | `ParseError` |
 | WASM missing for `WasmParser.stream` | `InitializationError` |
@@ -118,7 +119,6 @@ Status: done.
 ## Open Questions
 
 - `PJSClient.stream()` works over WASM, also repeatedly: it releases the previous finished stream and yields one microtask before a new stream registers its handlers, so a call from a frame callback does not free the running stream.
-- `stopStream()` or `disconnect()` called from a frame listener during `startStream` fails in `free()`, because `start()` still borrows the stream.
 - `currentStream` is cleared only by `stopStream`/`disconnect`; after a normal completion the next `startStream` fails with "A stream is already active" until `stopStream()` is called.
 - `mapFrameType` has no `error` case although Rust `FrameData.type` can be `"error"`.
 - `WasmParser.parser: any` and `Frame.payload: any` weaken typing.

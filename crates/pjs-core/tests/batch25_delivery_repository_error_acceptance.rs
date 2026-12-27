@@ -115,12 +115,6 @@ impl StreamRepositoryGat for LostCommitRepository {
     async fn evict_ended_sessions(&self, grace: Duration) -> DomainResult<Vec<EvictedSession>> {
         self.inner.evict_ended_sessions(grace).await
     }
-    async fn find_sessions(
-        &self,
-        criteria: SessionQueryCriteria,
-    ) -> DomainResult<Vec<StreamSession>> {
-        self.inner.find_sessions(criteria).await
-    }
     async fn aggregate_stats(&self, owner: OwnerFilter) -> DomainResult<SystemTotals> {
         self.inner.aggregate_stats(owner).await
     }

@@ -15,7 +15,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::{
     convert::Infallible,
-    sync::Arc,
+    sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
 use tower::{Layer, Service, limit::GlobalConcurrencyLimitLayer};
@@ -1130,8 +1130,54 @@ fn domain_error_status(error: &DomainError) -> StatusCode {
     }
 }
 
+/// Admits one log line per [`SESSION_SWEEP_INTERVAL`] for refusals that a
+/// client can provoke at any rate.
+struct LogThrottle(Mutex<LogWindow>);
+
+struct LogWindow {
+    logged_at: Option<Instant>,
+    suppressed: u64,
+}
+
+impl LogThrottle {
+    const fn new() -> Self {
+        Self(Mutex::new(LogWindow {
+            logged_at: None,
+            suppressed: 0,
+        }))
+    }
+
+    /// `Some` when a line is due at `now`, with the number of lines held back
+    /// since the last one.
+    fn admit(&self, now: Instant) -> Option<u64> {
+        let mut window = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let recent = window
+            .logged_at
+            .is_some_and(|at| now.saturating_duration_since(at) < SESSION_SWEEP_INTERVAL);
+        if recent {
+            window.suppressed += 1;
+            return None;
+        }
+        window.logged_at = Some(now);
+        Some(std::mem::take(&mut window.suppressed))
+    }
+}
+
+/// Refusals for lack of room, whose reason only the response body would carry.
+static CAPACITY_REFUSALS: LogThrottle = LogThrottle::new();
+
 impl IntoResponse for PjsError {
     fn into_response(self) -> Response {
+        // Logged here, where the refusal is final: an earlier one may still
+        // succeed once ended sessions are evicted.
+        if let PjsError::Application(crate::application::ApplicationError::Domain(
+            DomainError::ResourceExhausted(reason),
+        )) = &self
+            && let Some(suppressed) = CAPACITY_REFUSALS.admit(Instant::now())
+        {
+            tracing::warn!(%reason, suppressed, "request refused for lack of capacity");
+        }
+
         let (status, error_message) = match &self {
             PjsError::Application(app_err) => {
                 use crate::application::ApplicationError;
@@ -1179,6 +1225,20 @@ impl IntoResponse for PjsError {
 mod tests {
     use super::*;
     use axum::http::header;
+
+    #[test]
+    fn capacity_refusals_are_logged_once_per_interval_with_the_suppressed_count() {
+        let throttle = LogThrottle::new();
+        let start = Instant::now();
+        let early = start + SESSION_SWEEP_INTERVAL / 2;
+        let due = start + SESSION_SWEEP_INTERVAL;
+
+        assert_eq!(throttle.admit(start), Some(0));
+        assert_eq!(throttle.admit(early), None);
+        assert_eq!(throttle.admit(early), None);
+        assert_eq!(throttle.admit(due), Some(2));
+        assert_eq!(throttle.admit(due + SESSION_SWEEP_INTERVAL), Some(0));
+    }
 
     // --- build_cors_layer unit tests ---
 

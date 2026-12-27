@@ -36,6 +36,24 @@ describeWasmPkg('PJSClient over the WASM transport', () => {
     await client.disconnect();
   });
 
+  test('disconnect() from a frame callback rejects the stream and resolves (#1023)', async () => {
+    const client = new PJSClient({ baseUrl: 'wasm://local', transport: TransportType.WASM });
+    const rendered: unknown[] = [];
+    let closed: Promise<void> | undefined;
+
+    const streamed = client.stream('/', {
+      data: { id: 1, name: 'Ada', reviews: ['a', 'b'] },
+      onRender: (data) => {
+        rendered.push(data);
+        closed = client.disconnect();
+      }
+    });
+
+    await expect(streamed).rejects.toMatchObject({ message: 'Client disconnected' });
+    await expect(closed).resolves.toBeUndefined();
+    expect(rendered).toHaveLength(1);
+  });
+
   test('a stream started from a frame callback runs after the current one', async () => {
     const client = new PJSClient({ baseUrl: 'wasm://local', transport: TransportType.WASM });
     const first = { id: 1, name: 'Ada', reviews: ['a'] };

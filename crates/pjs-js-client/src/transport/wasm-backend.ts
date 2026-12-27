@@ -42,6 +42,32 @@ export interface WasmStreamOptions extends StreamOptions {
   minPriority?: number;
 }
 
+function freeStream(stream: PriorityStream): void {
+  if (typeof stream.free === 'function') {
+    stream.free();
+  }
+}
+
+/** Runs a listener call; what it throws is kept on the pending rejection, which would otherwise hide it. */
+function emitKeepingListenerError(run: StreamRun, emit: () => void): void {
+  try {
+    emit();
+  } catch (thrown) {
+    // Without an `error` listener, emitting the failure throws the failure itself.
+    if (run.rejection && thrown !== run.rejection) run.rejection.originalError = toError(thrown);
+    throw thrown;
+  }
+}
+
+/** One `startStream` call whose `PriorityStream` the backend holds. */
+interface StreamRun {
+  readonly stream: PriorityStream;
+  /** `start()` borrows the stream, so it must not be freed, until the phase is `returned`. */
+  phase: 'delivering' | 'ending' | 'returned';
+  /** What `startStream` rejects with: a stop during delivery, or the failure `onError` has emitted. */
+  rejection?: PJSError;
+}
+
 /**
  * WASM Backend Transport
  *
@@ -49,7 +75,7 @@ export interface WasmStreamOptions extends StreamOptions {
  */
 export class WasmBackend extends Transport {
   private wasmModule: typeof import('pjs-wasm') | null = null;
-  private currentStream: PriorityStream | null = null;
+  private currentRun?: StreamRun;
   private wasmAvailable = false;
 
   constructor(config: ResolvedClientConfig) {
@@ -96,16 +122,12 @@ export class WasmBackend extends Transport {
   }
 
   /**
-   * Disconnect WASM backend (cleanup resources)
+   * Disconnect WASM backend (cleanup resources). A stream still being delivered
+   * ends as with {@link stopStream}, and its `startStream` rejects with a
+   * `ConnectionError` `Client disconnected`.
    */
   async disconnect(): Promise<void> {
-    if (this.currentStream) {
-      // Free WASM resources
-      if (typeof this.currentStream.free === 'function') {
-        this.currentStream.free();
-      }
-      this.currentStream = null;
-    }
+    this.releaseRun(() => new PJSError(PJSErrorType.ConnectionError, 'Client disconnected'));
 
     this.isConnected = false;
     this.wasmAvailable = false;
@@ -121,6 +143,9 @@ export class WasmBackend extends Transport {
    *
    * @param endpoint - Stream identifier (not used for network, just for tracking)
    * @param options - Stream options including `jsonData` or `data`
+   * @throws PJSError `StreamError` `Stream stopped` when {@link stopStream} is
+   * called from a listener before the Complete frame; what that listener then
+   * throws is the `originalError`.
    */
   async startStream(endpoint: string, options: WasmStreamOptions): Promise<void> {
     if (!this.isConnected) {
@@ -139,7 +164,7 @@ export class WasmBackend extends Transport {
       );
     }
 
-    if (this.currentStream) {
+    if (this.currentRun) {
       throw new PJSError(
         PJSErrorType.StreamError,
         'A stream is already active. Call stopStream() first.'
@@ -153,55 +178,17 @@ export class WasmBackend extends Transport {
       );
     }
 
+    let run: StreamRun | undefined;
+
     try {
       // Create priority stream
       const { PriorityStream } = this.wasmModule;
-      const stream = new PriorityStream();
-      this.currentStream = stream;
+      run = { stream: new PriorityStream(), phase: 'delivering' };
+      this.currentRun = run;
 
       const minPriority = options.minPriority ?? this.config.priorityThreshold;
-      stream.setMinPriority(minPriority);
-
-      // The module's own total is not the number of frames this backend emits.
-      let framesEmitted = 0;
-      // Held back until `onComplete`, so the stream ends with one Complete frame.
-      let completion: CompleteFrame | undefined;
-      stream.onFrame((frameData: FrameData) => {
-        const frame = convertWasmFrame(frameData, 'wasm');
-        if (frame.frame_type === FrameType.Complete) {
-          completion = frame;
-          return;
-        }
-        framesEmitted++;
-        this.emitFrame(frame);
-      });
-
-      stream.onComplete((stats: StreamStats) => {
-        if (this.config.debug) {
-          console.log('[PJS WASM Backend] Stream complete:', {
-            totalFrames: stats.totalFrames,
-            patchFrames: stats.patchFrames,
-            bytesProcessed: stats.bytesProcessed,
-            durationMs: stats.durationMs
-          });
-        }
-
-        this.emitFrame({
-          frame_type: FrameType.Complete,
-          priority: Priority.Background,
-          ...completion,
-          total_frames: framesEmitted + 1
-        });
-      });
-
-      stream.onError((error: string) => {
-        const pjsError = new PJSError(
-          PJSErrorType.StreamError,
-          `WASM streaming error: ${error}`,
-          { endpoint, jsonLength: jsonData.length }
-        );
-        this.emitError(pjsError);
-      });
+      run.stream.setMinPriority(minPriority);
+      this.registerCallbacks(run, endpoint, jsonData.length);
 
       // Start streaming
       if (this.config.debug) {
@@ -212,9 +199,11 @@ export class WasmBackend extends Transport {
         });
       }
 
-      stream.start(jsonData);
+      run.stream.start(jsonData);
 
     } catch (error) {
+      if (run?.rejection) throw run.rejection;
+
       const pjsError = error instanceof PJSError
         ? error
         : new PJSError(
@@ -226,24 +215,84 @@ export class WasmBackend extends Transport {
 
       this.emitError(pjsError);
       throw pjsError;
+    } finally {
+      if (run) {
+        run.phase = 'returned';
+        // Detached by a stop during `start()`, which left freeing to this call.
+        if (this.currentRun !== run) freeStream(run.stream);
+      }
     }
   }
 
+  private registerCallbacks(run: StreamRun, endpoint: string, jsonLength: number): void {
+    // The module's own total is not the number of frames this backend emits.
+    let framesEmitted = 0;
+    // Held back until `onComplete`, so the stream ends with one Complete frame.
+    let completion: CompleteFrame | undefined;
+    run.stream.onFrame((frameData: FrameData) => {
+      const frame = convertWasmFrame(frameData, 'wasm');
+      if (frame.frame_type === FrameType.Complete) {
+        completion = frame;
+        return;
+      }
+      framesEmitted++;
+      emitKeepingListenerError(run, () => this.emitFrame(frame));
+      // Set here only by a stop; throwing unwinds `start()`, so the module delivers nothing more.
+      if (run.rejection) throw run.rejection;
+    });
+
+    run.stream.onComplete((stats: StreamStats) => {
+      run.phase = 'ending';
+      if (this.config.debug) {
+        console.log('[PJS WASM Backend] Stream complete:', {
+          totalFrames: stats.totalFrames,
+          patchFrames: stats.patchFrames,
+          bytesProcessed: stats.bytesProcessed,
+          durationMs: stats.durationMs
+        });
+      }
+
+      this.emitFrame({
+        frame_type: FrameType.Complete,
+        priority: Priority.Background,
+        ...completion,
+        total_frames: framesEmitted + 1
+      });
+    });
+
+    run.stream.onError((error: string) => {
+      run.phase = 'ending';
+      const failure = new PJSError(
+        PJSErrorType.StreamError,
+        `WASM streaming error: ${error}`,
+        { endpoint, jsonLength }
+      );
+      run.rejection = failure;
+      emitKeepingListenerError(run, () => this.emitError(failure));
+    });
+  }
+
   /**
-   * Stop current stream
+   * Stop current stream. Safe to call from a listener during `startStream`: no
+   * further frame is delivered and the pending `startStream` rejects.
    */
   async stopStream(): Promise<void> {
-    if (this.currentStream) {
-      // Free WASM resources
-      if (typeof this.currentStream.free === 'function') {
-        this.currentStream.free();
-      }
-      this.currentStream = null;
-
-      if (this.config.debug) {
-        console.log('[PJS WASM Backend] Stream stopped');
-      }
+    if (this.releaseRun(() => new PJSError(PJSErrorType.StreamError, 'Stream stopped')) && this.config.debug) {
+      console.log('[PJS WASM Backend] Stream stopped');
     }
+  }
+
+  /** Detaches the held stream, if any, and frees it unless `start()` still borrows it. */
+  private releaseRun(reason: () => PJSError): boolean {
+    const run = this.currentRun;
+    if (!run) return false;
+    this.currentRun = undefined;
+    if (run.phase === 'delivering') {
+      run.rejection = reason();
+    } else if (run.phase === 'returned') {
+      freeStream(run.stream);
+    }
+    return true;
   }
 
   /**

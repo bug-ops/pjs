@@ -36,6 +36,22 @@ use pjson_rs::security::RateLimitConfig;
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// Bounds a wait that only a defect can exhaust. Not a latency bound: a loaded
+/// runner can be many times slower than the timeouts under test.
+const HANG_GUARD: Duration = Duration::from_secs(60);
+
+/// Poll until `done` holds, failing the test after [`HANG_GUARD`].
+async fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = tokio::time::Instant::now() + HANG_GUARD;
+    while !done() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 /// Spawn the WebSocket router on a random localhost port.
 ///
 /// The TCP listener is bound before `tokio::spawn` returns, so callers may
@@ -794,6 +810,13 @@ async fn test_wire_stalled_write_times_out_and_closes_connection() {
         .await
         .expect("WebSocket handshake failed");
 
+    // Zero also holds before the server registers the connection. Waiting here,
+    // before the stall starts, cannot miss a connection that closes quickly.
+    wait_until("the connection to be registered", || {
+        transport.active_connection_count() == 1
+    })
+    .await;
+
     ws.send(Message::Text(stalling_stream_init().into()))
         .await
         .expect("send StreamInit");
@@ -805,18 +828,10 @@ async fn test_wire_stalled_write_times_out_and_closes_connection() {
     // delivered, so a write genuinely blocks.
     let _ws = ws;
 
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        if transport.active_connection_count() == 0 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "connection must be closed once its stalled write exceeds write_timeout, \
-             not left wedged forever"
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    wait_until("the stalled write to close the connection", || {
+        transport.active_connection_count() == 0
+    })
+    .await;
 }
 
 /// Negative control for [`test_wire_stalled_write_times_out_and_closes_connection`].
@@ -859,14 +874,10 @@ async fn test_wire_stalled_write_stays_open_before_write_timeout() {
 
     // Wait for the server to register the connection before asserting it
     // stays registered.
-    let established_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    while transport.active_connection_count() == 0 {
-        assert!(
-            tokio::time::Instant::now() < established_deadline,
-            "timed out waiting for the server to register the connection"
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    wait_until("the connection to be registered", || {
+        transport.active_connection_count() != 0
+    })
+    .await;
 
     // Poll for a window well short of the 5s write_timeout above (and well
     // above the sibling test's 150ms write_timeout), asserting the
@@ -874,11 +885,14 @@ async fn test_wire_stalled_write_stays_open_before_write_timeout() {
     let patience = Duration::from_millis(800);
     let observation_deadline = tokio::time::Instant::now() + patience;
     while tokio::time::Instant::now() < observation_deadline {
-        assert_eq!(
-            transport.active_connection_count(),
-            1,
-            "connection must stay open while the stalled write is still within write_timeout"
-        );
+        let open_connections = transport.active_connection_count();
+        // A starved test task can sample late, when closing is already right.
+        if write_start.elapsed() < write_timeout {
+            assert_eq!(
+                open_connections, 1,
+                "connection must stay open while the stalled write is still within write_timeout"
+            );
+        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 
@@ -887,17 +901,11 @@ async fn test_wire_stalled_write_stays_open_before_write_timeout() {
     // skipped past by a too-short observation window above), and it does
     // not close before `write_timeout` elapses (proving that closure,
     // once it happens, is caused by the write timeout and not some
-    // unrelated path). A 15s deadline is generous relative to the 5s
-    // write_timeout so a hang here fails loudly instead of silently.
-    let close_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-    while transport.active_connection_count() != 0 {
-        assert!(
-            tokio::time::Instant::now() < close_deadline,
-            "connection with a {:?} write_timeout must eventually close once truly stalled",
-            write_timeout
-        );
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // unrelated path).
+    wait_until("the stalled write to close the connection", || {
+        transport.active_connection_count() == 0
+    })
+    .await;
 
     let elapsed = write_start.elapsed();
     assert!(

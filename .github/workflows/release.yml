@@ -35,7 +35,7 @@ jobs:
         id: version
         run: |
           VERSION="${GITHUB_REF#refs/tags/v}"
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Releasing version: $VERSION"
 
       - name: Verify version matches Cargo.toml
@@ -267,11 +267,13 @@ jobs:
         env:
           VERSION: ${{ needs.version-check.outputs.version }}
         run: |
-          if npm view "@pjson/wasm@${VERSION}" version 2>/dev/null | grep -qF "${VERSION}"; then
-            echo "exists=true" >> $GITHUB_OUTPUT
+          # Not piped into grep: under pipefail an early grep exit can kill npm with SIGPIPE.
+          published="$(npm view "@pjson/wasm@${VERSION}" version 2>/dev/null || true)"
+          if [[ "$published" == "$VERSION" ]]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "@pjson/wasm@${VERSION} already published, skipping"
           else
-            echo "exists=false" >> $GITHUB_OUTPUT
+            echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Publish to npm
@@ -305,11 +307,13 @@ jobs:
         env:
           VERSION: ${{ needs.version-check.outputs.version }}
         run: |
-          if npm view "@pjson/node@${VERSION}" version 2>/dev/null | grep -qF "${VERSION}"; then
-            echo "exists=true" >> $GITHUB_OUTPUT
+          # Not piped into grep: under pipefail an early grep exit can kill npm with SIGPIPE.
+          published="$(npm view "@pjson/node@${VERSION}" version 2>/dev/null || true)"
+          if [[ "$published" == "$VERSION" ]]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "@pjson/node@${VERSION} already published, skipping"
           else
-            echo "exists=false" >> $GITHUB_OUTPUT
+            echo "exists=false" >> "$GITHUB_OUTPUT"
           fi
 
       # Install from the committed lockfile before package.json is rewritten for
@@ -332,7 +336,7 @@ jobs:
             pkg.name = "@pjson/node";
             pkg.version = process.env.VERSION;
             if (pkg.optionalDependencies && pkg.optionalDependencies["pjs-wasm"]) {
-              pkg.optionalDependencies["pjs-wasm"] = `npm:@pjson/wasm@^${process.env.VERSION}`;
+              pkg.optionalDependencies["pjs-wasm"] = "npm:@pjson/wasm@^" + process.env.VERSION;
             }
             fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
           '

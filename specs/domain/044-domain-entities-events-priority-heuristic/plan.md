@@ -23,13 +23,10 @@ Spec: [[044-domain-entities-events-priority-heuristic/spec|044]]. Index: [[MOC-s
 stateDiagram-v2
   [*] --> Preparing: Stream::new
   Preparing --> Streaming: start_streaming
-  Preparing --> Failed: fail
   Preparing --> Cancelled: cancel
   Streaming --> Completed: complete
-  Streaming --> Failed: fail
   Streaming --> Cancelled: cancel
   Completed --> [*]
-  Failed --> [*]
   Cancelled --> [*]
 ```
 

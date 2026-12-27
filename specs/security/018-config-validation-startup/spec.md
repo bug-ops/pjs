@@ -78,7 +78,6 @@ Status: done (`test_profiles_validate`, `test_pjs_config_default_validates`, `te
 | Case | Error |
 |------|-------|
 | zero size/timeout field | `MustBePositive` |
-| `min_session_id_length > max_session_id_length` | `InconsistentBounds` |
 | `json.max_depth > MAX_SAFE_JSON_DEPTH` | `InconsistentBounds` |
 
 ## Success Criteria

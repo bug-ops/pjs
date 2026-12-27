@@ -158,7 +158,7 @@ Status: done.
 
 ### Packaging and WASM loading
 
-The CJS, ESM and UMD builds of the packed tarball shall load `WasmBackend` and `createPJSClient` (now defined in `core/client.ts`); the ESM bundle resolves `pjs-wasm` through `createRequire(import.meta.url)` in Node (#879). Transport constructors take the exported type `ResolvedClientConfig`. Coverage uses the `v8` provider (#883). The package has no `exports` map (#910).
+The CJS, ESM and UMD builds of the packed tarball shall load `WasmBackend` and `createPJSClient` (now defined in `core/client.ts`); the ESM bundle resolves `pjs-wasm` through `createRequire(import.meta.url)` in Node (#879). Transport constructors take the exported type `ResolvedClientConfig`. Coverage uses the `v8` provider (#883). The `exports` map serves `.` as `types` (`dist/index.d.ts`), `import` (`dist/index.mjs`, so Node ESM gets the ESM bundle) and `require` (`dist/index.js`), plus `./package.json`; no other file can be imported (#910). The UMD file stays in the package for `<script>` use.
 
 ## Non-Functional Requirements
 

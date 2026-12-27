@@ -131,4 +131,3 @@ Status: done (stringly typed; see Open Questions).
 ## See Also
 
 - [[046-json-reconstruction/plan|plan]], [[045-priority-stream-planning/spec|spec 045]], [[031-array-duplication-reconstruction/spec|spec 031]], [[082-protocol-core-formal-model/spec|spec 082]]
-- `crates/pjs-demo/src/clients/websocket_demo.rs` (demo-local reconstructor type)

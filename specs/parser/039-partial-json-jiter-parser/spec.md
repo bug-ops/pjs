@@ -64,6 +64,7 @@ Status: done.
 - Empty or whitespace-only input, and input that yields no complete token (`[`, `{`), shall return `value = JsonData::Null`, `consumed = 0`, `is_complete = false`.
 - A complete document shall return `is_complete = true` and `consumed` including trailing ASCII whitespace.
 - A truncated document shall return the structurally closed prefix and `is_complete = false`.
+- An unterminated top-level string shall return `is_complete = false`, although `consumed` covers the whole input and `value` holds the bytes so far (#1029). A top-level number has no terminator, so it is complete at the end of the input.
 Status: done. Tests: `test_empty_input_returns_consumed_zero`, `test_lone_open_bracket_consumed_zero`, `test_complete_json_is_complete_true`, `test_truncated_object_partial_recovered`.
 
 ### FR-039-004 Truncation boundaries
@@ -72,7 +73,7 @@ The parser shall tolerate truncation at: an open string (kept as `JsonData::Stri
 A number cut after `.` or `e` (`1.`, `1e`) is truncation as well and is dropped.
 The parser shall return `Error::InvalidJson` for non-truncation syntax errors. A missing or wrong delimiter (`[1 2]`, `{"a":1;`, `[1,2}`) is such an error: only jiter's `EofWhileParsing*` errors count as truncation (#1006).
 When a closed string contains an incomplete UTF-8 sequence, the parser shall return `Error::InvalidJson`; the sequence is dropped only when the input ends inside the string (#1007).
-Code: `walk_string`, `walk_number`, `is_partial_tolerated`. Tests: `test_boundary_a..e_*`, `test_missing_or_wrong_delimiter_is_invalid_json`, `test_closed_string_with_incomplete_utf8_is_invalid_json`, `test_every_prefix_of_valid_documents_is_tolerated`.
+Code: `walk_string`, `walk_number`, `is_partial_tolerated`, `is_open_string`. Tests: `test_boundary_a..e_*`, `test_missing_or_wrong_delimiter_is_invalid_json`, `test_closed_string_with_incomplete_utf8_is_invalid_json`, `test_every_prefix_of_valid_documents_is_tolerated`, `test_unterminated_top_level_string_is_not_complete`, `test_closed_top_level_string_is_complete`.
 Status: done.
 
 ### FR-039-005 Bounds
@@ -99,7 +100,7 @@ Status: partial. The "last leaf" is determined by iterating `JsonData::Object` (
 
 ### FR-039-009 Never use non-partial jiter entry points
 
-The module shall not call the `Jiter` methods that hard-code `PartialMode::Off` (`next_value`, `known_value`, `next_value_owned`, `next_skip`, `known_skip`, `JsonValue::parse*`); it shall drive jiter via `peek`, `known_array`, `known_object`, `known_str`, `known_number`, `known_bool`, `known_null`, `array_step`, `next_key`.
+The module shall not call the `Jiter` methods that hard-code `PartialMode::Off` (`next_value`, `known_value`, `next_value_owned`, `next_skip`, `known_skip`, `JsonValue::parse*`); it shall drive jiter via `peek`, `known_array`, `known_object`, `known_str`, `known_number`, `known_bool`, `known_null`, `array_step`, `next_key`. The one strict read is `next_str` on a second `Jiter` without partial strings, which detects an unterminated top-level string (#1029).
 Status: done (documented in module docs).
 
 ### FR-039-010 Domain isolation

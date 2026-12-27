@@ -56,7 +56,7 @@ Part of [[MOC-specs]]. Rules in [[constitution]]. Plan: [[044-domain-entities-ev
 
 ### FR-044-001 Frame types and constructors
 
-`Frame` shall have private fields `stream_id`, `frame_type`, `priority`, `sequence: u64`, `timestamp: jiff::Timestamp` (UTC, set at construction), `body: FrameBody`, `metadata: HashMap<String, String>`. `frame_type()` is derived from the body. `FrameType` is `#[non_exhaustive]`: `Skeleton`, `Patch`, `Complete`, `Error`.
+`Frame` shall have private fields `stream_id`, `frame_type`, `priority`, `sequence: u64`, `timestamp: jiff::Timestamp` (UTC, set at construction), `body: Arc<FrameBody>` (shared between clones, so copying a frame never copies its payload, #1022), `metadata: HashMap<String, String>`. `frame_type()` is derived from the body. `FrameType` is `#[non_exhaustive]`: `Skeleton`, `Patch`, `Complete`, `Error`.
 Constructors: `skeleton(stream_id, seq, data)` (priority `CRITICAL`); `patch(stream_id, seq, priority, Vec<FramePatch>) -> DomainResult` (error `InvalidFrame` if the list is empty; body `FrameBody::Patch`, whose wire payload is `{"patches":[{"path","operation":"set","value"}]}`); `complete(stream_id, seq, Option<checksum>)` (body `Complete { checksum }`, wire payload `{}` or `{"checksum": ..}`, `CRITICAL`); `error(stream_id, seq, message, Option<code>)` (body `Error { message, code }`, wire payload `{"message", ["code"]}`, `CRITICAL`).
 Status: done.
 
@@ -73,8 +73,8 @@ Status: done.
 
 ### FR-044-004 Stream state machine
 
-`Stream` shall hold `id` (fresh `StreamId`), `session_id`, `state`, `config`, `stats`, timestamps (`created_at`, `updated_at`, `completed_at`: `jiff::Timestamp`; `duration()` is `Option<jiff::SignedDuration>`), `next_sequence` (starts at 1), `source_data` (`Option`, shared between clones, released by every terminal transition; decoding a finished stream that still carries it fails), the estimates of its `SourceDocument`, `metadata`. `StreamState` (`#[non_exhaustive]`): `Preparing`, `Streaming`, `Completed`, `Failed`, `Cancelled`.
-Transitions: `start_streaming` (Preparing -> Streaming); `complete` (Streaming -> Completed); `fail(error)` (Preparing or Streaming -> Failed; the reason is `failure_reason()`, never metadata); `cancel` (Preparing or Streaming -> Cancelled). Any other source state shall return `DomainError::InvalidStateTransition`. `Completed`/`Failed`/`Cancelled` set `completed_at`. A private `Lifecycle` enum owns `completed_at` and the failure reason, so `completed_at()` is `Some` exactly in a terminal state and `failure_reason()` exactly in `Failed` (#753). Deserialisation validates that the state, `completed_at`, `failure_reason` and `next_sequence >= 1` agree; the wire gains `failure_reason`, written only when `Failed`. Predicates: `is_active` (Preparing or Streaming), `is_finished`.
+`Stream` shall hold `id` (fresh `StreamId`), `session_id`, `state`, `config`, `stats`, timestamps (`created_at`, `updated_at`, `completed_at`: `jiff::Timestamp`; `duration()` is `Option<jiff::SignedDuration>`), `next_sequence` (starts at 1), `source_data` (`Option`, shared between clones, released by every terminal transition; decoding a finished stream that still carries it fails), the estimates of its `SourceDocument`, `metadata`. `StreamState` (`#[non_exhaustive]`): `Preparing`, `Streaming`, `Completed`, `Cancelled`. A stream cannot fail (#1025).
+Transitions: `start_streaming` (Preparing -> Streaming); `complete` (Streaming -> Completed); `cancel` (Preparing or Streaming -> Cancelled). Any other source state shall return `DomainError::InvalidStateTransition`. `Completed`/`Cancelled` set `completed_at`. A private `Lifecycle` enum owns `completed_at`, so it is `Some` exactly in a terminal state (#753). Deserialisation validates that the state, `completed_at` and `next_sequence >= 1` agree. Predicates: `is_active` (Preparing or Streaming), `is_finished`.
 `SourceDocument::from(JsonData)` shall traverse the data once and record upper estimates of the memory of the data and of the stored frames of one delivery (twice the data, the path of every patch and at most `MAX_CHARGED_PATCH_FRAMES` = 1 000 patch frames); `retained_bytes()` is their sum plus `STREAM_OVERHEAD_BYTES`. `Stream::retained_bytes()` shall return `STREAM_OVERHEAD_BYTES` (8 KiB) plus both estimates while unfinished, plus `frame_bytes` when completed, and the overhead alone when failed or cancelled; a finished stream restored by deserialization has no data and is charged the overhead only.
 Status: done.
 
@@ -93,7 +93,7 @@ Status: done.
 
 ### FR-044-006 Stream statistics and progress
 
-Each created frame shall update `StreamStats` (`total_frames`, per-type counters, `total_bytes` from `estimated_size`, `critical_bytes`, `high_priority_bytes`, `average_frame_size`). `progress()` shall be 0.0 (Preparing), 1.0 (Completed), a heuristic `min(total_frames / 100, 0.9)` (Streaming; 0.1 before the first frame) or `min(total_frames / 100, 0.99)` (Failed/Cancelled).
+Each created frame shall update `StreamStats` (`total_frames`, per-type counters, `total_bytes` from `estimated_size`, `critical_bytes`, `high_priority_bytes`, `average_frame_size`). `progress()` shall be 0.0 (Preparing), 1.0 (Completed), a heuristic `min(total_frames / 100, 0.9)` (Streaming; 0.1 before the first frame) or `min(total_frames / 100, 0.99)` (Cancelled).
 Status: done (heuristic by design).
 
 ### FR-044-007 Stream configuration
@@ -105,17 +105,17 @@ Status: done.
 
 ### FR-044-008 `StreamMap`
 
-`StreamMap` shall index streams by their own id (`insert`, `get`, `get_mut`, `len`, `is_empty`, `iter`, `values`, `drain`). `get_mut` returns a `StreamMut` guard that exposes only the state-transition and config methods (`start_streaming`, `complete`, `fail`, `cancel`, `update_config`) so a stream's identity cannot be changed through the map (#573); its wire format and decode checks are in [[043-domain-schema-depth-guard-wire-encoding/spec|043]] FR-043-009.
+`StreamMap` shall index streams by their own id (`insert`, `get`, `get_mut`, `len`, `is_empty`, `iter`, `values`, `drain`). `get_mut` returns a `StreamMut` guard that exposes only the state-transition and config methods (`start_streaming`, `cancel`, `update_config` and the frame commits) so a stream's identity cannot be changed through the map (#573); its wire format and decode checks are in [[043-domain-schema-depth-guard-wire-encoding/spec|043]] FR-043-009.
 Status: done.
 
 ### FR-044-009 Domain events
 
-`DomainEvent` shall be a `#[non_exhaustive]` enum serialised with an `event_type` tag in `snake_case` and timestamped (`jiff::Timestamp`, serialised as RFC 3339 UTC with a `Z` suffix and the shortest exact fraction; `metadata()["timestamp"]` uses the same form), with these 12 variants (the 9 never-constructed variants `SessionExpired`, `SkeletonGenerated`, `PatchFramesGenerated`, `PriorityThresholdAdjusted`, `PerformanceMetricsRecorded`, `BackpressureReceived`, `StreamPaused`, `StreamResumed` and `CreditsUpdated` were removed in #808):
-- session: `SessionActivated`, `SessionClosed`, `SessionTimedOut`, `SessionTimeoutExtended`;
-- stream lifecycle: `StreamCreated`, `StreamStarted`, `StreamCompleted`, `StreamFailed { error }`, `StreamCancelled`, `StreamConfigUpdated`, `StreamEvicted { session_id, stream_id, timestamp }` (#861);
+`DomainEvent` shall be a `#[non_exhaustive]` enum serialised with an `event_type` tag in `snake_case` and timestamped (`jiff::Timestamp`, serialised as RFC 3339 UTC with a `Z` suffix and the shortest exact fraction; `metadata()["timestamp"]` uses the same form), with these 9 variants (`SessionTimedOut`, `SessionTimeoutExtended` and `StreamFailed` had no producer and were removed, #987 and #1025; the 9 never-constructed variants `SessionExpired`, `SkeletonGenerated`, `PatchFramesGenerated`, `PriorityThresholdAdjusted`, `PerformanceMetricsRecorded`, `BackpressureReceived`, `StreamPaused`, `StreamResumed` and `CreditsUpdated` were removed in #808):
+- session: `SessionActivated`, `SessionClosed`;
+- stream lifecycle: `StreamCreated`, `StreamStarted`, `StreamCompleted`, `StreamCancelled`, `StreamConfigUpdated`, `StreamEvicted { session_id, stream_id, timestamp }` (#861);
 - generation: `FramesBatched { frame_count }`.
-`SessionTimedOut` is the only timeout event (the former `SessionExpired` was merged into it). `SessionTimedOut.timeout` and `SessionTimeoutExtended.additional` are `Duration`, serialised as whole seconds under the wire names `timeout_duration` and `additional_seconds` (#857). `StreamCancelled` is emitted when a stream is cancelled, including by a session close (see [[053-stream-session-aggregate/spec|053]]).
-Accessors: `session_id()`, `stream_id() -> Option`, `timestamp()`, `occurred_at()` (alias), `kind() -> DomainEventKind`, `event_type() -> &'static str` (equal to `kind().as_str()` and to the serde tag), `is_critical()` (`StreamFailed`, `SessionTimedOut`), `is_error()` (`StreamFailed`), `is_completion()` (`StreamCompleted`, `SessionClosed`), `metadata() -> HashMap<String,String>`.
+There is no timeout event: eviction of an ended session publishes no events ([[055-application-commands/spec|055]] FR-014). `StreamCancelled` is emitted when a stream is cancelled, including by a session close (see [[053-stream-session-aggregate/spec|053]]).
+Accessors: `session_id()`, `stream_id() -> Option`, `timestamp()`, `occurred_at()` (alias), `kind() -> DomainEventKind`, `event_type() -> &'static str` (equal to `kind().as_str()` and to the serde tag), `is_completion()` (`StreamCompleted`, `SessionClosed`), `metadata() -> HashMap<String,String>`.
 Status: done.
 
 ### FR-044-010 Session state, event store, subscriber

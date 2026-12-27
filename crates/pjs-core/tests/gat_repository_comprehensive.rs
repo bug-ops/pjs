@@ -8,7 +8,9 @@
 //! - Repository helper methods
 
 use pjson_rs::domain::events::SessionState;
-use pjson_rs::domain::ports::{EvictedSession, OwnerFilter, SessionQueryCriteria};
+use pjson_rs::domain::ports::{
+    EvictedSession, OwnerFilter, SessionPagination, SessionQueryCriteria,
+};
 use pjson_rs::{
     domain::{
         aggregates::{StreamSession, stream_session::SessionConfig},
@@ -175,9 +177,13 @@ async fn test_find_sessions_empty() {
     let repo = GatInMemoryStreamRepository::new();
 
     let active = repo
-        .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
+        .find_sessions_by_criteria(
+            SessionQueryCriteria::new(OwnerFilter::Any),
+            SessionPagination::default(),
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .sessions;
 
     assert_eq!(active.len(), 0);
 }
@@ -198,14 +204,16 @@ async fn test_find_sessions_filters_inactive() {
     repo.save_session(session3).await.unwrap();
 
     let active = repo
-        .find_sessions(
+        .find_sessions_by_criteria(
             SessionQueryCriteria::builder(OwnerFilter::Any)
                 .states(vec![SessionState::Active])
                 .build()
                 .unwrap(),
+            SessionPagination::default(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .sessions;
 
     assert_eq!(active.len(), 2); // Only activated sessions
 }
@@ -221,9 +229,13 @@ async fn test_find_sessions_all_active() {
     }
 
     let active = repo
-        .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
+        .find_sessions_by_criteria(
+            SessionQueryCriteria::new(OwnerFilter::Any),
+            SessionPagination::default(),
+        )
         .await
-        .unwrap();
+        .unwrap()
+        .sessions;
 
     assert_eq!(active.len(), 5);
 }
@@ -329,7 +341,10 @@ async fn test_concurrent_mixed_operations() {
             // Read
             tasks.spawn(async move {
                 let _ = repo_clone
-                    .find_sessions(SessionQueryCriteria::new(OwnerFilter::Any))
+                    .find_sessions_by_criteria(
+                        SessionQueryCriteria::new(OwnerFilter::Any),
+                        SessionPagination::default(),
+                    )
                     .await;
             });
         } else {

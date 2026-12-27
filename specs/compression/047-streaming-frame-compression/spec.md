@@ -27,7 +27,7 @@ verified: 2026-11-15
 [[constitution]] | [[MOC-specs]]
 
 > [!info] Scope
-> Layer A (JSON-structural) compression applied per `StreamFrame` by `StreamingCompressor` and reversed by `StreamingDecompressor`, including decoder-side resource guards. The strategies themselves are in [[048-schema-compression-strategies/spec|spec 048]]; byte-level codecs (Layer B) are in [[049-secure-byte-compression/spec|spec 049]]. Issue #603 (open) tracks known API defects listed under Open Questions.
+> Layer A (JSON-structural) compression applied per `StreamFrame` by `StreamingCompressor` and reversed by `StreamingDecompressor`, including decoder-side resource guards. The strategies themselves are in [[048-schema-compression-strategies/spec|spec 048]]; byte-level codecs (Layer B) are in [[049-secure-byte-compression/spec|spec 049]]. Known limitations are listed under Open Questions.
 
 ## Overview
 
@@ -55,19 +55,19 @@ Code: `select_compressor_for_priority`.
 Status: done.
 
 ### FR-003 Compressed frame contents
-`compress_frame` shall return `CompressedFrame { frame, compressed_data, decompression_metadata }` where `frame` is the original, uncompressed frame, `compressed_data` is the `CompressedData` from the chosen compressor, and `decompression_metadata` holds the strategy, `dictionary_map: HashMap<u16,String>` rebuilt from the `"dict"` metadata array, and `delta_bases` rebuilt from `base_*` metadata keys.
+`compress_frame` shall return `CompressedFrame { frame, compressed_data, decompression_metadata }` where `frame` is the original, uncompressed frame, `compressed_data` is the `CompressedData` from the chosen compressor, and `decompression_metadata` holds the strategy and `dictionary: Vec<String>`, a copy of `CompressedData::dictionary` (empty when absent); index `i` is the string at position `i`.
 Status: done. `[NEEDS CLARIFICATION]` whether the original `frame.data` should travel with the compressed copy; it does in the in-memory struct.
 
 ### FR-004 Statistics
-Each compressed frame shall add its serialised original size and `compressed_size` to `total_input_bytes`/`total_output_bytes`, increment `frames_processed`, and store the frame's ratio in `priority_ratios[priority.value()]`. `CompressionStats` shall provide `overall_compression_ratio`, `priority_compression_ratio(u8)` (1.0 default), `bytes_saved` and `percentage_saved`.
-Status: done (with defects, see Open Questions).
+Each compressed frame shall add its serialised original size and `compressed_size` to `total_input_bytes`/`total_output_bytes`, increment `frames_processed`, and add both sizes to the `PriorityTotals { input_bytes, output_bytes }` in `per_priority[priority]`. All counters saturate. `CompressionStats` shall provide `overall_compression_ratio`, `priority_compression_ratio(Priority) -> Option<f64>` (the aggregate ratio; `None` when no frame of that priority was processed), `bytes_saved` and `percentage_saved`.
+Status: done (#603).
 
 ### FR-005 Decompression dispatch
 `StreamingDecompressor::decompress_frame` shall dispatch on `DecompressionMetadata.strategy`: `None` -> clone; `Dictionary` -> dictionary expansion; `Delta` -> delta decode; `RunLength` -> RLE expansion; `Hybrid` -> delta decode first, then dictionary expansion. The returned `StreamFrame` keeps the compressed frame's priority and metadata.
 Status: done.
 
 ### FR-006 Dictionary decoding
-A string starting with the sentinel `U+007F` shall be decoded as: sentinel + sentinel -> literal string with one sentinel removed; sentinel + decimal digits -> dictionary entry for that `u16` index from the same frame's `dictionary_map`; anything else after the sentinel, or an index absent from the map, shall be `DomainError::CompressionError`. Strings not starting with the sentinel pass through. Dictionary state is never carried across frames.
+A string starting with the sentinel `U+007F` shall be decoded as: sentinel + sentinel -> literal string with one sentinel removed; sentinel + decimal digits -> dictionary entry for that `u16` index from the same frame's `dictionary`; anything else after the sentinel, or an index past the end of the dictionary, shall be `DomainError::CompressionError`. Strings not starting with the sentinel pass through. Dictionary state is never carried across frames.
 Status: done (#333).
 
 ### FR-007 Run-length decoding guards
@@ -77,7 +77,7 @@ Status: done.
 Object keys (both RLE and delta decoding, spec 048 FR-011): the decoder removes exactly one leading `U+007F` from every object key it reads. Markers are recognised on wire keys before unescaping, so escaped payload keys never match. `rle_value` is copied literally.
 
 ### FR-008 Delta decoding guards
-A delta-encoded array (first element an object with `delta_base` and `delta_type`) shall be rejected if longer than `MAX_DELTA_ARRAY_SIZE` (1_000_000), if `delta_base` is not a number, or if an element is not a number. Integer sums use `i128` and must fit `i64` or `u64`, otherwise error; float bases/deltas fall back to `f64` addition. The first element is the header and is not emitted.
+A delta-encoded array (first element an object with `delta_base` and `delta_type`) shall be rejected if longer than `MAX_DELTA_ARRAY_SIZE` (1_000_000), if `delta_base` is not a number, or if an element is not a number. Integer sums use `i128` and must fit `i64` or `u64`, otherwise error; float bases/deltas fall back to `f64` addition, and a sum that is not finite is `DomainError::CompressionError` (#1015). The first element is the header and is not emitted.
 Status: done.
 
 ### FR-009 Byte budget
@@ -96,7 +96,7 @@ Status: done.
 
 ## Data Model
 
-`StreamingCompressor { skeleton_compressor, content_compressor: SchemaCompressor, stats: CompressionStats }`; `CompressedFrame`; `DecompressionMetadata { strategy, dictionary_map, delta_bases }`; `CompressionStats { total_input_bytes, total_output_bytes, frames_processed: u32, priority_ratios: HashMap<u8,f32> }`; `StreamingDecompressor { stats: DecompressionStats }`; private `ByteBudget`.
+`StreamingCompressor { skeleton_compressor, content_compressor: SchemaCompressor, stats: CompressionStats }`; `CompressedFrame`; `DecompressionMetadata { strategy, dictionary: Vec<String> }`; `CompressionStats { total_input_bytes, total_output_bytes, frames_processed: u32, per_priority: HashMap<Priority, PriorityTotals> }`; `StreamingDecompressor { stats: DecompressionStats }`; private `ByteBudget`.
 
 ## Edge Cases and Errors
 
@@ -109,7 +109,7 @@ All errors are `DomainError::CompressionError(String)`:
 | RLE key pair incomplete | `Malformed RLE object` |
 | RLE count not `u64` / too large | `Invalid rle_count` / `RLE count N exceeds maximum` |
 | budget exceeded | `Decompressed size exceeds maximum` |
-| delta array too long / bad base / bad element / overflow | `Delta array size`, `Missing or invalid delta_base`, `Invalid delta value`, `Delta-decoded value overflows u64` |
+| delta array too long / bad base / bad element / overflow | `Delta array size`, `Missing or invalid delta_base`, `Invalid delta value`, `Delta-decoded value overflows u64`, `Delta-decoded value {base} + {delta} overflows f64` |
 | original JSON cannot be serialised in `compress_frame` | `JSON serialization failed` |
 
 ## Success Criteria
@@ -124,14 +124,10 @@ All errors are `DomainError::CompressionError(String)`:
 
 ## Open Questions
 
-Tracked by #603 (open):
-1. Metadata is a magic-key protocol: dictionary under `"dict"`, delta bases under a `base_` prefix inside `HashMap<String, JsonValue>`.
-2. `delta_bases` is dead: no encoder emits `base_*` keys and the decoder never reads the field.
-3. `priority_ratios` keeps only the latest frame's ratio per priority, not an aggregate; keyed by raw `u8` instead of `Priority`.
-4. Counters use unchecked `+=` and `as isize` casts (`bytes_saved`).
-5. `compress_frame` calls `serde_json::to_string` only to measure the original size (allocation per frame).
-6. Delta decoding is not covered by the byte budget.
-7. Spec 024 concerns `maybe_compress_owned` in the HTTP layer, a different code path.
+The magic-key metadata, the unused delta bases, the last-frame-only per-priority ratios and the unchecked counters were fixed by #603.
+1. `compress_frame` calls `serde_json::to_string` only to measure the original size (allocation per frame).
+2. Delta decoding is not covered by the byte budget.
+3. Spec 024 concerns `maybe_compress_owned` in the HTTP layer, a different code path.
 
 ## See Also
 

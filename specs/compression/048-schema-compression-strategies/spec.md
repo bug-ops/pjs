@@ -59,7 +59,7 @@ Status: done.
 Code: `build_dictionary`.
 
 ### FR-004 Dictionary encoding
-Substitution shall replace each matching string *value* (object keys are untouched) with `U+007F` followed by the decimal index. A string value that itself starts with `U+007F` and is not in the dictionary shall be escaped by prefixing a second sentinel. The dictionary travels as metadata key `"dict"`: a JSON array whose position is the index.
+Substitution shall replace each matching string *value* (object keys are untouched) with `U+007F` followed by the decimal index. A string value that itself starts with `U+007F` and is not in the dictionary shall be escaped by prefixing a second sentinel. The dictionary travels in `CompressedData::dictionary: Option<Vec<String>>`, where the position is the index.
 Status: done.
 
 ### FR-005 Delta encoding
@@ -86,7 +86,7 @@ Status: done.
 Code: `compression::budget`, `nesting_depth`, `apply_run_length_encoding`, `apply_delta_compression`, `substitute_dictionary_strings`.
 
 ### FR-008 Measured size
-`CompressedData::compressed_size` shall equal the compact serialisation length of `data` plus, when `compression_metadata` is non-empty, the serialisation length of the metadata map. It is measured, not modelled. `compression_ratio(original)` = compressed/original (1.0 for zero original); `compression_savings` returns a signed byte difference.
+`CompressedData::compressed_size` shall equal the compact serialisation length of `data` plus, when `dictionary` is present, the serialisation length of `{"dict":[...]}`. It is measured, not modelled. `compression_ratio(original)` = compressed/original (1.0 for zero original); `compression_savings` returns a signed byte difference.
 Status: done.
 Code: `wire_size`.
 
@@ -107,7 +107,7 @@ Status: done.
 
 ## Data Model
 
-`CompressionConfig { min_string_length: usize, min_frequency_count: u32, min_net_savings: usize, min_numeric_sequence_size: usize }`; `CompressedData { strategy, compressed_size, data, compression_metadata: HashMap<String, JsonValue> }`; crate constants `MAX_RLE_COUNT`, `MAX_DELTA_ARRAY_SIZE`, `MAX_DECOMPRESSED_ELEMENTS`, `SENTINEL`, `RLE_KEYS`, `DELTA_KEYS`, `MIN_DELTA_SEQUENCE_SIZE` (all `pub(crate)`).
+`CompressionConfig { min_string_length: usize, min_frequency_count: u32, min_net_savings: usize, min_numeric_sequence_size: usize }`; `CompressedData { strategy, compressed_size, data, dictionary: Option<Vec<String>> }`; crate constants `MAX_RLE_COUNT`, `MAX_DELTA_ARRAY_SIZE`, `MAX_DECOMPRESSED_ELEMENTS`, `SENTINEL`, `RLE_KEYS`, `DELTA_KEYS`, `MIN_DELTA_SEQUENCE_SIZE` (all `pub(crate)`).
 
 ## Edge Cases and Errors
 
@@ -132,11 +132,10 @@ Status: done.
 
 ## Open Questions
 
-1. `compression_metadata` is `HashMap<String, JsonValue>` (stringly typed; #603).
-2. `CompressionConfig` fields other than `min_numeric_sequence_size` are not validated; `min_string_length`/`min_frequency_count` of 0 are accepted.
-3. Documented imprecision: the model ignores JSON escaping and the cost of sentinel-escaped strings and keys, so a crafted payload can make a selected strategy net-negative, and it ignores the decoder byte budget and nesting limit, so a selected strategy may realize only part of the modelled saving or none. The whole dictionary is still sent when few or no strings were replaced, so the wire can grow (doc on `min_net_savings`).
-4. `Hybrid` ignores RLE, so a payload that mixes strings and runs may pick Dictionary or Hybrid and forgo RLE savings by design.
-5. `SchemaAnalyzer::analyze` returns `DomainResult` but cannot fail.
+1. `CompressionConfig` fields other than `min_numeric_sequence_size` are not validated; `min_string_length`/`min_frequency_count` of 0 are accepted.
+2. Documented imprecision: the model ignores JSON escaping and the cost of sentinel-escaped strings and keys, so a crafted payload can make a selected strategy net-negative, and it ignores the decoder byte budget and nesting limit, so a selected strategy may realize only part of the modelled saving or none. The whole dictionary is still sent when few or no strings were replaced, so the wire can grow (doc on `min_net_savings`).
+3. `Hybrid` ignores RLE, so a payload that mixes strings and runs may pick Dictionary or Hybrid and forgo RLE savings by design.
+4. `SchemaAnalyzer::analyze` returns `DomainResult` but cannot fail.
 
 ## See Also
 

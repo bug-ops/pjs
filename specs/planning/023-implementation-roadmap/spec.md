@@ -31,7 +31,7 @@ verified: 2026-11-15
 > Drift from original plan:
 > - PR-E and PR-F were merged as one PR (#192) instead of E then F, so the `continue-on-error` transitional measure was never needed.
 > - PR-G (#207) delivered #166, #167 and #168 together.
-> - README #186: the "remove unverifiable numbers" part landed (#201), but the current `README.md` states "1.82x faster than async_trait virtual calls" again with `cargo bench -p pjs-bench` as the reproduction. [NEEDS CLARIFICATION: whether that figure was re-measured after #115 and #179]
+> - README #186: the "remove unverifiable numbers" part landed (#201). The figure "1.82x faster than async_trait virtual calls" later reappeared in `README.md` and was removed in #1031: `pjs-bench` has no `async_trait` comparison that could reproduce it.
 > - The spec's estimate of 4-5 days of effort is not verifiable from history.
 
 ## Purpose

@@ -143,10 +143,10 @@ stream.start(json);
 
 ## Performance
 
-Two different questions, two different numbers:
+Two different questions:
 
 - **Protocol value — time to first usable render.** This is what PJS exists for; the chart above counts bytes in frames captured from the HTTP transport, not time. An end-to-end TTFR benchmark (throttled network, plain JSON vs PJS) is the headline number we are building next.
-- **Implementation cost — parsing and dispatch.** SIMD-accelerated parsing (`sonic-rs`, runtime dispatch to AVX-512/AVX2/SSE4.2/NEON) and static dispatch through return-position `impl Trait` in traits, measured at **1.82× faster** than `async_trait` virtual calls. Reproduce: `cargo bench -p pjs-bench`.
+- **Implementation cost — serialization and dispatch.** Streaming responses are serialized with `sonic-rs` (SIMD, runtime CPU dispatch), and async ports use static dispatch through return-position `impl Trait` in traits instead of `async_trait` virtual calls. Benchmarks: `cargo bench -p pjs-bench`.
 
 ## Security
 
@@ -180,8 +180,8 @@ Defaults cover the common server + browser path; everything else is opt-in.
 
 | Feature | Description | Default |
 |---|---|---|
-| `simd-auto` | sonic-rs SIMD backend, runtime CPU dispatch | ✅ |
-| `simd-avx512` | x86_64 only; needs `-C target-cpu=native`; no effect without `http-server` | — |
+| `simd-auto` | No effect; kept for compatibility (`sonic-rs` dispatches at runtime on its own) | ✅ |
+| `simd-avx512` | x86_64 only; enables `sonic-rs/avx512` for response serialization; needs `-C target-cpu=native`; no effect without `http-server` | — |
 | `schema-validation` | Schema validation engine | ✅ |
 | `compression` | zlib/gzip/brotli/zstd with per-session dictionaries | ✅ |
 | `partial-parse` | Streaming partial JSON parsing (`jiter`) | — |

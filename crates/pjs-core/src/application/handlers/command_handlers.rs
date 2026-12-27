@@ -23,6 +23,7 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tracing::Instrument;
 
 /// Handler for session management commands.
 ///
@@ -98,6 +99,18 @@ where
         }
     }
 
+    /// Run `encode` on the frames of a response, off the async worker when they
+    /// are large. `encode` owns the frames, so they are released there too.
+    #[cfg(feature = "http-server")]
+    pub(crate) async fn encode_frames<T: Send + 'static>(
+        &self,
+        frames: Vec<Frame>,
+        encode: impl FnOnce(Vec<Frame>) -> T + Send + 'static,
+    ) -> T {
+        let large = offload::are_frames_large(&frames);
+        offload::run_bounded(&self.document_permits, large, move || encode(frames)).await
+    }
+
     /// Feed accepted frame payloads into the per-session training corpus for
     /// as long as the store wants samples.
     ///
@@ -109,7 +122,13 @@ where
             if !self.dictionary_store.wants_samples(session_id) {
                 return;
             }
-            let Ok(bytes) = serde_json::to_vec(frame.body()) else {
+            let large = offload::are_frames_large([frame]);
+            let sample = frame.clone();
+            let encoded = offload::run_bounded(&self.document_permits, large, move || {
+                serde_json::to_vec(sample.body())
+            })
+            .await;
+            let Ok(bytes) = encoded else {
                 continue;
             };
             if let Err(error) = self
@@ -120,6 +139,8 @@ where
                 tracing::warn!(%session_id, %error, "dictionary training failed");
                 return;
             }
+            // Many small bodies must not add up to one long step of the worker.
+            tokio::task::yield_now().await;
         }
     }
 
@@ -329,6 +350,9 @@ where
     /// Inside a Tokio runtime the eviction runs in its own task, so it
     /// finishes even when the caller drops the returned future.
     ///
+    /// Eviction publishes no domain events, neither for a session nor for its
+    /// streams.
+    ///
     /// # Errors
     ///
     /// [`ApplicationError::Domain`] when the repository fails, and
@@ -371,9 +395,12 @@ where
     {
         let work = work(self.clone());
         match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => runtime.spawn(work).await.map_err(|error| {
-                ApplicationError::Logic(format!("detached command failed: {error}"))
-            })?,
+            Ok(runtime) => runtime
+                .spawn(work.in_current_span())
+                .await
+                .map_err(|error| {
+                    ApplicationError::Logic(format!("detached command failed: {error}"))
+                })?,
             Err(_) => work.await,
         }
     }
@@ -573,6 +600,10 @@ where
     }
 }
 
+/// Cancels a stream.
+///
+/// Inside a Tokio runtime the command runs in its own task, so what follows the
+/// commit happens even when the caller drops the returned future.
 impl<R, P, F> CommandHandlerGat<CancelStreamCommand> for SessionCommandHandler<R, P, F>
 where
     R: StreamRepositoryGat + Send + Sync,
@@ -582,17 +613,18 @@ where
     type Response = ();
 
     async fn handle(&self, command: CancelStreamCommand) -> ApplicationResult<Self::Response> {
-        // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
-        let (session_id, stream_id) = (command.session_id.into(), command.stream_id.into());
-        let events = self
-            .repository
-            .cancel_stream_atomic(session_id, stream_id)
-            .await
-            .map_err(lookup_error(session_id, Some(stream_id)))?;
+        self.run_detached(|handler| async move {
+            // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
+            let (session_id, stream_id) = (command.session_id.into(), command.stream_id.into());
+            let events = handler
+                .repository
+                .cancel_stream_atomic(session_id, stream_id)
+                .await
+                .map_err(lookup_error(session_id, Some(stream_id)))?;
 
-        self.dispatch_events(events).await?;
-
-        Ok(())
+            handler.dispatch_events(events).await
+        })
+        .await
     }
 }
 
@@ -637,6 +669,10 @@ where
     }
 }
 
+/// Closes a session and drops the frames and dictionary it holds.
+///
+/// Inside a Tokio runtime the command runs in its own task, so what follows the
+/// commit happens even when the caller drops the returned future.
 impl<R, P, F> CommandHandlerGat<CloseSessionCommand> for SessionCommandHandler<R, P, F>
 where
     R: StreamRepositoryGat + Send + Sync,
@@ -646,18 +682,21 @@ where
     type Response = ();
 
     async fn handle(&self, command: CloseSessionCommand) -> ApplicationResult<Self::Response> {
-        // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
-        let session_id = command.session_id.into();
-        let events = self
-            .repository
-            .close_session_atomic(session_id)
-            .await
-            .map_err(lookup_error(session_id, None))?;
+        self.run_detached(|handler| async move {
+            // Atomic per-session read-modify-write (#457): see CreateStreamCommand.
+            let session_id = command.session_id.into();
+            let events = handler
+                .repository
+                .close_session_atomic(session_id)
+                .await
+                .map_err(lookup_error(session_id, None))?;
 
-        self.delete_session_frames(session_id).await;
-        self.evict_dictionary(session_id).await;
+            handler.delete_session_frames(session_id).await;
+            handler.evict_dictionary(session_id).await;
 
-        self.dispatch_events(events).await
+            handler.dispatch_events(events).await
+        })
+        .await
     }
 }
 
@@ -715,6 +754,7 @@ mod tests {
     use crate::infrastructure::adapters::InMemoryFrameStore;
     use crate::test_support::{MockRepository, NoopEventPublisher};
     use core::assert_matches;
+    use std::time::Instant;
 
     /// Event publisher that records each `publish_batch` call as its own
     /// batch, so a test can inspect exactly which events each command's
@@ -896,7 +936,12 @@ mod tests {
         for _ in 0..3 {
             let stream_id = session.create_stream(large()).unwrap();
             session.start_stream(stream_id).unwrap();
-            session.complete_stream(stream_id).unwrap();
+            let delivery = session
+                .claim_delivery(stream_id, Instant::now())
+                .unwrap()
+                .prepare(Priority::BACKGROUND, NonZeroUsize::MIN)
+                .unwrap();
+            session.complete_delivery(delivery).unwrap();
         }
         let session_id = session.id();
         repository.add_session(session);
@@ -975,6 +1020,97 @@ mod tests {
         store.permits.add_permits(2);
 
         store.wait_for_deletions(2).await;
+    }
+
+    /// Give up on `command` once its mutation is committed and it waits for the
+    /// frame store, then let the store answer and return what was published.
+    async fn published_after_caller_gave_up<C: Send + Sync + 'static>(
+        session: StreamSession,
+        deletions: usize,
+        command: C,
+    ) -> Vec<DomainEvent>
+    where
+        SessionCommandHandler<MockRepository, TrackingEventPublisher, SlowDeleteFrameStore>:
+            CommandHandlerGat<C, Response = ()>,
+    {
+        let repository = Arc::new(MockRepository::new());
+        repository.add_session(session);
+        let publisher = Arc::new(TrackingEventPublisher::new());
+        let store = Arc::new(SlowDeleteFrameStore {
+            permits: tokio::sync::Semaphore::new(0),
+            deleted: std::sync::atomic::AtomicUsize::new(0),
+        });
+        let handler = SessionCommandHandler::new(
+            repository,
+            publisher.clone(),
+            Arc::new(NoopDictionaryStore),
+            store.clone(),
+        );
+
+        let caller = tokio::time::timeout(
+            Duration::from_millis(20),
+            CommandHandlerGat::handle(&handler, command),
+        )
+        .await;
+        assert!(caller.is_err(), "the caller gave up");
+        assert!(publisher.published_events().is_empty());
+        store.permits.add_permits(deletions);
+
+        store.wait_for_deletions(deletions).await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while publisher.published_events().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the events are published");
+        publisher.published_events()
+    }
+
+    #[tokio::test]
+    async fn test_close_finishes_after_its_caller_is_dropped() {
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        session.create_stream(JsonData::Null).unwrap();
+        session.create_stream(JsonData::Null).unwrap();
+        session.take_events();
+        let session_id = session.id().into();
+
+        let published =
+            published_after_caller_gave_up(session, 2, CloseSessionCommand { session_id }).await;
+
+        assert!(
+            published
+                .iter()
+                .any(|event| matches!(event, DomainEvent::SessionClosed { .. })),
+            "{published:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_cancel_finishes_after_its_caller_is_dropped() {
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        for _ in 0..crate::domain::config::MAX_FINISHED_STREAMS_PER_SESSION {
+            let id = session.create_stream(JsonData::Null).unwrap();
+            session.cancel_stream(id).unwrap();
+        }
+        // Cancelling one more retires a finished stream, whose frames are purged.
+        let last = session.create_stream(JsonData::Null).unwrap();
+        session.take_events();
+        let command = CancelStreamCommand {
+            session_id: session.id().into(),
+            stream_id: last.into(),
+        };
+
+        let published = published_after_caller_gave_up(session, 1, command).await;
+
+        assert!(
+            published
+                .iter()
+                .any(|event| matches!(event, DomainEvent::StreamCancelled { .. })),
+            "{published:?}"
+        );
     }
 
     fn handler_over<F: FrameStoreGat + Send + Sync>(
@@ -1459,6 +1595,40 @@ mod tests {
         }
     }
 
+    /// A patch frame whose encoding is as long as `text` and a little more.
+    #[cfg(any(
+        feature = "http-server",
+        all(feature = "compression", not(target_arch = "wasm32"))
+    ))]
+    fn text_frame(text: usize) -> Frame {
+        let patch = crate::domain::entities::frame::FramePatch::set(
+            pjson_rs_domain::value_objects::JsonPath::new("$.text").unwrap(),
+            JsonData::String("x".repeat(text)),
+        );
+        Frame::patch(StreamId::new(), 1, Priority::HIGH, vec![patch]).unwrap()
+    }
+
+    /// Without a permit only a response encoded inline can be produced.
+    #[cfg(feature = "http-server")]
+    #[tokio::test(start_paused = true)]
+    async fn test_only_a_large_response_waits_for_a_document_permit() {
+        for (text, inline) in [(10, true), (64 * 1024, false)] {
+            let mut handler = handler_over(
+                Arc::new(MockRepository::new()),
+                Arc::new(InMemoryFrameStore::new()),
+            );
+            handler.document_permits = Arc::new(tokio::sync::Semaphore::new(0));
+
+            let encoded = tokio::time::timeout(
+                Duration::from_secs(1),
+                handler.encode_frames(vec![text_frame(text)], |frames| frames.len()),
+            )
+            .await;
+
+            assert_eq!(encoded.ok(), inline.then_some(1), "{text} bytes of text");
+        }
+    }
+
     #[tokio::test]
     async fn test_close_session_command() {
         let repository = Arc::new(MockRepository::new());
@@ -1588,6 +1758,49 @@ mod tests {
                 vec![patch],
             )
             .unwrap()
+        }
+
+        /// Without a permit only a sample encoded inline reaches the store.
+        #[tokio::test(start_paused = true)]
+        async fn test_only_a_large_sample_waits_for_a_document_permit() {
+            for (text, inline) in [(10, true), (64 * 1024, false)] {
+                let store = Arc::new(CountingDictionaryStore::new());
+                let mut handler = SessionCommandHandler::new(
+                    Arc::new(MockRepository::new()),
+                    Arc::new(NoopEventPublisher),
+                    store.clone(),
+                    Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new()),
+                );
+                handler.document_permits = Arc::new(tokio::sync::Semaphore::new(0));
+
+                let trained = tokio::time::timeout(
+                    Duration::from_secs(1),
+                    handler.train_from_frames(SessionId::new(), &[text_frame(text)]),
+                )
+                .await;
+
+                assert_eq!(trained.is_ok(), inline, "{text} bytes of text");
+                assert_eq!(store.call_count(), usize::from(inline));
+            }
+        }
+
+        #[tokio::test]
+        async fn test_training_yields_the_worker_between_samples() {
+            let store = Arc::new(CountingDictionaryStore::new());
+            let handler = SessionCommandHandler::new(
+                Arc::new(MockRepository::new()),
+                Arc::new(NoopEventPublisher),
+                store.clone(),
+                Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new()),
+            );
+            let frames = [text_frame(1), text_frame(2), text_frame(3)];
+
+            let mut training = std::pin::pin!(handler.train_from_frames(SessionId::new(), &frames));
+
+            assert!(futures::poll!(training.as_mut()).is_pending());
+            assert_eq!(store.call_count(), 1);
+            training.await;
+            assert_eq!(store.call_count(), 3);
         }
 
         #[tokio::test]

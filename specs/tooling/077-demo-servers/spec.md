@@ -124,7 +124,6 @@ Status: done.
 ## Open Questions
 
 - Demo integration tests run in PR CI only in the macOS and Windows `system` legs (`--tests`, #908), not on Linux: the Linux archives use `--lib --bins` and the coverage job excludes `pjs-demo`. The release `test-check` (`--all-targets`) runs them on Linux. See [[078-ci-pipeline/spec]].
-- `src/clients/websocket_demo.rs` (442 lines) is not referenced by `lib.rs`, `Cargo.toml` or any module, so it is not compiled (orphan file).
 - Banners use emoji in console output; `data::mod` leaves `pub use realtime::*` commented as TODO.
 - `.claude/rules/continuous-improvement.md` lists `ws://localhost:3000/pjs/ws/{session_id}`, which no demo binary serves (`interactive-demo-server` serves `/ws`).
 

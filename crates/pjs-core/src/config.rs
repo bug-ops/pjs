@@ -25,7 +25,7 @@ pub enum ConfigError {
     /// Two related config fields violate an ordering or consistency constraint.
     #[error("config constraint violated in `{section}`: {message}")]
     InconsistentBounds {
-        /// Config section name (e.g. `"security.sessions"`)
+        /// Config section name (e.g. `"security.buffers"`)
         section: &'static str,
         /// Human-readable description of the violated constraint
         message: &'static str,
@@ -296,13 +296,6 @@ mod tests {
                 ..
             })
         );
-    }
-
-    #[test]
-    fn test_validated_security_config_rejects_inverted_session_id_bounds() {
-        let mut config = SecurityConfig::default();
-        config.sessions.min_session_id_length = config.sessions.max_session_id_length + 1;
-        assert!(config.validated().is_err());
     }
 
     #[test]

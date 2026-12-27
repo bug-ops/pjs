@@ -5,7 +5,7 @@ use axum::{
     body::{Body, Bytes},
     extract::{FromRequest, Path as AxumPath, Query, Request, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use futures::stream;
 use serde::de::IgnoredAny;
@@ -128,7 +128,7 @@ pub(crate) async fn generate_frames<R, P, F>(
     AuthorizedSession(session_id): AuthorizedSession,
     AxumPath((_, stream_id)): AxumPath<(String, String)>,
     request: Result<Option<Json<GenerateFramesRequest>>, JsonRejection>,
-) -> Result<Json<GenerateFramesResponse>, PjsError>
+) -> Result<Response, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
@@ -160,11 +160,17 @@ where
         .await
         .map_err(PjsError::Application)?;
 
-    let frame_count = frames.len();
-    Ok(Json(GenerateFramesResponse {
-        frames,
-        frame_count,
-    }))
+    Ok(state
+        .command_handler
+        .encode_frames(frames, |frames| {
+            let frame_count = frames.len();
+            Json(GenerateFramesResponse {
+                frames,
+                frame_count,
+            })
+            .into_response()
+        })
+        .await)
 }
 
 /// Cancel an active stream, releasing its slot in the session.

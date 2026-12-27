@@ -41,7 +41,7 @@ pjs.createPJSClient(config);
 describe('built package', () => {
   test.each([
     ['CommonJS', 'load.cjs', `const pjs = require('./dist/index.js');`],
-    ['ESM', 'load.mjs', `import * as pjs from './dist/index.esm.js';`]
+    ['ESM', 'load.mjs', `import * as pjs from './dist/index.mjs';`]
   ])('constructs the WASM transport from the %s bundle', (_, file, load) => {
     writeFileSync(join(buildDir, file), `${load}\n${USE}`);
 

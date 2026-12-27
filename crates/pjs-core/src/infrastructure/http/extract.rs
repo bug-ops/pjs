@@ -4,8 +4,6 @@
 //! [`AuthorizedSession`], so no handler can act on a session before ownership is
 //! checked.
 
-use std::convert::Infallible;
-
 use axum::{
     extract::{FromRequestParts, RawPathParams},
     http::request::Parts,
@@ -28,7 +26,7 @@ use crate::{
 pub(crate) struct RequestPrincipal(pub(crate) Principal);
 
 impl<S: Send + Sync> FromRequestParts<S> for RequestPrincipal {
-    type Rejection = Infallible;
+    type Rejection = !;
 
     async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
         Ok(Self(
@@ -71,7 +69,7 @@ where
         let session_id = parse_session_id(raw)?;
         let RequestPrincipal(principal) = RequestPrincipal::from_request_parts(parts, state)
             .await
-            .unwrap_or_else(|never| match never {});
+            .unwrap_or_else(|never| never);
 
         <SessionQueryHandler<R> as QueryHandlerGat<AuthorizeSessionAccessQuery>>::handle(
             &*state.session_query_handler,

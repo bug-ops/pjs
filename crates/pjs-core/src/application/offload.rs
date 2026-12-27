@@ -3,7 +3,10 @@
 //! Shared by the HTTP delivery path and the WebSocket transport, so that a large
 //! document never stalls the other tasks of a Tokio worker.
 
-use crate::domain::value_objects::JsonData;
+use crate::domain::{
+    entities::{Frame, frame::FrameBody},
+    value_objects::{JsonData, PathSegment},
+};
 use std::{num::NonZeroUsize, sync::Arc};
 use tokio::{
     runtime::Handle,
@@ -40,27 +43,75 @@ pub(crate) fn default_permits() -> Arc<Semaphore> {
 /// The walk stops at the limit, so it takes time and memory proportional to the
 /// limit rather than to the document.
 pub(crate) fn is_large(data: &JsonData) -> bool {
+    exceeds_limit(data, Some(0), &mut 0)
+}
+
+/// Whether encoding or releasing `frames` costs more than
+/// [`INLINE_DOCUMENT_MAX_COST`].
+///
+/// Text is counted by its length, so nothing is encoded or scanned, and the
+/// walk stops at the limit.
+pub(crate) fn are_frames_large<'a>(frames: impl IntoIterator<Item = &'a Frame>) -> bool {
     let mut cost = 0_usize;
-    // The cost of the path to a value, or `None` inside an array, which is
-    // patched as a whole.
-    let mut pending = vec![(data, Some(0_usize))];
+    frames.into_iter().any(|frame| {
+        let metadata = frame.metadata().iter();
+        let text = metadata.map(|(key, value)| key.len() + value.len());
+        if text_exceeds_limit(std::iter::once(NODE_COST).chain(text), &mut cost) {
+            return true;
+        }
+        match frame.body() {
+            FrameBody::Skeleton(data) => exceeds_limit(data, None, &mut cost),
+            FrameBody::Patch(patches) => patches.iter().any(|patch| {
+                let path = patch.path().segments().iter().map(|segment| match segment {
+                    PathSegment::Key(key) => key.len() + PATH_STEP_COST,
+                    PathSegment::Index(_) => PATH_STEP_COST,
+                });
+                text_exceeds_limit(path, &mut cost) || exceeds_limit(patch.value(), None, &mut cost)
+            }),
+            FrameBody::Complete { checksum } => {
+                text_exceeds_limit(checksum.iter().map(String::len), &mut cost)
+            }
+            FrameBody::Error { message, code } => {
+                let code = code.iter().map(String::len);
+                text_exceeds_limit(code.chain([message.len()]), &mut cost)
+            }
+            // `FrameBody` is `#[non_exhaustive]`.
+            _ => true,
+        }
+    })
+}
+
+/// Adds `lengths` to `cost`, stopping once it passes the limit.
+fn text_exceeds_limit(lengths: impl IntoIterator<Item = usize>, cost: &mut usize) -> bool {
+    lengths.into_iter().any(|length| {
+        *cost = cost.saturating_add(length);
+        *cost > INLINE_DOCUMENT_MAX_COST
+    })
+}
+
+/// Adds the cost of `data` to `cost`, stopping once it passes the limit.
+///
+/// `path` is the cost of the path to `data`, or `None` where no patch is
+/// planned below it, as inside an array, which is patched as a whole.
+fn exceeds_limit(data: &JsonData, path: Option<usize>, cost: &mut usize) -> bool {
+    let mut pending = vec![(data, path)];
     while let Some((node, path)) = pending.pop() {
-        cost = cost.saturating_add(NODE_COST);
+        *cost = cost.saturating_add(NODE_COST);
         // Every pending value costs at least `NODE_COST`, so more than this
         // many could never be reached.
-        let room = INLINE_DOCUMENT_MAX_COST.saturating_sub(cost) / NODE_COST + 1;
+        let room = INLINE_DOCUMENT_MAX_COST.saturating_sub(*cost) / NODE_COST + 1;
         match node {
             JsonData::Object(map) if !map.is_empty() => {
                 for (key, value) in map.iter().take(room) {
-                    cost = cost.saturating_add(key.len());
+                    *cost = cost.saturating_add(key.len());
                     let below = path.map(|path| path.saturating_add(key.len() + PATH_STEP_COST));
                     pending.push((value, below));
                 }
             }
             leaf => {
-                cost = cost.saturating_add(path.unwrap_or_default());
+                *cost = cost.saturating_add(path.unwrap_or_default());
                 match leaf {
-                    JsonData::String(text) => cost = cost.saturating_add(text.len()),
+                    JsonData::String(text) => *cost = cost.saturating_add(text.len()),
                     JsonData::Array(items) => {
                         pending.extend(items.iter().take(room).map(|item| (item, None)));
                     }
@@ -68,7 +119,7 @@ pub(crate) fn is_large(data: &JsonData) -> bool {
                 }
             }
         }
-        if cost > INLINE_DOCUMENT_MAX_COST {
+        if *cost > INLINE_DOCUMENT_MAX_COST {
             return true;
         }
     }
@@ -154,6 +205,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::domain::value_objects::StreamId;
 
     #[test]
     fn small_documents_stay_inline() {
@@ -200,6 +252,25 @@ mod tests {
         assert!(is_large(&repeated));
         assert!(!is_large(&once));
         assert!(is_large(&deep));
+    }
+
+    #[test]
+    fn frames_are_large_by_their_total_cost() {
+        let skeleton = |data| Frame::skeleton(StreamId::new(), 1, data);
+        let text = |len| skeleton(JsonData::string("x".repeat(len)));
+        let tagged = skeleton(JsonData::Null)
+            .with_metadata("tag".to_owned(), "x".repeat(INLINE_DOCUMENT_MAX_COST));
+
+        assert!(!are_frames_large(&[text(1_000), text(1_000)]));
+        assert!(are_frames_large(&[text(INLINE_DOCUMENT_MAX_COST)]));
+        assert!(are_frames_large(&vec![text(1_000); 40]));
+        assert!(are_frames_large(&[tagged]));
+        assert!(are_frames_large(&[Frame::error(
+            StreamId::new(),
+            1,
+            "x".repeat(INLINE_DOCUMENT_MAX_COST),
+            None,
+        )]));
     }
 
     #[tokio::test]

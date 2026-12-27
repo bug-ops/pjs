@@ -96,20 +96,15 @@ fn complete_stamps_completed_at_and_duration_from_the_clock() {
 }
 
 #[test]
-fn fail_and_cancel_stamp_completed_at_from_the_clock() {
+fn cancel_stamps_completed_at_from_the_clock() {
     let clock = epoch_clock();
-    let mut failed = stream_with(&clock);
     let mut cancelled = stream_with(&clock);
-    failed.start_streaming().unwrap();
     cancelled.start_streaming().unwrap();
 
     let end = clock.advance(seconds(7));
-    failed.fail("boom".to_owned()).unwrap();
     cancelled.cancel().unwrap();
 
-    assert_eq!(failed.completed_at(), Some(end));
     assert_eq!(cancelled.completed_at(), Some(end));
-    assert_eq!(failed.updated_at(), end);
     assert_eq!(cancelled.updated_at(), end);
 }
 

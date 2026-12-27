@@ -94,40 +94,6 @@ mod stream_lifecycle_tests {
     }
 
     #[test]
-    fn test_stream_fail_from_preparing() {
-        let session_id = SessionId::new();
-        let source_data = JsonData::Null;
-        let mut stream = Stream::new(session_id, source_data, StreamConfig::default());
-
-        assert!(stream.fail("Test error".to_string()).is_ok());
-        assert_eq!(stream.state(), &StreamState::Failed);
-        assert!(stream.is_finished());
-        assert_eq!(stream.failure_reason(), Some("Test error"));
-    }
-
-    #[test]
-    fn test_stream_fail_from_streaming() {
-        let session_id = SessionId::new();
-        let source_data = JsonData::Null;
-        let mut stream = Stream::new(session_id, source_data, StreamConfig::default());
-
-        assert!(stream.start_streaming().is_ok());
-        assert!(stream.fail("Connection lost".to_string()).is_ok());
-        assert_eq!(stream.state(), &StreamState::Failed);
-    }
-
-    #[test]
-    fn test_stream_cannot_fail_from_completed() {
-        let session_id = SessionId::new();
-        let source_data = JsonData::Null;
-        let mut stream = Stream::new(session_id, source_data, StreamConfig::default());
-
-        assert!(stream.start_streaming().is_ok());
-        assert!(stream.complete().is_ok());
-        assert!(stream.fail("Test error".to_string()).is_err());
-    }
-
-    #[test]
     fn test_stream_cancel_from_preparing() {
         let session_id = SessionId::new();
         let source_data = JsonData::Null;
@@ -147,16 +113,6 @@ mod stream_lifecycle_tests {
         assert!(stream.start_streaming().is_ok());
         assert!(stream.cancel().is_ok());
         assert_eq!(stream.state(), &StreamState::Cancelled);
-    }
-
-    #[test]
-    fn test_stream_cannot_cancel_from_failed() {
-        let session_id = SessionId::new();
-        let source_data = JsonData::Null;
-        let mut stream = Stream::new(session_id, source_data, StreamConfig::default());
-
-        assert!(stream.fail("Error".to_string()).is_ok());
-        assert!(stream.cancel().is_err());
     }
 }
 
@@ -384,17 +340,6 @@ mod metadata_tests {
         assert_eq!(stream.metadata().len(), 1);
         assert_eq!(stream.metadata().get("key"), Some(&"value2".to_string()));
     }
-
-    #[test]
-    fn test_fail_records_reason_outside_metadata() {
-        let session_id = SessionId::new();
-        let source_data = JsonData::Null;
-        let mut stream = Stream::new(session_id, source_data, StreamConfig::default());
-
-        assert!(stream.fail("Connection timeout".to_string()).is_ok());
-        assert_eq!(stream.failure_reason(), Some("Connection timeout"));
-        assert!(stream.metadata().is_empty());
-    }
 }
 
 mod progress_tests {
@@ -428,18 +373,6 @@ mod progress_tests {
         assert!(stream.start_streaming().is_ok());
         assert!(stream.complete().is_ok());
         assert_eq!(stream.progress(), 1.0);
-    }
-
-    #[test]
-    fn test_progress_failed() {
-        let session_id = SessionId::new();
-        let source_data = JsonData::Null;
-        let mut stream = Stream::new(session_id, source_data, StreamConfig::default());
-
-        assert!(stream.fail("Error".to_string()).is_ok());
-        let progress = stream.progress();
-        // Failed without any frames returns 0.0
-        assert!((0.0..1.0).contains(&progress));
     }
 
     #[test]
@@ -479,18 +412,6 @@ mod duration_tests {
         let duration = stream.duration();
         assert!(duration.is_some());
         assert!(duration.unwrap().as_millis() >= 0);
-    }
-
-    #[test]
-    fn test_duration_after_failure() {
-        let session_id = SessionId::new();
-        let source_data = JsonData::Null;
-        let mut stream = Stream::new(session_id, source_data, StreamConfig::default());
-
-        assert!(stream.fail("Error".to_string()).is_ok());
-
-        let duration = stream.duration();
-        assert!(duration.is_some());
     }
 }
 
@@ -535,18 +456,6 @@ mod config_update_tests {
 
         assert!(stream.start_streaming().is_ok());
         assert!(stream.complete().is_ok());
-
-        let new_config = StreamConfig::default();
-        assert!(stream.update_config(new_config).is_err());
-    }
-
-    #[test]
-    fn test_cannot_update_config_after_failure() {
-        let session_id = SessionId::new();
-        let source_data = JsonData::Null;
-        let mut stream = Stream::new(session_id, source_data, StreamConfig::default());
-
-        assert!(stream.fail("Error".to_string()).is_ok());
 
         let new_config = StreamConfig::default();
         assert!(stream.update_config(new_config).is_err());
