@@ -746,10 +746,8 @@ impl CommandValidator {
 mod tests {
     use super::*;
     use crate::domain::ports::FrameStoreGat;
-    use crate::domain::value_objects::{JsonData, JsonPath};
-    use crate::domain::{
-        aggregates::ClientInfo, entities::frame::FramePatch, ports::NoopDictionaryStore,
-    };
+    use crate::domain::value_objects::JsonData;
+    use crate::domain::{aggregates::ClientInfo, ports::NoopDictionaryStore};
     use crate::domain::{
         aggregates::stream_session::SessionConfig, events::DomainEvent, ports::EventPublisherGat,
     };
@@ -1598,9 +1596,13 @@ mod tests {
     }
 
     /// A patch frame whose encoding is as long as `text` and a little more.
+    #[cfg(any(
+        feature = "http-server",
+        all(feature = "compression", not(target_arch = "wasm32"))
+    ))]
     fn text_frame(text: usize) -> Frame {
-        let patch = FramePatch::set(
-            JsonPath::new("$.text").unwrap(),
+        let patch = crate::domain::entities::frame::FramePatch::set(
+            pjson_rs_domain::value_objects::JsonPath::new("$.text").unwrap(),
             JsonData::String("x".repeat(text)),
         );
         Frame::patch(StreamId::new(), 1, Priority::HIGH, vec![patch]).unwrap()

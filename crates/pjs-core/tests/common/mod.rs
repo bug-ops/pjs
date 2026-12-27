@@ -25,6 +25,7 @@ use pjson_rs::domain::{
 };
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
+#[cfg(feature = "http-server")]
 use std::sync::Arc;
 use std::time::Instant;
 
