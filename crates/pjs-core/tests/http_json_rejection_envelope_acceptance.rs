@@ -25,10 +25,17 @@ async fn assert_rejected(content_type: &str, body: &str, status: StatusCode) {
     let app = create_pjs_router().with_state(common::create_test_app_state_with_session(session));
     let stream_id = StreamId::new();
 
-    for uri in [
-        "/pjs/sessions".to_owned(),
-        format!("/pjs/sessions/{session_id}/streams"),
-        format!("/pjs/sessions/{session_id}/streams/{stream_id}/generate-frames"),
+    // Failures name the route by a static label: CodeQL flags ids in assert messages.
+    for (route, uri) in [
+        ("create session", "/pjs/sessions".to_owned()),
+        (
+            "create stream",
+            format!("/pjs/sessions/{session_id}/streams"),
+        ),
+        (
+            "generate frames",
+            format!("/pjs/sessions/{session_id}/streams/{stream_id}/generate-frames"),
+        ),
     ] {
         let request = Request::builder()
             .uri(&uri)
@@ -39,17 +46,20 @@ async fn assert_rejected(content_type: &str, body: &str, status: StatusCode) {
 
         let response = app.clone().oneshot(request).await.unwrap();
 
-        assert_eq!(response.status(), status, "{uri}");
+        assert_eq!(response.status(), status, "{route}");
         assert_eq!(
             response.headers()[header::CONTENT_TYPE],
             "application/json",
-            "{uri}"
+            "{route}"
         );
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
             .unwrap();
         let envelope: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
-        assert!(envelope["error"].is_string(), "{uri}: {envelope}");
+        assert!(
+            envelope["error"].is_string(),
+            "{route}: no string `error` field"
+        );
     }
 }
 
