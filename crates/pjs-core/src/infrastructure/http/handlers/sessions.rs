@@ -29,7 +29,7 @@ use crate::{
             SearchSessionsParams, SessionHealthResponse, parse_session_state, parse_sort_field,
             parse_sort_order,
         },
-        extract::{AuthorizedSession, RequestPrincipal},
+        extract::{AuthorizedSession, Client, RequestPrincipal},
         request_budget::Budgeted,
     },
 };
@@ -125,6 +125,7 @@ where
 pub(crate) async fn get_session<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     AuthorizedSession(session_id): AuthorizedSession,
+    client: Client,
 ) -> Result<Response, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
@@ -142,7 +143,10 @@ where
     .await
     .map_err(PjsError::Application)?;
 
-    state.response_budget.json_response(&response)
+    state
+        .response_budget
+        .for_client(client)
+        .json_response(&response)
 }
 
 /// Get session health status
@@ -173,6 +177,7 @@ where
 pub(crate) async fn list_sessions<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     RequestPrincipal(owner): RequestPrincipal,
+    client: Client,
     Query(params): Query<PaginationParams>,
 ) -> Result<Response, PjsError>
 where
@@ -193,13 +198,17 @@ where
     .await
     .map_err(PjsError::Application)?;
 
-    state.response_budget.json_response(&response)
+    state
+        .response_budget
+        .for_client(client)
+        .json_response(&response)
 }
 
 /// Search sessions with filters and sorting.
 pub(crate) async fn search_sessions<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     RequestPrincipal(owner): RequestPrincipal,
+    client: Client,
     Query(params): Query<SearchSessionsParams>,
 ) -> Result<Response, PjsError>
 where
@@ -230,7 +239,10 @@ where
     )
     .await
     .map_err(PjsError::Application)?;
-    state.response_budget.json_response(&response)
+    state
+        .response_budget
+        .for_client(client)
+        .json_response(&response)
 }
 
 /// Get statistics for a session

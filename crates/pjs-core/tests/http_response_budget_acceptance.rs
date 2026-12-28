@@ -11,7 +11,12 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
-use std::{net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    num::NonZeroUsize,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Router,
@@ -55,24 +60,32 @@ const SLACK: usize = 16 * 1024 * 1024;
 /// What a connection may have written or copied, and so returned to the budget.
 const SENT: usize = 512 * 1024;
 
+/// Whether the server limits what one client may hold of the budget.
+#[derive(Clone, Copy)]
+enum Clients {
+    Limited,
+    Unlimited,
+}
+
 /// Clients of a served router.
 #[derive(Clone, Copy)]
 struct Client(SocketAddr);
 
-/// Serves `router` with little room in the socket buffers.
+/// Serves `router` with little room in the socket buffers, to clients on
+/// 127.0.0.1 and ::1.
 fn serve(router: Router) -> Client {
-    let socket = TcpSocket::new_v4().unwrap();
+    let socket = TcpSocket::new_v6().unwrap();
     socket.set_send_buffer_size(SOCKET_BUFFER).unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    socket.bind("[::]:0".parse().unwrap()).unwrap();
     let listener = socket.listen(1024).unwrap();
-    let addr = listener.local_addr().unwrap();
+    let port = listener.local_addr().unwrap().port();
     tokio::spawn(serve_with_limits(
         listener,
         router,
         ConnectionLimits::default(),
         ShutdownConfig::default(),
     ));
-    Client(addr)
+    Client(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
 }
 
 struct Server {
@@ -109,15 +122,18 @@ async fn post_json(router: &Router, uri: &str, body: Value) -> Value {
 }
 
 /// A server with one stream whose frames take about [`TEXT_LEN`] bytes.
-async fn server() -> Server {
+async fn server(clients: Clients) -> Server {
     let store = Arc::new(InMemoryFrameStore::new());
-    let state = PjsAppState::with_stores(
+    let mut state = PjsAppState::with_stores(
         Arc::new(GatInMemoryStreamRepository::new()),
         Arc::new(InMemoryEventPublisher::new()),
         Arc::new(NoopDictionaryStore),
         Arc::clone(&store),
     )
     .with_max_response_bytes(NonZeroUsize::new(BUDGET).unwrap());
+    if let Clients::Unlimited = clients {
+        state = state.with_client_budget_divisor(NonZeroUsize::MIN);
+    }
     let router = create_pjs_router().with_state(state);
 
     let session = post_json(&router, "/pjs/sessions", json!({})).await;
@@ -160,7 +176,11 @@ impl Client {
     /// Sends an HTTP/1.1 request and reads no more than the status of the
     /// response.
     async fn open(&self, path: &str) -> (TcpStream, StatusCode) {
-        let socket = TcpSocket::new_v4().unwrap();
+        let socket = match self.0 {
+            SocketAddr::V4(_) => TcpSocket::new_v4(),
+            SocketAddr::V6(_) => TcpSocket::new_v6(),
+        }
+        .unwrap();
         socket.set_recv_buffer_size(SOCKET_BUFFER).unwrap();
         let mut client = socket.connect(self.0).await.unwrap();
         let request = format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
@@ -288,7 +308,7 @@ async fn budget_returns<C>(
 #[tokio::test]
 async fn a_page_keeps_its_bytes_and_content_length() {
     let _measuring = MEASURING.lock().await;
-    let server = server().await;
+    let server = server(Clients::Unlimited).await;
     let expected = serde_json::to_vec(&server.page().await).unwrap();
 
     let (status, headers, body) = server
@@ -309,7 +329,7 @@ async fn a_page_keeps_its_bytes_and_content_length() {
 #[tokio::test]
 async fn clients_that_do_not_read_hold_no_more_than_the_budget() {
     let _measuring = MEASURING.lock().await;
-    let server = server().await;
+    let server = server(Clients::Unlimited).await;
     let path = format!("{}/frames", server.stream);
     let open = async |server: &Server, path: &str| server.client.open(path).await;
 
@@ -328,7 +348,7 @@ async fn clients_that_do_not_read_hold_no_more_than_the_budget() {
 #[tokio::test]
 async fn http2_streams_that_are_not_read_hold_no_more_than_the_budget() {
     let _measuring = MEASURING.lock().await;
-    let server = server().await;
+    let server = server(Clients::Unlimited).await;
     let path = format!("{}/frames", server.stream);
     let open = async |server: &Server, path: &str| {
         let response = server.client.open_h2(path).await;
@@ -349,7 +369,7 @@ async fn http2_streams_that_are_not_read_hold_no_more_than_the_budget() {
 #[tokio::test]
 async fn a_slow_stream_reader_gets_the_whole_page_of_a_closed_session() {
     let _measuring = MEASURING.lock().await;
-    let server = server().await;
+    let server = server(Clients::Unlimited).await;
     let mut expected = Vec::new();
     for frame in server.page().await.frames {
         expected.extend_from_slice(&sonic_rs::to_vec(&frame).unwrap());
@@ -481,4 +501,28 @@ async fn every_session_query_is_charged_to_the_budget() {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
         assert!(headers.contains("retry-after: 60"), "{headers}");
     }
+}
+
+#[tokio::test]
+async fn one_client_cannot_use_up_the_budget_for_another() {
+    let _measuring = MEASURING.lock().await;
+    let server = server(Clients::Limited).await;
+    let path = format!("{}/frames", server.stream);
+    let client = server.client;
+    let connection = client.connect_h2().await;
+
+    let mut unread = Vec::new();
+    for _ in 0..20 {
+        let response = client.send_h2(&connection, &path).await;
+        if response.status() == StatusCode::OK {
+            unread.push(response);
+        }
+    }
+
+    // A quarter of the budget holds one page of this size.
+    assert_eq!(unread.len(), 1);
+    let other = Client(SocketAddr::from((Ipv6Addr::LOCALHOST, client.0.port())));
+    let (status, _, body) = other.get(&path).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(body.len() > TEXT_LEN);
 }

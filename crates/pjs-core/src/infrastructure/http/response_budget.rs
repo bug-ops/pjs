@@ -1,11 +1,11 @@
-//! Bounds the bytes that bodies hold, and encodes the large responses (frame
-//! pages and session queries) under such a budget.
+//! Encodes the large responses (frame pages and session queries) under a
+//! [`BodyBudget`](super::body_budget::BodyBudget).
 //!
 //! A body is encoded into segments that hold their share of one byte budget
 //! until the transport has written or copied them, so that clients which do not
 //! read cannot make the server hold ever more encoded responses.
 
-use std::{convert::Infallible, fmt::Display, io, num::NonZeroUsize, sync::Arc};
+use std::{convert::Infallible, fmt::Display, io};
 
 use axum::{
     body::{Body, Bytes},
@@ -14,9 +14,14 @@ use axum::{
 };
 use futures::stream;
 use serde::Serialize;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
-use crate::{domain::DomainError, infrastructure::http::axum_adapter::PjsError};
+use crate::{
+    domain::DomainError,
+    infrastructure::http::{
+        axum_adapter::PjsError,
+        body_budget::{Charge, ClientBudget},
+    },
+};
 
 /// Why a response without room in its budget is refused.
 pub(crate) const RESPONSE_REFUSED: &str = "the responses being sent are at their byte limit";
@@ -24,28 +29,13 @@ pub(crate) const RESPONSE_REFUSED: &str = "the responses being sent are at their
 /// Largest segment; the budget is taken one segment at a time.
 const SEGMENT_BYTES: usize = 64 * 1024;
 
-/// A limit on the bytes that bodies hold at once. Clones share it.
-#[derive(Debug, Clone)]
-pub(crate) struct BodyBudget(Arc<Semaphore>);
-
-impl BodyBudget {
-    pub(crate) fn new(max_bytes: NonZeroUsize) -> Self {
-        let permits = max_bytes.get().min(Semaphore::MAX_PERMITS);
-        Self(Arc::new(Semaphore::new(permits)))
-    }
-
-    /// A share of `bytes`, returned when dropped, or `None` without room for
-    /// it: the budget is never waited for.
-    pub(crate) fn try_take(&self, bytes: usize) -> Option<OwnedSemaphorePermit> {
-        let bytes = u32::try_from(bytes).ok()?;
-        Arc::clone(&self.0).try_acquire_many_owned(bytes).ok()
-    }
-
+impl ClientBudget {
     /// A writer whose body takes its bytes from this budget.
     pub(crate) fn writer(&self) -> SegmentWriter {
         SegmentWriter {
             budget: self.clone(),
             current: Vec::new(),
+            charged: 0,
             body: EncodedBody::default(),
             exhausted: false,
         }
@@ -59,11 +49,6 @@ impl BodyBudget {
             .finish(written)
             .map_err(|error| error.into_pjs_error(RESPONSE_REFUSED))?;
         Ok(body.into_json_response())
-    }
-
-    #[cfg(test)]
-    pub(crate) fn available(&self) -> usize {
-        self.0.available_permits()
     }
 }
 
@@ -121,7 +106,7 @@ impl<E: Display> EncodeError<E> {
 
 struct Segment {
     data: Vec<u8>,
-    _permit: OwnedSemaphorePermit,
+    _charge: Charge,
 }
 
 impl AsRef<[u8]> for Segment {
@@ -132,8 +117,10 @@ impl AsRef<[u8]> for Segment {
 
 /// Encodes a body into budgeted segments.
 pub(crate) struct SegmentWriter {
-    budget: BodyBudget,
+    budget: ClientBudget,
     current: Vec<u8>,
+    /// Bytes taken for the sealed segments.
+    charged: usize,
     body: EncodedBody,
     exhausted: bool,
 }
@@ -143,15 +130,17 @@ impl SegmentWriter {
         if self.current.is_empty() {
             return Ok(());
         }
-        let Some(permit) = self.budget.try_take(self.current.capacity()) else {
+        let capacity = self.current.capacity();
+        let Some(charge) = self.budget.try_take(self.charged, capacity) else {
             self.exhausted = true;
             return Err(io::Error::other("response budget exhausted"));
         };
+        self.charged += capacity;
         let data = std::mem::take(&mut self.current);
         self.body.len += data.len();
         self.body.segments.push(Bytes::from_owner(Segment {
             data,
-            _permit: permit,
+            _charge: charge,
         }));
         Ok(())
     }
@@ -196,14 +185,15 @@ impl io::Write for SegmentWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
+    use crate::infrastructure::http::{body_budget::BodyBudget, extract::Client};
+    use std::{io::Write, num::NonZeroUsize};
 
     fn budget(bytes: usize) -> BodyBudget {
         BodyBudget::new(NonZeroUsize::new(bytes).expect("positive"))
     }
 
     fn encode(budget: &BodyBudget, data: &[u8]) -> Result<EncodedBody, EncodeError<io::Error>> {
-        let mut writer = budget.writer();
+        let mut writer = budget.for_client(Client(None)).writer();
         let written = writer.write_all(data);
         writer.finish(written)
     }

@@ -11,7 +11,12 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
-use std::{net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    num::NonZeroUsize,
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     body::{Body, Bytes, to_bytes},
@@ -44,6 +49,13 @@ const SLACK: usize = 16 * MIB;
 /// How long a request that is neither answered nor refused is waited for.
 const PENDING: Duration = Duration::from_millis(500);
 
+/// Whether the server limits what one client may hold of the budget.
+#[derive(Clone, Copy)]
+enum Clients {
+    Limited,
+    Unlimited,
+}
+
 struct Server {
     addr: SocketAddr,
     /// `/pjs/sessions/{id}/streams`
@@ -51,12 +63,16 @@ struct Server {
 }
 
 /// A server that receives at most `budget` bytes of bodies, with one session.
-async fn server(budget: usize) -> Server {
-    let state = PjsAppState::new(
+/// It is reached from 127.0.0.1.
+async fn server(budget: usize, clients: Clients) -> Server {
+    let mut state = PjsAppState::new(
         Arc::new(GatInMemoryStreamRepository::new()),
         Arc::new(InMemoryEventPublisher::new()),
     )
     .with_max_request_bytes(NonZeroUsize::new(budget).unwrap());
+    if let Clients::Unlimited = clients {
+        state = state.with_client_budget_divisor(NonZeroUsize::MIN);
+    }
     let router = create_pjs_router().with_state(state);
 
     let request = Request::post("/pjs/sessions")
@@ -71,8 +87,10 @@ async fn server(budget: usize) -> Server {
         session["session_id"].as_str().unwrap()
     );
 
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
+    // Both address families, so that one test can be two clients.
+    let listener = TcpListener::bind("[::]:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     tokio::spawn(serve_with_limits(
         listener,
         router,
@@ -155,7 +173,7 @@ impl Server {
 #[tokio::test]
 async fn bodies_being_received_hold_no_more_than_the_budget() {
     let _measuring = MEASURING.lock().await;
-    let server = server(16 * MIB).await;
+    let server = server(16 * MIB, Clients::Unlimited).await;
     let body = stream_body(8 * MIB);
     let baseline = start_peak();
 
@@ -193,7 +211,7 @@ async fn bodies_being_received_hold_no_more_than_the_budget() {
 #[tokio::test]
 async fn a_declared_length_alone_holds_nothing() {
     let _measuring = MEASURING.lock().await;
-    let server = server(4 * MIB).await;
+    let server = server(4 * MIB, Clients::Unlimited).await;
     let declared = stream_body(8 * MIB);
 
     let mut uploads = Vec::new();
@@ -208,15 +226,32 @@ async fn a_declared_length_alone_holds_nothing() {
     assert!(head.starts_with("http/1.1 200"), "{head}");
 }
 
-#[tokio::test]
-async fn http2_streams_of_one_connection_share_the_budget() {
-    let _measuring = MEASURING.lock().await;
-    let server = server(4 * MIB).await;
-    let tcp = TcpStream::connect(server.addr).await.unwrap();
-    let (client, connection) = h2::client::handshake(tcp).await.unwrap();
-    tokio::spawn(connection);
-    let open = async |body: Bytes, end: bool| {
-        let request = Request::post(format!("http://{}{}", server.addr, server.streams))
+type H2Upload = (h2::client::ResponseFuture, h2::SendStream<Bytes>);
+
+impl Server {
+    /// The same server, reached from ::1.
+    fn at_another_address(&self) -> Self {
+        Self {
+            addr: SocketAddr::from((Ipv6Addr::LOCALHOST, self.addr.port())),
+            streams: self.streams.clone(),
+        }
+    }
+
+    async fn connect_h2(&self) -> h2::client::SendRequest<Bytes> {
+        let tcp = TcpStream::connect(self.addr).await.unwrap();
+        let (client, connection) = h2::client::handshake(tcp).await.unwrap();
+        tokio::spawn(connection);
+        client
+    }
+
+    /// Sends `body` of a stream creation, which ends it or leaves it open.
+    async fn send_h2(
+        &self,
+        client: &h2::client::SendRequest<Bytes>,
+        body: Bytes,
+        end: bool,
+    ) -> H2Upload {
+        let request = Request::post(format!("http://{}{}", self.addr, self.streams))
             .header(header::CONTENT_TYPE, "application/json")
             .body(())
             .unwrap();
@@ -224,28 +259,49 @@ async fn http2_streams_of_one_connection_share_the_budget() {
         let (response, mut upload) = client.send_request(request, false).unwrap();
         upload.send_data(body, end).unwrap();
         (response, upload)
-    };
-    let body = stream_body(2 * MIB);
+    }
 
-    let mut pending = Vec::new();
-    for _ in 0..8 {
-        let (mut response, upload) = open(body.slice(..3 * MIB / 2), false).await;
-        match timeout(PENDING, &mut response).await {
-            Err(_) => pending.push((response, upload)),
-            Ok(response) => {
-                let response = response.unwrap();
-                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
-                assert_eq!(response.headers()[header::RETRY_AFTER], "60");
+    /// Opens `count` uploads that stall after `part`, and returns those the
+    /// server keeps waiting for; it refuses the others with 503.
+    async fn stall_h2(
+        &self,
+        client: &h2::client::SendRequest<Bytes>,
+        part: &Bytes,
+        count: usize,
+    ) -> Vec<H2Upload> {
+        let mut pending = Vec::new();
+        for _ in 0..count {
+            let (mut response, upload) = self.send_h2(client, part.clone(), false).await;
+            match timeout(PENDING, &mut response).await {
+                Err(_) => pending.push((response, upload)),
+                Ok(response) => {
+                    let response = response.unwrap();
+                    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                    assert_eq!(response.headers()[header::RETRY_AFTER], "60");
+                }
             }
         }
+        pending
     }
+}
+
+#[tokio::test]
+async fn http2_streams_of_one_connection_share_the_budget() {
+    let _measuring = MEASURING.lock().await;
+    let server = server(4 * MIB, Clients::Unlimited).await;
+    let client = server.connect_h2().await;
+    let body = stream_body(2 * MIB);
+
+    let pending = server
+        .stall_h2(&client, &body.slice(..3 * MIB / 2), 8)
+        .await;
     // Each of 1.5 MiB is charged 2 MiB.
     assert_eq!(pending.len(), 2);
 
     drop(pending);
     let accepted = async {
         loop {
-            let (response, _upload) = open(stream_body(MIB), true).await;
+            let (response, _upload) = server.send_h2(&client, stream_body(MIB), true).await;
             if response.await.unwrap().status() == StatusCode::OK {
                 return;
             }
@@ -257,11 +313,32 @@ async fn http2_streams_of_one_connection_share_the_budget() {
         .expect("reset streams return their share");
 }
 
+#[tokio::test]
+async fn one_client_cannot_use_up_the_budget_for_another() {
+    let _measuring = MEASURING.lock().await;
+    let server = server(32 * MIB, Clients::Limited).await;
+    let client = server.connect_h2().await;
+    let part = stream_body(2 * MIB).slice(..MIB + 1);
+
+    let pending = server.stall_h2(&client, &part, 16).await;
+
+    // Each is charged 2 MiB, and a quarter of the budget is 8 MiB.
+    assert_eq!(pending.len(), 4);
+    let other = server.at_another_address();
+    let body = stream_body(4 * MIB);
+    let mut upload = other.upload(&body, body.len()).await;
+    let head = upload.answer(Duration::from_secs(30)).await.unwrap();
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+
+    drop(pending);
+    server.accepts(&stream_body(MIB)).await;
+}
+
 /// The body is read under the budget, and still up to the size limit only.
 #[tokio::test]
 async fn a_body_above_the_size_limit_is_still_413() {
     let _measuring = MEASURING.lock().await;
-    let server = server(64 * MIB).await;
+    let server = server(64 * MIB, Clients::Unlimited).await;
     let body = stream_body(11 * MIB);
 
     let mut upload = server.upload(&body, body.len()).await;

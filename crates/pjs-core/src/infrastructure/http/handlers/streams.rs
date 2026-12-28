@@ -32,7 +32,7 @@ use crate::{
             FrameQueryParams, GenerateFramesRequest, GenerateFramesResponse, PjsAppState, PjsError,
             StartStreamRequest, parse_stream_id,
         },
-        extract::AuthorizedSession,
+        extract::{AuthorizedSession, Client},
         headers,
         request_budget::Budgeted,
         response_budget::{EncodedBody, RESPONSE_REFUSED, SegmentWriter},
@@ -48,6 +48,7 @@ const GENERATED_FRAMES_REFUSED: &str = "the responses being sent are at their by
 /// with `refused` when it has no room.
 async fn encode_body<R, P, F, E>(
     state: &PjsAppState<R, P, F>,
+    client: Client,
     frames: Vec<Frame>,
     refused: &'static str,
     write: impl FnOnce(Vec<Frame>, &mut SegmentWriter) -> Result<(), E> + Send + 'static,
@@ -58,7 +59,7 @@ where
     F: FrameStoreGat + Send + Sync + 'static,
     E: Display + Send + 'static,
 {
-    let budget = state.response_budget.clone();
+    let budget = state.response_budget.for_client(client);
     state
         .command_handler
         .encode_frames(frames, move |frames| {
@@ -155,6 +156,7 @@ where
 pub(crate) async fn generate_frames<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     AuthorizedSession(session_id): AuthorizedSession,
+    client: Client,
     AxumPath((_, stream_id)): AxumPath<(String, String)>,
     Budgeted(request): Budgeted<Result<Option<Json<GenerateFramesRequest>>, JsonRejection>>,
 ) -> Result<Response, PjsError>
@@ -191,6 +193,7 @@ where
 
     let body = encode_body(
         &state,
+        client,
         frames,
         GENERATED_FRAMES_REFUSED,
         |frames, writer| {
@@ -263,6 +266,7 @@ where
 pub(crate) async fn get_stream_frames<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     AuthorizedSession(session_id): AuthorizedSession,
+    client: Client,
     AxumPath((_, stream_id)): AxumPath<(String, String)>,
     Query(params): Query<FrameQueryParams>,
 ) -> Result<Response, PjsError>
@@ -297,13 +301,19 @@ where
     .await
     .map_err(PjsError::Application)?;
 
-    let body = encode_body(&state, frames, RESPONSE_REFUSED, move |frames, writer| {
-        let response = FramesResponse {
-            frames,
-            total_count,
-        };
-        serde_json::to_writer(writer, &response)
-    })
+    let body = encode_body(
+        &state,
+        client,
+        frames,
+        RESPONSE_REFUSED,
+        move |frames, writer| {
+            let response = FramesResponse {
+                frames,
+                total_count,
+            };
+            serde_json::to_writer(writer, &response)
+        },
+    )
     .await?;
     Ok(body.into_json_response())
 }
@@ -359,6 +369,7 @@ where
 pub(crate) async fn stream_stream_frames<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     AuthorizedSession(session_id): AuthorizedSession,
+    client: Client,
     AxumPath((_, stream_id)): AxumPath<(String, String)>,
     Query(params): Query<FrameQueryParams>,
     headers: HeaderMap,
@@ -403,6 +414,7 @@ where
 
     let page = encode_body(
         &state,
+        client,
         response.frames,
         RESPONSE_REFUSED,
         move |frames, writer| write_frames(&frames, format, &mut BufferedWriter::new(writer)),

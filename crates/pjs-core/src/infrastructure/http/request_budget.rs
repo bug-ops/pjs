@@ -23,7 +23,6 @@ use axum::{
 };
 use futures::StreamExt;
 use hyper::body::Frame;
-use tokio::sync::OwnedSemaphorePermit;
 
 use crate::{
     domain::{
@@ -32,7 +31,8 @@ use crate::{
     },
     infrastructure::http::{
         axum_adapter::{PjsAppState, PjsError},
-        response_budget::BodyBudget,
+        body_budget::{Charge, ClientBudget},
+        extract::Client,
     },
 };
 
@@ -66,12 +66,11 @@ where
         state: &PjsAppState<R, P, F>,
     ) -> Result<Self, Self::Rejection> {
         let refused = Arc::new(AtomicBool::new(false));
+        let budget = state
+            .request_budget
+            .for_client(Client::of(request.extensions()));
         // Limited before it is buffered, not only by the extractor after.
-        let request = charged(
-            request.with_limited_body(),
-            state.request_budget.clone(),
-            Arc::clone(&refused),
-        );
+        let request = charged(request.with_limited_body(), budget, Arc::clone(&refused));
         let Ok(extracted) = E::from_request(request, state).await;
         if refused.load(Ordering::Relaxed) {
             return Err(RequestBudgetExhausted);
@@ -85,7 +84,7 @@ where
 ///
 /// Reading is left to whoever polls the body, so a request rejected for its
 /// headers is not read.
-fn charged(request: Request, budget: BodyBudget, refused: Arc<AtomicBool>) -> Request {
+fn charged(request: Request, budget: ClientBudget, refused: Arc<AtomicBool>) -> Request {
     request.map(|body| {
         Body::new(ChargedBody {
             chunks: Some(body.into_data_stream()),
@@ -104,7 +103,7 @@ struct ChargedBody {
     /// `None` once the body is handed on.
     chunks: Option<BodyDataStream>,
     held: HeldBody,
-    budget: BodyBudget,
+    budget: ClientBudget,
     refused: Arc<AtomicBool>,
 }
 
@@ -141,22 +140,23 @@ impl hyper::body::Body for ChargedBody {
 #[derive(Default)]
 struct HeldBody {
     data: Vec<u8>,
-    share: Option<OwnedSemaphorePermit>,
+    charge: Option<Charge>,
 }
 
 impl HeldBody {
     /// Appends `chunk`, or returns `false` when the budget has no room for it.
-    fn push(&mut self, budget: &BodyBudget, chunk: &[u8]) -> bool {
+    fn push(&mut self, budget: &ClientBudget, chunk: &[u8]) -> bool {
         let needed = self.data.len() + chunk.len();
         if needed > self.data.capacity() {
             // Grown by hand: the capacity is what the body is charged.
             let capacity = needed.next_power_of_two();
-            let Some(more) = budget.try_take(capacity - self.data.capacity()) else {
+            let held = self.data.capacity();
+            let Some(more) = budget.try_take(held, capacity - held) else {
                 return false;
             };
-            match &mut self.share {
-                Some(share) => share.merge(more),
-                None => self.share = Some(more),
+            match &mut self.charge {
+                Some(charge) => charge.merge(more),
+                None => self.charge = Some(more),
             }
             self.data.reserve_exact(capacity - self.data.len());
         }

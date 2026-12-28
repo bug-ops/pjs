@@ -47,9 +47,9 @@ use crate::{
     infrastructure::{
         adapters::InMemoryFrameStore,
         http::{
+            body_budget::BodyBudget,
             headers,
             middleware::{RateLimitMiddleware, security_middleware},
-            response_budget::BodyBudget,
         },
     },
 };
@@ -395,7 +395,8 @@ where
     /// The responses of `generate-frames`, `frames`, `frames/stream`, the
     /// session list, search and session routes keep
     /// their encoded bytes until the transport has written them, so clients that
-    /// read slowly can use the budget up. A response without room is answered
+    /// read slowly can use the budget up, one of them only its part of it
+    /// ([`PjsAppState::with_client_budget_divisor`]). A response without room is answered
     /// with `503 Service Unavailable` and `Retry-After`, also one that is larger
     /// than the whole budget.
     ///
@@ -417,7 +418,7 @@ where
     /// ```
     #[must_use]
     pub fn with_max_response_bytes(mut self, max_bytes: NonZeroUsize) -> Self {
-        self.response_budget = BodyBudget::new(max_bytes);
+        self.response_budget.resize(max_bytes);
         self
     }
 
@@ -429,7 +430,8 @@ where
     /// `Content-Length` says. A request without room is answered with
     /// `503 Service Unavailable` and `Retry-After`, also one larger than the
     /// whole budget. Senders that stall keep their share until the request
-    /// times out.
+    /// times out; one client gets only its part of the budget
+    /// ([`PjsAppState::with_client_budget_divisor`]).
     ///
     /// # Examples
     ///
@@ -449,7 +451,46 @@ where
     /// ```
     #[must_use]
     pub fn with_max_request_bytes(mut self, max_bytes: NonZeroUsize) -> Self {
-        self.request_budget = BodyBudget::new(max_bytes);
+        self.request_budget.resize(max_bytes);
+        self
+    }
+
+    /// Sets the part of the response budget, and of the request budget, that one
+    /// client may hold: a `divisor`th of it, by default a quarter. Set it
+    /// before the state is cloned or given to a router.
+    ///
+    /// A body that is all its client holds is not cut at that part, so the
+    /// largest legitimate one still passes. A request above the part is
+    /// answered with `503 Service Unavailable` and `Retry-After`.
+    ///
+    /// A client is the peer address, IPv6 ones by their /64 prefix; forwarded
+    /// headers are not read. [`serve_with_limits`](super::serve_with_limits) and
+    /// `into_make_service_with_connect_info::<SocketAddr>()` report it; plain
+    /// `axum::serve(listener, router)` does not, and then no client is limited.
+    /// Behind a proxy all clients share its address: set `divisor` to 1, which
+    /// leaves clients unlimited.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{num::NonZeroUsize, sync::Arc};
+    ///
+    /// use pjson_rs::infrastructure::{
+    ///     adapters::{GatInMemoryStreamRepository, InMemoryEventPublisher},
+    ///     http::PjsAppState,
+    /// };
+    ///
+    /// // Behind a reverse proxy.
+    /// let state = PjsAppState::new(
+    ///     Arc::new(GatInMemoryStreamRepository::new()),
+    ///     Arc::new(InMemoryEventPublisher::new()),
+    /// )
+    /// .with_client_budget_divisor(NonZeroUsize::MIN);
+    /// ```
+    #[must_use]
+    pub fn with_client_budget_divisor(mut self, divisor: NonZeroUsize) -> Self {
+        self.request_budget.set_client_divisor(divisor);
+        self.response_budget.set_client_divisor(divisor);
         self
     }
 }
