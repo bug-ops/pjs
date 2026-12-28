@@ -21,6 +21,7 @@ use crate::domain::{
     value_objects::{JsonData, SessionId, StreamId},
 };
 use jiff::Timestamp;
+use pjson_rs_domain::MAX_DESERIALIZE_BYTES;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
@@ -899,10 +900,11 @@ impl StreamSession {
     ///
     /// Returns [`DomainError::InvalidSessionState`] unless the session is
     /// active, [`DomainError::InvalidInput`] for a document that alone exceeds
-    /// the session bound or nests arrays and objects deeper than
-    /// [`MAX_DESERIALIZE_DEPTH`], which a persisted session could not be read
-    /// back with, and [`DomainError::TooManyStreams`] when the active streams
-    /// leave no room, by count or by size. A refusal changes nothing.
+    /// the session bound, nests arrays and objects deeper than
+    /// [`MAX_DESERIALIZE_DEPTH`] or is above [`MAX_DESERIALIZE_BYTES`] once
+    /// deserialized (a persisted session could not be read back with either),
+    /// and [`DomainError::TooManyStreams`] when the active streams leave no
+    /// room, by count or by size. A refusal changes nothing.
     ///
     /// [`MAX_DESERIALIZE_DEPTH`]: crate::domain::value_objects::MAX_DESERIALIZE_DEPTH
     pub fn create_stream(&mut self, source_data: JsonData) -> DomainResult<StreamId> {
@@ -953,6 +955,14 @@ impl StreamSession {
             return Err(DomainError::InvalidInput(format!(
                 "Document needs {bytes} bytes, above the {MAX_SESSION_RETAINED_BYTES} \
                  a session may retain"
+            )));
+        }
+        // A session holding it could not be read back from a store.
+        let decoded = document.deserialized_bytes();
+        if decoded > MAX_DESERIALIZE_BYTES {
+            return Err(DomainError::InvalidInput(format!(
+                "Document takes {decoded} bytes to deserialize, above the limit of \
+                 {MAX_DESERIALIZE_BYTES}"
             )));
         }
 
@@ -1299,6 +1309,50 @@ mod tests {
             session.take_events().front(),
             Some(DomainEvent::StreamEvicted { stream_id, .. }) if *stream_id == oldest
         );
+    }
+
+    /// Reads the persisted forms of `session` back.
+    fn assert_reloads(session: &StreamSession) {
+        let json = serde_json::to_vec(session).unwrap();
+        serde_json::from_slice::<StreamSession>(&json).expect("the JSON form reloads");
+        let packed = rmp_serde::to_vec_named(session).unwrap();
+        rmp_serde::from_slice::<StreamSession>(&packed).expect("the MessagePack form reloads");
+    }
+
+    /// Close to the decoding memory limit, so any difference in what two
+    /// formats charge for it would show.
+    #[test]
+    fn test_decoded_document_reloads_from_every_format() {
+        let text = format!(
+            r#"{{"a":[{}0],"s":"{}"}}"#,
+            "0,".repeat((1 << 21) - 1),
+            "x".repeat(5_900_000)
+        );
+        let document: JsonData = serde_json::from_str(&text).unwrap();
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+
+        session.create_stream(document).unwrap();
+
+        assert_reloads(&session);
+    }
+
+    /// Built without spare capacity, such a document is small enough for the
+    /// session bound but could not be decoded again.
+    #[test]
+    fn test_document_that_could_not_reload_is_refused() {
+        let numbers = |count| JsonData::array(vec![JsonData::integer(0); count]);
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        session.take_events();
+
+        let refused = session.create_stream(numbers(2_200_000));
+
+        assert_matches!(refused, Err(DomainError::InvalidInput(_)));
+        assert_eq!(session.retained_bytes(), 0);
+        assert!(session.take_events().is_empty());
+        session.create_stream(numbers(1 << 21)).unwrap();
+        assert_reloads(&session);
     }
 
     #[test]

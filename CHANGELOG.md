@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A source document refused by `create_stream` is released off the async worker and outside the repository lock (#1067)
 - `GET .../frames/stream` and `BatchFrameStream::into_stream` encode large stored frames on the blocking pool and yield between ready frames (#1067)
 - **Breaking:** session list, search, get-session and get-stream responses return `SessionSummary`/`StreamSummary` without stream documents, configuration or events; get-session adds `stream_ids`
+- **Breaking:** `JsonData` deserialization is limited to 128 MiB of decoded memory (`MAX_DESERIALIZE_BYTES`), `StreamSession::create_stream` and `create_stream_with_config` refuse a document above it, and large `POST .../streams` bodies are decoded fewer at a time
 - **Breaking:** `StreamRepositoryGat` requires `aggregate_stats`, and `SystemStatsResponse` gains `scan_limit_reached` (#1033)
 - **Breaking:** an unknown stream is `ApplicationError::NotFound` in every handler (#1033)
 - **Breaking:** `POST /pjs/sessions` and `generate-frames` answer a rejected body with the JSON error envelope; mistyped JSON is `400` instead of `422` (#1033)
@@ -58,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pjs-js-client`: `WasmBackend` accepts a new stream once `startStream` settles, without `stopStream()` (#1061)
 - `pjs-js-client`: `instanceof PJSError` works across the CommonJS and ESM bundles (#1061)
 - The formal gate rejects macro-generated `implemented_by`/`extern` on model and statement declarations (#1061)
+- Patch frames of documents near the 64-level nesting limit decode again
 - `find_session` is no longer slower than before v0.9.0 (#1033)
 - Large documents no longer block a Tokio worker while measured or planned on the HTTP path, and decoded documents waiting to be stored are bounded by the CPU count (#1033)
 - The in-memory byte bound no longer counts document data twice (#1033)

@@ -1,5 +1,6 @@
-//! Decoded documents of concurrent stream creations are bounded by the CPU count,
-//! not by the number of requests (#995).
+//! Memory of the decoded documents of concurrent stream creations is bounded:
+//! it does not grow with the number of requests (#995), and a document that
+//! would take too much on its own is refused.
 //!
 //! Counts live heap bytes with its own allocator, so it cannot be built together
 //! with the `mimalloc` feature, which registers another one.
@@ -14,17 +15,21 @@ use std::{
 
 use axum::{
     Router,
-    body::{Body, Bytes},
-    http::{Request, header},
+    body::{Body, Bytes, to_bytes},
+    http::{Request, StatusCode, header},
+    response::Response,
 };
 use pjson_rs::infrastructure::http::axum_adapter::create_pjs_router;
-use tokio::task::JoinSet;
+use pjson_rs_domain::MAX_DESERIALIZE_BYTES;
+use tokio::{sync::Mutex, task::JoinSet};
 use tower::ServiceExt;
 
 mod common;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
+/// The counters are process-wide, so one test measures at a time.
+static MEASURING: Mutex<()> = Mutex::const_new(());
 
 struct Counting;
 
@@ -65,8 +70,16 @@ fn router_with_one_stream_session() -> (Router, String) {
     (create_pjs_router().with_state(state), uri)
 }
 
-/// Most bytes allocated on top of the starting heap while `requests` run at once.
-async fn peak_of(requests: usize, body: &Bytes) -> usize {
+/// About 2 MiB of arrays nested 61 deep, which would decode to over 100 times
+/// their size.
+fn oversized_body() -> Bytes {
+    let chain = format!("{}1{}", "[".repeat(60), "]".repeat(60));
+    format!(r#"{{"data":[{}]}}"#, vec![chain; 17_000].join(",")).into()
+}
+
+/// Runs `requests` at once and returns their responses with the most bytes
+/// allocated on top of the starting heap.
+async fn run_at_once(requests: usize, body: &Bytes) -> (Vec<Response>, usize) {
     let (app, uri) = router_with_one_stream_session();
     let baseline = LIVE.load(Ordering::Relaxed);
     PEAK.store(baseline, Ordering::Relaxed);
@@ -79,16 +92,28 @@ async fn peak_of(requests: usize, body: &Bytes) -> usize {
             .unwrap();
         running.spawn(app.clone().oneshot(request));
     }
-    for response in running.join_all().await {
-        let status = response.unwrap().status();
+    let responses = running.join_all().await;
+    let responses = responses.into_iter().map(Result::unwrap).collect();
+
+    (
+        responses,
+        PEAK.load(Ordering::Relaxed).saturating_sub(baseline),
+    )
+}
+
+/// Most bytes allocated on top of the starting heap while `requests` run at once.
+async fn peak_of(requests: usize, body: &Bytes) -> usize {
+    let (responses, peak) = run_at_once(requests, body).await;
+    for response in responses {
+        let status = response.status();
         assert!(status.is_success() || status.is_client_error(), "{status}");
     }
-
-    PEAK.load(Ordering::Relaxed).saturating_sub(baseline)
+    peak
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn peak_heap_does_not_grow_with_the_number_of_requests() {
+    let _measuring = MEASURING.lock().await;
     let cpus = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
     let few = cpus.min(12);
     let many = (8 * few).min(96);
@@ -102,4 +127,24 @@ async fn peak_heap_does_not_grow_with_the_number_of_requests() {
         peak_many < 2 * peak_few + many * body.len(),
         "{few} requests: {peak_few} bytes, {many} requests: {peak_many} bytes"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn documents_above_the_memory_limit_are_refused_within_it() {
+    let _measuring = MEASURING.lock().await;
+    let body = oversized_body();
+
+    let (responses, peak) = run_at_once(16, &body).await;
+
+    for response in responses {
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = to_bytes(response.into_body(), 4096).await.unwrap();
+        let envelope: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let error = envelope["error"].as_str().unwrap();
+        assert!(error.contains("bytes of memory"), "{error}");
+    }
+    // At most four documents are decoded at once; the rest is slack for the
+    // old allocation of a growing container and for the requests themselves.
+    let bound = 5 * MAX_DESERIALIZE_BYTES;
+    assert!(peak < bound, "{peak} bytes, above {bound}");
 }

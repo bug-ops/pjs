@@ -63,6 +63,7 @@ Status: done.
 ### FR-044-002 Frame decoding
 
 `Frame` deserialisation (through a private `FrameWire` and `TryFrom`) shall reject, with `DomainError::InvalidFrame`: a skeleton, complete or error frame whose priority is not critical; a patch payload that is not an object holding only a non-empty `patches` array of objects, each with exactly a valid `path`, `operation: "set"` and a `value`; a complete payload that is not an object with at most a string `checksum`; an error payload without a string `message`, with a non-string `code`, or with unknown keys. `Frame::validate()` and `Frame::payload()` were removed in #752; `Frame::body()` returns the typed `FrameBody` (`#[non_exhaustive]`: `Skeleton(JsonData)`, `Patch(Vec<FramePatch>)`, `Complete { checksum }`, `Error { message, code }`), whose `Serialize` is the wire payload.
+A payload is decoded without the memory limit of [[042-domain-crate-contract-and-value-objects/spec|042]] FR-042-009 and with a nesting limit of 67: patches repeat their paths, so a frame can take more memory than the document it was built from, and every frame built from a document of at most 64 levels shall decode again from JSON and MessagePack. A consumer reading frames from an untrusted source bounds the input length.
 Status: done.
 
 ### FR-044-003 Frame accessors
