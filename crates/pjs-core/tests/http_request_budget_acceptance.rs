@@ -12,6 +12,7 @@
 )]
 
 use std::{
+    io::ErrorKind,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     num::NonZeroUsize,
     sync::Arc,
@@ -118,6 +119,15 @@ fn stream_body(len: usize) -> Bytes {
     format!(r#"{{"data":{{"text":"{}"}}}}"#, "x".repeat(len)).into()
 }
 
+/// What [`Upload::answer`] returns for a connection reset before the response.
+const RESET: &str = "reset";
+
+/// Whether `head` refuses an upload with `status`. Windows may discard a response
+/// when the server closes while the client still sends, and reset instead.
+fn refuses(head: &str, status: u16) -> bool {
+    head.starts_with(&format!("http/1.1 {status}")) || (cfg!(windows) && head == RESET)
+}
+
 /// An HTTP/1.1 upload; dropping it disconnects.
 struct Upload {
     reader: OwnedReadHalf,
@@ -136,11 +146,27 @@ impl Upload {
         let mut head = Vec::new();
         let read = async {
             while !head.windows(4).any(|end| end == b"\r\n\r\n") {
-                assert_ne!(self.reader.read_buf(&mut head).await.unwrap(), 0);
+                match self.reader.read_buf(&mut head).await {
+                    Ok(read) => assert_ne!(read, 0),
+                    Err(error) => {
+                        assert!(
+                            matches!(
+                                error.kind(),
+                                ErrorKind::ConnectionAborted | ErrorKind::ConnectionReset
+                            ),
+                            "{error}"
+                        );
+                        return false;
+                    }
+                }
             }
+            true
         };
-        timeout(wait, read).await.ok()?;
-        Some(String::from_utf8_lossy(&head).to_lowercase())
+        Some(if timeout(wait, read).await.ok()? {
+            String::from_utf8_lossy(&head).to_lowercase()
+        } else {
+            RESET.to_string()
+        })
     }
 }
 
@@ -197,8 +223,8 @@ async fn bodies_being_received_hold_no_more_than_the_budget() {
         match upload.answer(PENDING).await {
             None => pending += 1,
             Some(head) => {
-                assert!(head.starts_with("http/1.1 503"), "{head}");
-                assert!(head.contains("retry-after: 60"), "{head}");
+                assert!(refuses(&head, 503), "{head}");
+                assert!(head == RESET || head.contains("retry-after: 60"), "{head}");
             }
         }
         uploads.push(upload);
@@ -215,7 +241,7 @@ async fn bodies_being_received_hold_no_more_than_the_budget() {
     let small = stream_body(64 * 1024);
     let mut refused = server.upload(&small, small.len()).await;
     let head = refused.answer(Duration::from_secs(10)).await.unwrap();
-    assert!(head.starts_with("http/1.1 503"), "{head}");
+    assert!(refuses(&head, 503), "{head}");
 
     drop(uploads);
     server.accepts(&stream_body(MIB)).await;
@@ -358,5 +384,5 @@ async fn a_body_above_the_size_limit_is_still_413() {
     let mut upload = server.upload(&body, body.len()).await;
 
     let head = upload.answer(Duration::from_secs(30)).await.unwrap();
-    assert!(head.starts_with("http/1.1 413"), "{head}");
+    assert!(refuses(&head, 413), "{head}");
 }
