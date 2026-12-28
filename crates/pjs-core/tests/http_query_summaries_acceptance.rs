@@ -55,7 +55,7 @@ fn router() -> Router {
 
 async fn get(router: &Router, uri: &str) -> Value {
     let (status, body) = call(router, None, "GET", uri, None).await;
-    assert_eq!(status, StatusCode::OK, "{uri}: {body}");
+    assert_eq!(status, StatusCode::OK, "{body}");
     body
 }
 
