@@ -373,7 +373,7 @@ jobs:
           # `mimalloc`, which `coverage` enables through `--all-features` (#1051).
           - os: ubuntu-latest
             allocator: system
-            extra_targets: "--test create_stream_memory_acceptance --test http_response_budget_acceptance --test http_request_budget_acceptance --test websocket_decode_memory_acceptance --test http_json_rejection_envelope_acceptance"
+            extra_targets: "--test create_stream_memory_acceptance --test http_response_budget_acceptance --test http_request_budget_acceptance --test websocket_decode_memory_acceptance"
           - os: macos-latest
             allocator: system
             extra_targets: "--tests"
