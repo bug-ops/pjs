@@ -981,9 +981,7 @@ impl ConnectionLoop<'_> {
         loop {
             let flow = tokio::select! {
                 () = wait_for_shutdown(self.transport.shutdown.as_ref()) => {
-                    ControlFlow::Break(
-                        send_close(&mut self.sender, CLOSE_GOING_AWAY, String::new(), self.write_timeout).await,
-                    )
+                    self.close_for_shutdown().await
                 }
                 // Already serialized at `send_frame` time. `split` (rather
                 // than `into_inner`) keeps the byte budget charged until the
@@ -1003,6 +1001,18 @@ impl ConnectionLoop<'_> {
                 break;
             }
         }
+    }
+
+    async fn close_for_shutdown(&mut self) -> ControlFlow<LoopExit> {
+        ControlFlow::Break(
+            send_close(
+                &mut self.sender,
+                CLOSE_GOING_AWAY,
+                String::new(),
+                self.write_timeout,
+            )
+            .await,
+        )
     }
 
     async fn send_text(&mut self, json_str: String, what: &str) -> ControlFlow<LoopExit> {
@@ -1054,7 +1064,12 @@ impl ConnectionLoop<'_> {
                 self.admit(bytes, "text").await?;
                 // Held from before the frame is decoded until its document is
                 // planned, so that decoded documents do not pile up.
-                let permit = self.transport.controller.decoding_permit(bytes).await;
+                let permit = tokio::select! {
+                    () = wait_for_shutdown(self.transport.shutdown.as_ref()) => {
+                        return self.close_for_shutdown().await;
+                    }
+                    permit = self.transport.controller.decoding_permit(bytes) => permit,
+                };
                 let decode = move || decode_inbound(&text);
                 let (decoded, permit) = offload::run_permitted(permit, decode).await;
                 match decoded {
@@ -1664,8 +1679,10 @@ mod tests {
         /// Serves a transport whose controller has `permits` plan permits.
         async fn server_with_plan_permits(
             permits: usize,
-        ) -> (SocketAddr, Arc<tokio::sync::Semaphore>) {
-            let mut transport = AxumWebSocketTransport::new();
+        ) -> (SocketAddr, Arc<tokio::sync::Semaphore>, ShutdownSignal) {
+            let signal = ShutdownSignal::new();
+            // Before the pool is replaced: it rebuilds the controller.
+            let mut transport = AxumWebSocketTransport::new().with_shutdown(signal.clone());
             let pool = Arc::get_mut(&mut transport.controller)
                 .unwrap()
                 .replace_plan_permits(permits);
@@ -1676,7 +1693,7 @@ mod tests {
                 let service = router.into_make_service_with_connect_info::<SocketAddr>();
                 axum::serve(listener, service).await
             });
-            (addr, pool)
+            (addr, pool, signal)
         }
 
         type Client = tokio_tungstenite::WebSocketStream<
@@ -1715,7 +1732,7 @@ mod tests {
         /// second one would never end with a single permit.
         #[tokio::test]
         async fn test_a_large_frame_is_streamed_with_one_permit_in_total() {
-            let (addr, pool) = server_with_plan_permits(1).await;
+            let (addr, pool, _) = server_with_plan_permits(1).await;
             let mut client = client(addr).await;
 
             send(&mut client, &large_stream_init(SessionId::new())).await;
@@ -1726,7 +1743,7 @@ mod tests {
 
         #[tokio::test]
         async fn test_small_messages_are_answered_while_all_permits_are_taken() {
-            let (addr, pool) = server_with_plan_permits(1).await;
+            let (addr, pool, _) = server_with_plan_permits(1).await;
             let held = Arc::clone(&pool).acquire_owned().await.unwrap();
             let (mut waiting, mut other) = (client(addr).await, client(addr).await);
             send(&mut waiting, &large_stream_init(SessionId::new())).await;
@@ -1740,6 +1757,29 @@ mod tests {
             assert!(early.is_err(), "{early:?}");
             drop(held);
             assert_matches!(receive(&mut waiting).await, WsMessage::StreamFrame { .. });
+        }
+
+        #[tokio::test]
+        async fn test_shutdown_closes_a_connection_that_waits_for_a_permit() {
+            let (addr, pool, signal) = server_with_plan_permits(1).await;
+            let _held = pool.acquire_owned().await.unwrap();
+            let mut waiting = client(addr).await;
+            send(&mut waiting, &large_stream_init(SessionId::new())).await;
+            let early = tokio::time::timeout(Duration::from_millis(200), waiting.next()).await;
+            assert!(early.is_err(), "{early:?}");
+
+            signal.trigger();
+
+            let closed = tokio::time::timeout(Duration::from_secs(10), waiting.next())
+                .await
+                .expect("the server closes")
+                .unwrap()
+                .unwrap();
+            assert_matches!(
+                closed,
+                tokio_tungstenite::tungstenite::Message::Close(Some(frame))
+                    if u16::from(frame.code) == CLOSE_GOING_AWAY
+            );
         }
     }
 

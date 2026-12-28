@@ -127,7 +127,7 @@ When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_stream
 
 ### FR-007 Error envelope and status mapping
 
-Every `PjsError` shall render as `{"error": "<message>"}` with the status below.
+Every `PjsError` shall render as `{"error": "<message>"}` with the status below. A message longer than 512 bytes is cut at a character boundary and `...` is appended, because several variants quote what the client sent.
 
 | Error | Status |
 |---|---|

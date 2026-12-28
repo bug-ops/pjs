@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- HTTP error responses cut the `error` text to 512 bytes instead of quoting a rejected request in full
 - A document replaced by a completed delivery counts against the repository byte limit until it is released
 - Formal gate rejects a non-kernel axiom in the model or statements, including a macro-generated one behind `csimp` (#1067)
 - CI runs `create_stream_memory_acceptance` on Linux (#1067)

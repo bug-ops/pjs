@@ -1158,6 +1158,9 @@ pub struct FrameQueryParams {
 // X-Forwarded-For/X-Real-IP behind a known reverse proxy.
 
 /// PJS-specific errors for HTTP endpoints
+///
+/// The `error` text of a response is cut to 512 bytes (with `...` appended),
+/// because several variants quote what the client sent.
 #[derive(Debug, thiserror::Error)]
 pub enum PjsError {
     /// Wraps an application-layer error returned by a CQRS handler.
@@ -1252,6 +1255,16 @@ fn domain_error_status(error: &DomainError) -> StatusCode {
     }
 }
 
+const MAX_ERROR_TEXT_BYTES: usize = 512;
+
+fn cut_error_text(mut text: String) -> String {
+    if text.len() > MAX_ERROR_TEXT_BYTES {
+        text.truncate(text.floor_char_boundary(MAX_ERROR_TEXT_BYTES));
+        text.push_str("...");
+    }
+    text
+}
+
 /// Admits one log line per [`SESSION_SWEEP_INTERVAL`] for refusals that a
 /// client can provoke at any rate.
 struct LogThrottle(Mutex<LogWindow>);
@@ -1329,7 +1342,7 @@ impl IntoResponse for PjsError {
         };
 
         let body = Json(serde_json::json!({
-            "error": error_message
+            "error": cut_error_text(error_message)
         }));
 
         let mut response = (status, body).into_response();
