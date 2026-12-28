@@ -385,6 +385,10 @@ impl Stream {
     /// raises the figure. A finished stream restored by deserialization has no
     /// data to estimate its frames from and is charged the overhead only.
     ///
+    /// A stream built directly from data that [`SourceDocument::check_depth`]
+    /// refuses reports `usize::MAX` until it is cancelled, completed or not, so
+    /// add these figures with `saturating_add`. A session admits no such stream.
+    ///
     /// # Examples
     ///
     /// ```

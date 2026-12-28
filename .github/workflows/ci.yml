@@ -218,7 +218,7 @@ jobs:
           SCCACHE_GHA_ENABLED: "true"
         run: cargo clippy -p pjs-wasm --target wasm32-unknown-unknown --all-targets -- -D warnings
 
-      # Of the `build` archives only the macOS and Windows `system` ones hold integration tests.
+      # Of the `build` archives only the macOS and Windows `system` ones hold all integration tests.
       - name: Test formal harness conversions
         env:
           RUSTC_WRAPPER: sccache
@@ -369,7 +369,11 @@ jobs:
             extra_features: ",mimalloc"
           # Integration tests (#908). On Linux `coverage` runs them, except those of pjs-demo; the
           # Linux archives are downloaded by four partitions per allocator and they would grow
-          # them several times over.
+          # them several times over. The one binary named for Linux is compiled out under
+          # `mimalloc`, which `coverage` enables through `--all-features` (#1051).
+          - os: ubuntu-latest
+            allocator: system
+            extra_targets: "--test create_stream_memory_acceptance"
           - os: macos-latest
             allocator: system
             extra_targets: "--tests"

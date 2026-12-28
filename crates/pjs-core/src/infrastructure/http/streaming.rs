@@ -1,5 +1,6 @@
 //! Advanced streaming implementations for different protocols
 
+use crate::application::offload;
 use crate::domain::entities::Frame;
 use async_stream::try_stream;
 use axum::{
@@ -10,6 +11,8 @@ use futures::{Stream, StreamExt};
 use headers_accept::Accept;
 use mediatype::{MediaType, MediaTypeBuf, Name, names};
 use std::str::FromStr;
+use std::sync::{Arc, LazyLock};
+use tokio::sync::Semaphore;
 
 /// Streaming format types
 #[derive(Debug, Clone, Copy)]
@@ -234,7 +237,7 @@ impl StreamFormat {
 /// Each batch is serialized as newline-delimited JSON objects (one object per
 /// frame). `StreamFormat::Json` and `StreamFormat::NdJson` produce identical
 /// wire bytes; only `content_type()` differs.
-fn format_batch_owned(
+pub(crate) fn format_batch_owned(
     frames: &[Frame],
     format: StreamFormat,
 ) -> Result<Vec<u8>, StreamTransportError> {
@@ -261,6 +264,10 @@ fn format_batch_owned(
         StreamFormat::Binary => Ok(sonic_rs::to_vec(frames)?),
     }
 }
+
+/// Bounds the offloaded encoding of all streams built by
+/// [`BatchFrameStream::into_stream`].
+static ENCODE_PERMITS: LazyLock<Arc<Semaphore>> = LazyLock::new(offload::default_permits);
 
 // ---------------------------------------------------------------------------
 // BatchFrameStream
@@ -331,6 +338,10 @@ where
     /// (`Vec<u8>`, not `String`) to leave room for future per-batch
     /// compression (#226).
     ///
+    /// Inside a Tokio runtime a large batch is encoded on the blocking pool, at
+    /// most one per CPU across all such streams, and a run of ready batches
+    /// yields to the runtime, so that polling never holds a worker for long.
+    ///
     /// With the `metrics` feature, the stream's lifetime from its first poll to
     /// its end or drop is recorded in `http_stream_duration_seconds{format}`.
     /// Only streams built here (the `frames/stream` route) are instrumented;
@@ -338,6 +349,25 @@ where
     pub fn into_stream(
         self,
     ) -> impl Stream<Item = Result<Vec<u8>, StreamTransportError>> + Send + 'static {
+        self.into_stream_with(|frames, format| async move {
+            let large = offload::are_frames_large(&frames);
+            offload::run_bounded(&ENCODE_PERMITS, large, move || {
+                format_batch_owned(&frames, format)
+            })
+            .await
+        })
+    }
+
+    /// [`Self::into_stream`] with `encode` turning each batch into bytes, for a
+    /// caller that bounds that work with permits of its own.
+    pub(crate) fn into_stream_with<E, Fut>(
+        self,
+        encode: E,
+    ) -> impl Stream<Item = Result<Vec<u8>, StreamTransportError>> + Send + 'static
+    where
+        E: Fn(Vec<Frame>, StreamFormat) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Vec<u8>, StreamTransportError>> + Send,
+    {
         let Self {
             inner,
             format,
@@ -348,20 +378,27 @@ where
             let mut duration_timer = duration_timer;
             duration_timer.begin();
             let mut batch: Vec<Frame> = Vec::with_capacity(batch_size);
+            let mut bytes_since_yield = 0_usize;
             futures::pin_mut!(inner);
 
             while let Some(frame) = inner.next().await {
                 batch.push(frame);
                 if batch.len() >= batch_size {
-                    let bytes = format_batch_owned(&batch, format)?;
-                    batch.clear();
+                    let full = std::mem::replace(&mut batch, Vec::with_capacity(batch_size));
+                    let bytes = encode(full, format).await?;
                     record_http_bytes(&bytes);
+                    bytes_since_yield = bytes_since_yield.saturating_add(bytes.len());
                     yield bytes;
+                    // Many small batches must not add up to one long step of the worker.
+                    if bytes_since_yield > offload::INLINE_DOCUMENT_MAX_COST {
+                        tokio::task::yield_now().await;
+                        bytes_since_yield = 0;
+                    }
                 }
             }
 
             if !batch.is_empty() {
-                let bytes = format_batch_owned(&batch, format)?;
+                let bytes = encode(batch, format).await?;
                 record_http_bytes(&bytes);
                 yield bytes;
             }
@@ -625,6 +662,61 @@ mod tests {
                 assert!(r.is_ok());
             }
         });
+    }
+
+    /// `into_stream` alone takes a large batch off the async worker (#1055):
+    /// with the only blocking thread held it cannot finish, a small one can.
+    #[test]
+    fn test_batch_stream_encodes_a_large_batch_on_the_blocking_pool() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .expect("runtime");
+
+        runtime.block_on(async {
+            let body = |len| {
+                let data = JsonData::string("x".repeat(len));
+                let frame = Frame::skeleton(StreamId::new(), 1, data);
+                BatchFrameStream::new(stream::iter([frame]), StreamFormat::NdJson, 1).into_stream()
+            };
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let blocker = tokio::task::spawn_blocking(move || held.recv());
+
+            let mut small = std::pin::pin!(body(100));
+            assert!(futures::poll!(small.next()).is_ready());
+            let mut large = std::pin::pin!(body(offload::INLINE_DOCUMENT_MAX_COST));
+            assert!(futures::poll!(large.next()).is_pending());
+
+            release.send(()).expect("blocker waits");
+            blocker.await.expect("blocker ends").expect("released");
+            assert_matches!(large.next().await, Some(Ok(_)));
+        });
+    }
+
+    /// A run of ready frames hands the worker back once per inline budget of
+    /// output (#1055), and small runs are not interrupted.
+    #[test]
+    fn test_batch_stream_yields_between_ready_frames() {
+        let pending_polls = |count: usize| {
+            let frames = (0..count)
+                .map(|_| Frame::skeleton(StreamId::new(), 1, JsonData::string("x".repeat(10_000))));
+            let batch = BatchFrameStream::new(stream::iter(frames), StreamFormat::NdJson, 1);
+            let mut body = std::pin::pin!(batch.into_stream());
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            let (mut pending, mut chunks) = (0, 0);
+            loop {
+                match body.as_mut().poll_next(&mut cx) {
+                    Poll::Ready(Some(chunk)) => chunks += usize::from(chunk.is_ok()),
+                    Poll::Ready(None) => break,
+                    Poll::Pending => pending += 1,
+                }
+            }
+            assert_eq!(chunks, count);
+            pending
+        };
+
+        assert_eq!(pending_polls(3), 0);
+        assert_eq!(pending_polls(12), 3);
     }
 
     /// Validates the r3 wire format for all four `StreamFormat` variants of

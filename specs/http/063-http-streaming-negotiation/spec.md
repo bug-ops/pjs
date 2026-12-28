@@ -80,6 +80,8 @@ The route never returns 406. `StreamFormat::Binary` is normalised to `Json` beca
 - `ServerSentEvents`: `data: <frame json>\n\n` per frame, no `id:`/`event:`/`retry:` fields.
 - `Binary`: the whole batch as one JSON array via `sonic_rs::to_vec`.
 
+Inside a Tokio runtime a large batch (the `are_frames_large` limit of `GET .../frames`) shall be encoded on the blocking pool under a bounded number of permits, and the stream shall yield to the runtime after more than 32 KiB of output since its last yield. The route shares the permits of `GET .../frames`; other `into_stream` callers share one process-wide set of one permit per CPU (#1055).
+
 ### FR-005 Response builders
 
 `create_streaming_response(stream, format)` sets `200`, `Content-Type` from the format, `Cache-Control: no-cache`, and `X-Accel-Buffering: no` for SSE; it sets no `Connection` or `Transfer-Encoding` (hyper owns framing; both are illegal on HTTP/2). `create_streaming_response_with_content_type(stream, content_type)` does the same with an explicit type and no `X-Accel-Buffering`. Builder failures map to `StreamTransportError::Io` and surface to clients as a generic 500 (`PjsError::HttpError`).

@@ -1,6 +1,7 @@
 //! Acceptance tests for #745 (track D): protocol-level `Ping` and `Pong`
-//! frames are charged to the per-connection message budget, so a control-frame
-//! burst closes the connection with 1008 like a text burst does.
+//! frames are charged to the message budget, so a control-frame burst closes
+//! the connection with 1008 like a text burst does. Refill is off, so the
+//! verdict does not depend on how fast the server reads.
 #![cfg(all(feature = "websocket-server", feature = "websocket-client"))]
 #![expect(
     clippy::expect_used,
@@ -19,6 +20,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 use pjson_rs::infrastructure::websocket::{
     AxumWebSocketTransport, server::create_websocket_router,
 };
+use pjson_rs::security::RateLimitConfig;
 
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
@@ -26,7 +28,11 @@ type Socket =
 const BURST: usize = 60;
 
 async fn spawn_server() -> SocketAddr {
-    let app = create_websocket_router().with_state(Arc::new(AxumWebSocketTransport::new()));
+    let transport = AxumWebSocketTransport::with_rate_limit_config(RateLimitConfig {
+        max_messages_per_second: 0,
+        ..RateLimitConfig::default()
+    });
+    let app = create_websocket_router().with_state(Arc::new(transport));
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");
     tokio::spawn(async move {

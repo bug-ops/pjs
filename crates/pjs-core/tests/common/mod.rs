@@ -15,7 +15,7 @@ use pjson_rs::domain::{
     DomainError, DomainResult,
     aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
     entities::{Frame, SourceDocument, Stream},
-    events::DomainEvent,
+    events::{DomainEvent, SessionState},
     ports::{
         EventPublisherGat, EvictedSession, OwnerFilter, SessionPagination, SessionQueryCriteria,
         SessionQueryResult, StreamRepositoryGat, SystemTotals,
@@ -148,6 +148,29 @@ impl StreamRepositoryGat for MockRepository {
             .lock()
             .get(&session_id)
             .map(|session| session.owner().clone()))
+    }
+
+    async fn session_state(
+        &self,
+        session_id: SessionId,
+    ) -> pjson_rs::domain::DomainResult<Option<SessionState>> {
+        Ok(self
+            .sessions
+            .lock()
+            .get(&session_id)
+            .map(|session| session.state().clone()))
+    }
+
+    async fn session_stream_ids(
+        &self,
+        session_id: SessionId,
+    ) -> pjson_rs::domain::DomainResult<Vec<StreamId>> {
+        Ok(self
+            .sessions
+            .lock()
+            .get(&session_id)
+            .map(|session| session.streams().iter().map(|(id, _)| id).collect())
+            .unwrap_or_default())
     }
 
     async fn begin_stream_delivery_atomic(

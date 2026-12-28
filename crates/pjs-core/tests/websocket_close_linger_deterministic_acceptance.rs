@@ -47,6 +47,8 @@ fn limits(max_connections_per_ip: usize) -> RateLimitConfig {
     RateLimitConfig {
         max_requests_per_window: 100_000,
         max_connections_per_ip,
+        // No refill: the burst is rejected however slowly the server reads it.
+        max_messages_per_second: 0,
         ..RateLimitConfig::default()
     }
 }

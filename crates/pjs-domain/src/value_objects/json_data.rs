@@ -407,29 +407,59 @@ impl JsonData {
     /// assert!(numbers.memory_size() >= 100 * size_of::<JsonData>());
     /// ```
     pub fn memory_size(&self) -> usize {
-        size_of::<Self>().saturating_add(self.heap_size())
+        // No value nests `usize::MAX` deep, so the walk always completes.
+        self.memory_size_within(usize::MAX).unwrap_or(usize::MAX)
     }
 
-    fn heap_size(&self) -> usize {
+    /// [`Self::memory_size`] of a value whose arrays and objects nest at most
+    /// `levels` deep, `None` for a deeper one. Recurses at most `levels + 1`
+    /// levels, however deep the value is.
+    pub(crate) fn memory_size_within(&self, levels: usize) -> Option<usize> {
+        Some(size_of::<Self>().saturating_add(self.heap_size_within(levels)?))
+    }
+
+    /// [`Self::heap_size_within`] of an item of a container. Answering for a
+    /// scalar without a call keeps the walk of a large array flat.
+    #[inline(always)]
+    fn child_heap_size(&self, levels: usize) -> Option<usize> {
         match self {
-            Self::String(text) => allocation_size(text.capacity()),
-            Self::Array(items) => items.iter().fold(
-                allocation_size(items.capacity().saturating_mul(size_of::<Self>())),
-                |total, item| total.saturating_add(item.heap_size()),
-            ),
-            Self::Object(map) => map.iter().fold(
-                allocation_size(table_size(map.capacity(), size_of::<(String, Self)>())),
-                |total, (key, value)| {
-                    total
-                        .saturating_add(allocation_size(key.capacity()))
-                        .saturating_add(value.heap_size())
-                },
-            ),
             Self::Null
             | Self::Bool(_)
             | Self::Integer(_)
             | Self::LargeUnsigned(_)
-            | Self::Float(_) => 0,
+            | Self::Float(_) => Some(0),
+            Self::String(_) | Self::Array(_) | Self::Object(_) => self.heap_size_within(levels),
+        }
+    }
+
+    fn heap_size_within(&self, levels: usize) -> Option<usize> {
+        match self {
+            Self::String(text) => Some(allocation_size(text.capacity())),
+            Self::Array(items) => {
+                let below = levels.checked_sub(1)?;
+                items.iter().try_fold(
+                    allocation_size(items.capacity().saturating_mul(size_of::<Self>())),
+                    |total, item| Some(total.saturating_add(item.child_heap_size(below)?)),
+                )
+            }
+            Self::Object(map) => {
+                let below = levels.checked_sub(1)?;
+                map.iter().try_fold(
+                    allocation_size(table_size(map.capacity(), size_of::<(String, Self)>())),
+                    |total, (key, value)| {
+                        Some(
+                            total
+                                .saturating_add(allocation_size(key.capacity()))
+                                .saturating_add(value.child_heap_size(below)?),
+                        )
+                    },
+                )
+            }
+            Self::Null
+            | Self::Bool(_)
+            | Self::Integer(_)
+            | Self::LargeUnsigned(_)
+            | Self::Float(_) => Some(0),
         }
     }
 }

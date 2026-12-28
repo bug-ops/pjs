@@ -1,6 +1,7 @@
 //! The source document of a stream together with the memory it is charged for.
 
 use crate::{
+    DomainError, DomainResult,
     entities::{Frame, stream::STREAM_OVERHEAD_BYTES},
     services::patch_plan::planned_patch_bytes,
     value_objects::{JsonData, MAX_DESERIALIZE_DEPTH, allocation_size, table_size},
@@ -32,8 +33,10 @@ pub const MAX_CHARGED_PATCH_FRAMES: usize = 1_000;
 #[derive(Debug, Clone)]
 pub struct SourceDocument {
     data: Arc<JsonData>,
-    /// Upper estimate of the memory the data occupies.
-    source_bytes: usize,
+    /// Upper estimate of the memory the data occupies; `None` for data nested
+    /// deeper than [`MAX_DESERIALIZE_DEPTH`], which the measuring walk does not
+    /// enter.
+    source_bytes: Option<usize>,
     /// Upper estimate of the stored frames of one delivery: the skeleton, every
     /// value once, the patches with their full paths and the frames around them.
     frame_bytes: usize,
@@ -41,30 +44,72 @@ pub struct SourceDocument {
 
 impl SourceDocument {
     /// Upper estimate of the memory an unfinished stream of this document
-    /// retains: the figure [`Stream::retained_bytes`] starts with.
+    /// retains: the figure [`Stream::retained_bytes`] starts with. It is
+    /// `usize::MAX` for a document that [`Self::check_depth`] refuses.
     ///
     /// [`Stream::retained_bytes`]: crate::entities::Stream::retained_bytes
     pub fn retained_bytes(&self) -> usize {
         STREAM_OVERHEAD_BYTES
-            .saturating_add(self.source_bytes)
+            .saturating_add(self.source_bytes.unwrap_or(usize::MAX))
             .saturating_add(self.frame_bytes)
     }
 
+    /// Refuses a document whose serialized form could not be read back:
+    /// decoding stops at [`MAX_DESERIALIZE_DEPTH`] nested arrays and objects,
+    /// while data built in code has no such bound. An aggregate checks this
+    /// before it admits the document.
+    ///
+    /// The answer is recorded when the document is built, so asking costs
+    /// nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DomainError::InvalidInput`] for a document nested deeper than
+    /// the limit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs_domain::MAX_DESERIALIZE_DEPTH;
+    /// use pjson_rs_domain::entities::SourceDocument;
+    /// use pjson_rs_domain::value_objects::JsonData;
+    ///
+    /// let nested = |levels| {
+    ///     (0..levels).fold(JsonData::Null, |inner, _| JsonData::array(vec![inner]))
+    /// };
+    ///
+    /// assert!(SourceDocument::from(nested(MAX_DESERIALIZE_DEPTH)).check_depth().is_ok());
+    /// assert!(SourceDocument::from(nested(MAX_DESERIALIZE_DEPTH + 1)).check_depth().is_err());
+    /// ```
+    pub fn check_depth(&self) -> DomainResult<()> {
+        if self.source_bytes.is_some() {
+            Ok(())
+        } else {
+            Err(DomainError::InvalidInput(format!(
+                "Document nesting depth exceeds maximum of {MAX_DESERIALIZE_DEPTH}"
+            )))
+        }
+    }
+
     pub(crate) fn into_parts(self) -> (Arc<JsonData>, usize, usize) {
-        (self.data, self.source_bytes, self.frame_bytes)
+        let source_bytes = self.source_bytes.unwrap_or(usize::MAX);
+        (self.data, source_bytes, self.frame_bytes)
     }
 }
 
 impl From<JsonData> for SourceDocument {
     fn from(data: JsonData) -> Self {
         // The two counters of the `Arc` share its allocation.
-        let source_bytes = data.memory_size().saturating_add(2 * size_of::<usize>());
+        let source_bytes = data
+            .memory_size_within(MAX_DESERIALIZE_DEPTH)
+            .map(|bytes| bytes.saturating_add(2 * size_of::<usize>()));
         let (patch_bytes, leaves) = planned_patch_bytes(&data, MAX_DESERIALIZE_DEPTH);
         let skeleton_bytes = size_of::<JsonData>() + skeleton_heap_bytes(&data, 0);
         // Patch frames plus skeleton and completion, doubled for the growth
         // slack of the queue that stores them.
         let frames = leaves.min(MAX_CHARGED_PATCH_FRAMES) + 2;
         let frame_bytes = source_bytes
+            .unwrap_or(usize::MAX)
             .saturating_add(skeleton_bytes)
             .saturating_add(patch_bytes)
             .saturating_add(frames * 2 * size_of::<Frame>());
@@ -97,13 +142,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn test_an_empty_container_past_the_deepest_level_is_refused() {
+        for empty in [JsonData::array(Vec::new()), JsonData::object([].into())] {
+            let nested =
+                |levels| (0..levels).fold(empty.clone(), |inner, _| JsonData::array(vec![inner]));
+
+            let deepest = SourceDocument::from(nested(MAX_DESERIALIZE_DEPTH - 1));
+            let too_deep = SourceDocument::from(nested(MAX_DESERIALIZE_DEPTH));
+
+            assert!(deepest.check_depth().is_ok(), "{empty:?}");
+            assert!(too_deep.check_depth().is_err(), "{empty:?}");
+            assert_eq!(too_deep.retained_bytes(), usize::MAX);
+        }
+    }
+
+    #[test]
     fn test_estimate_counts_every_element() {
         let elements = 10_000;
         let data = JsonData::array(vec![JsonData::integer(1); elements]);
 
         let document = SourceDocument::from(data);
 
-        assert!(document.source_bytes >= elements * size_of::<JsonData>());
+        assert!(document.source_bytes.unwrap() >= elements * size_of::<JsonData>());
     }
 
     #[test]
@@ -126,8 +186,9 @@ mod tests {
 
         let document = SourceDocument::from(data);
 
-        assert!(document.frame_bytes >= document.source_bytes);
-        assert!(document.frame_bytes < document.source_bytes + (1 << 12));
+        let source_bytes = document.source_bytes.unwrap();
+        assert!(document.frame_bytes >= source_bytes);
+        assert!(document.frame_bytes < source_bytes + (1 << 12));
     }
 
     #[test]
@@ -151,7 +212,7 @@ mod tests {
 
         let document = SourceDocument::from(data);
 
-        assert!(document.source_bytes < 1 << 20);
+        assert!(document.source_bytes.unwrap() < 1 << 20);
         assert!(document.frame_bytes >= 1_000 * key.len());
     }
 }

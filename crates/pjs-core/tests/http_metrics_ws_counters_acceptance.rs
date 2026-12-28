@@ -35,7 +35,8 @@ async fn a_websocket_budget_rejection_increments_the_rate_limited_counter() {
     let metrics = create_pjs_router().with_state(common::create_test_app_state());
     let addr = spawn_ws_server(AxumWebSocketTransport::with_rate_limit_config(
         RateLimitConfig {
-            max_messages_per_second: 1,
+            // No refill: later messages are rejected however late they are read.
+            max_messages_per_second: 0,
             burst_allowance: 1,
             max_requests_per_window: 100,
             max_connections_per_ip: 10,

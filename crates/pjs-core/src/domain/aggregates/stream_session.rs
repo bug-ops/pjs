@@ -918,14 +918,18 @@ impl StreamSession {
     ///
     /// Returns [`DomainError::InvalidSessionState`] unless the session is
     /// active, [`DomainError::InvalidInput`] for a document that alone exceeds
-    /// the session bound and [`DomainError::TooManyStreams`] when the active
-    /// streams leave no room, by count or by size. A refusal changes nothing.
+    /// the session bound or nests arrays and objects deeper than
+    /// [`MAX_DESERIALIZE_DEPTH`], which a persisted session could not be read
+    /// back with, and [`DomainError::TooManyStreams`] when the active streams
+    /// leave no room, by count or by size. A refusal changes nothing.
+    ///
+    /// [`MAX_DESERIALIZE_DEPTH`]: crate::domain::value_objects::MAX_DESERIALIZE_DEPTH
     pub fn create_stream(&mut self, source_data: JsonData) -> DomainResult<StreamId> {
         self.insert_stream(source_data.into())
     }
 
     fn insert_stream(&mut self, document: SourceDocument) -> DomainResult<StreamId> {
-        for _ in 0..self.plan_new_stream(document.retained_bytes())?.streams {
+        for _ in 0..self.plan_new_stream(&document)?.streams {
             self.evict_oldest_finished();
         }
 
@@ -951,10 +955,12 @@ impl StreamSession {
         Ok(stream_id)
     }
 
-    /// What a new stream of `bytes` would retire, or why the session refuses
+    /// What a new stream of `document` would retire, or why the session refuses
     /// it. Changes nothing, so a repository can ask before it makes room.
-    pub(crate) fn plan_new_stream(&self, bytes: usize) -> DomainResult<Retirement> {
+    pub(crate) fn plan_new_stream(&self, document: &SourceDocument) -> DomainResult<Retirement> {
         self.ensure_active()?;
+        document.check_depth()?;
+        let bytes = document.retained_bytes();
 
         let max_streams = self.profile.config.max_concurrent_streams.get();
         if self.stats.active_streams >= max_streams as u64 {
@@ -1277,7 +1283,7 @@ pub struct SessionHealth {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::domain::value_objects::Priority;
+    use crate::domain::value_objects::{MAX_DESERIALIZE_DEPTH, Priority};
     use core::assert_matches;
 
     /// A document charged for `mib` MiB whose memory is reserved and never
@@ -1332,6 +1338,46 @@ mod tests {
         assert_matches!(no_room, Err(DomainError::TooManyStreams(_)));
         assert!(session.stream(finished).is_some());
         assert_eq!(session.retained_bytes(), retained);
+        assert!(session.take_events().is_empty());
+    }
+
+    /// `levels` containers nested in each other, alternating arrays and objects.
+    fn nested_document(levels: usize) -> JsonData {
+        (0..levels).fold(JsonData::Null, |inner, level| {
+            if level % 2 == 0 {
+                JsonData::Array(vec![inner])
+            } else {
+                JsonData::Object(HashMap::from([("k".to_string(), inner)]))
+            }
+        })
+    }
+
+    #[test]
+    fn test_session_with_a_deepest_accepted_document_reads_back() {
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        session
+            .create_stream(nested_document(MAX_DESERIALIZE_DEPTH))
+            .unwrap();
+
+        let persisted = serde_json::to_string(&session).unwrap();
+
+        serde_json::from_str::<StreamSession>(&persisted).unwrap();
+    }
+
+    #[test]
+    fn test_document_too_deep_to_read_back_is_refused() {
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        session.take_events();
+        let too_deep = nested_document(MAX_DESERIALIZE_DEPTH + 1);
+
+        let plain = session.create_stream(too_deep.clone());
+        let configured = session.create_stream_with_config(too_deep.into(), None);
+
+        assert_matches!(plain, Err(DomainError::InvalidInput(_)));
+        assert_matches!(configured, Err(DomainError::InvalidInput(_)));
+        assert_eq!(session.stats().total_streams, 0);
         assert!(session.take_events().is_empty());
     }
 
