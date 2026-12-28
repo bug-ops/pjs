@@ -37,6 +37,13 @@ use pjson_rs::{
         },
     },
 };
+#[cfg(feature = "compression")]
+use pjson_rs::{
+    compression::zstd::{MAX_DICT_SIZE, N_TRAIN, ZstdDictCompressor},
+    domain::{ports::dictionary_store::DictionaryStore, value_objects::SessionId},
+    infrastructure::repositories::InMemoryDictionaryStore,
+    security::CompressionBombDetector,
+};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -525,4 +532,48 @@ async fn one_client_cannot_use_up_the_budget_for_another() {
     let (status, _, body) = other.get(&path).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.len() > TEXT_LEN);
+}
+
+#[cfg(feature = "compression")]
+#[tokio::test]
+async fn the_session_dictionary_is_charged_to_the_budget() {
+    let _measuring = MEASURING.lock().await;
+    let store = Arc::new(InMemoryDictionaryStore::new(
+        Arc::new(CompressionBombDetector::default()),
+        MAX_DICT_SIZE,
+    ));
+    let samples: Vec<Vec<u8>> = (0..N_TRAIN)
+        .map(|i| format!(r#"{{"n":{i},"v":"x"}}"#).into_bytes())
+        .collect();
+    let dictionary = ZstdDictCompressor::train(&samples, MAX_DICT_SIZE).unwrap();
+    for (budget, expected) in [
+        (1, StatusCode::SERVICE_UNAVAILABLE),
+        (LIST_BUDGET, StatusCode::OK),
+    ] {
+        let state = PjsAppState::with_dictionary_store(
+            Arc::new(GatInMemoryStreamRepository::new()),
+            Arc::new(InMemoryEventPublisher::new()),
+            Arc::clone(&store) as Arc<dyn DictionaryStore>,
+        )
+        .with_max_response_bytes(NonZeroUsize::new(budget).unwrap());
+        let router = create_pjs_router().with_state(state);
+        let created = post_json(&router, "/pjs/sessions", json!({})).await;
+        let session = created["session_id"].as_str().unwrap();
+        store
+            .register(SessionId::from_string(session).unwrap(), dictionary.clone())
+            .unwrap();
+
+        let path = format!("/pjs/sessions/{session}/dictionary");
+        let (status, headers, body) = serve(router).get(&path).await;
+
+        assert_eq!(status, expected, "{headers}");
+        if status == StatusCode::OK {
+            assert_eq!(body, dictionary.as_bytes());
+            assert!(headers.contains(&format!("content-length: {}", body.len())));
+            assert!(headers.contains("content-type: application/zstd-dictionary"));
+            assert!(headers.contains("cache-control: private, max-age=300"));
+        } else {
+            assert!(headers.contains("retry-after: 60"), "{headers}");
+        }
+    }
 }

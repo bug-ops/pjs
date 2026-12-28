@@ -4,18 +4,19 @@
 //! auth and rate-limit layers applied by the router factories in
 //! [`crate::infrastructure::http::axum_adapter`].
 
+use std::io::Write;
+
 use axum::{
     extract::State,
     http::{StatusCode, header},
     response::{IntoResponse, Response},
 };
-use bytes::Bytes;
 
 use crate::{
     domain::ports::{EventPublisherGat, FrameStoreGat, StreamRepositoryGat},
     infrastructure::http::{
         axum_adapter::{PjsAppState, PjsError},
-        extract::AuthorizedSession,
+        extract::{AuthorizedSession, Client},
     },
 };
 
@@ -28,6 +29,7 @@ use crate::{
 /// | `200 OK` | Dictionary is trained; body is raw bytes with `Content-Type: application/zstd-dictionary` and `Cache-Control: private, max-age=300`. |
 /// | `404 Not Found` | Session unknown or training not yet complete (fewer than `N_TRAIN` samples). |
 /// | `400 Bad Request` | `session_id` path segment is not a valid session UUID. |
+/// | `503 Service Unavailable` | The response budget has no room for the dictionary. |
 ///
 /// # Caching
 ///
@@ -37,6 +39,7 @@ use crate::{
 pub(crate) async fn get_session_dictionary<R, P, F>(
     AuthorizedSession(sid): AuthorizedSession,
     State(state): State<PjsAppState<R, P, F>>,
+    client: Client,
 ) -> Result<Response, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
@@ -58,18 +61,14 @@ where
 
     // TrainedDictionary's type invariant guarantees len() <= 112 KiB —
     // no additional size check is needed here.
-    //
-    // Bytes::copy_from_slice performs a ~64 KiB memcpy per request (low frequency,
-    // acceptable). The Arc remains in the store; the response body owns its slice.
-    let body = Bytes::copy_from_slice(dict.as_bytes());
+    let body = state
+        .response_budget
+        .for_client(client)
+        .encode(|writer| writer.write_all(dict.as_bytes()))?;
 
     Ok((
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "application/zstd-dictionary"),
-            (header::CACHE_CONTROL, "private, max-age=300"),
-        ],
-        body,
+        [(header::CACHE_CONTROL, "private, max-age=300")],
+        body.into_response_of("application/zstd-dictionary"),
     )
         .into_response())
 }

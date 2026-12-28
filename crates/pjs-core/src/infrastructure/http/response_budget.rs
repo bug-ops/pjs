@@ -1,5 +1,5 @@
-//! Encodes the large responses (frame pages and session queries) under a
-//! [`BodyBudget`](super::body_budget::BodyBudget).
+//! Encodes the large responses (frame pages, session queries and dictionaries)
+//! under a [`BodyBudget`](super::body_budget::BodyBudget).
 //!
 //! A body is encoded into segments that hold their share of one byte budget
 //! until the transport has written or copied them, so that clients which do not
@@ -41,13 +41,21 @@ impl ClientBudget {
         }
     }
 
+    /// The body that `write` produces, charged to this budget.
+    pub(crate) fn encode<E: Display>(
+        &self,
+        write: impl FnOnce(&mut SegmentWriter) -> Result<(), E>,
+    ) -> Result<EncodedBody, PjsError> {
+        let mut writer = self.writer();
+        let written = write(&mut writer);
+        writer
+            .finish(written)
+            .map_err(|error| error.into_pjs_error(RESPONSE_REFUSED))
+    }
+
     /// `value` as a JSON response charged to this budget.
     pub(crate) fn json_response(&self, value: &impl Serialize) -> Result<Response, PjsError> {
-        let mut writer = self.writer();
-        let written = serde_json::to_writer(&mut writer, value);
-        let body = writer
-            .finish(written)
-            .map_err(|error| error.into_pjs_error(RESPONSE_REFUSED))?;
+        let body = self.encode(|writer| serde_json::to_writer(writer, value))?;
         Ok(body.into_json_response())
     }
 }
@@ -67,11 +75,13 @@ impl EncodedBody {
 
     /// A JSON response of this body, with its `Content-Length`.
     pub(crate) fn into_json_response(self) -> Response {
+        self.into_response_of("application/json")
+    }
+
+    /// A response of this body as `content_type`, with its `Content-Length`.
+    pub(crate) fn into_response_of(self, content_type: &'static str) -> Response {
         let headers = [
-            (
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            ),
+            (header::CONTENT_TYPE, HeaderValue::from_static(content_type)),
             (header::CONTENT_LENGTH, HeaderValue::from(self.len)),
         ];
         let segments = self.segments.into_iter().map(Ok::<_, Infallible>);

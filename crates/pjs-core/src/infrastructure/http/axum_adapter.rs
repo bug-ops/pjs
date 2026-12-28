@@ -252,7 +252,7 @@ where
     });
 }
 
-/// Bytes that the encoded frame and session query responses of a
+/// Bytes that the encoded frame, session query and dictionary responses of a
 /// [`PjsAppState`] may hold at once unless [`PjsAppState::with_max_response_bytes`] sets another limit.
 pub const DEFAULT_MAX_RESPONSE_BYTES: NonZeroUsize =
     NonZeroUsize::new(256 * 1024 * 1024).expect("the default is positive");
@@ -388,12 +388,12 @@ where
         }
     }
 
-    /// Bounds the bytes that the frame and session query responses being sent
-    /// may hold at once, by default [`DEFAULT_MAX_RESPONSE_BYTES`]. Set it before the state is
+    /// Bounds the bytes that the frame, session query and dictionary responses
+    /// being sent may hold at once, by default [`DEFAULT_MAX_RESPONSE_BYTES`]. Set it before the state is
     /// cloned or given to a router.
     ///
     /// The responses of `generate-frames`, `frames`, `frames/stream`, the
-    /// session list, search and session routes keep
+    /// session list, search, session and dictionary routes keep
     /// their encoded bytes until the transport has written them, so clients that
     /// read slowly can use the budget up, one of them only its part of it
     /// ([`PjsAppState::with_client_budget_divisor`]). A response without room is answered

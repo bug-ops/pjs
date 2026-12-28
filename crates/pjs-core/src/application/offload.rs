@@ -7,6 +7,7 @@ use crate::domain::{
     entities::{Frame, frame::FrameBody},
     value_objects::{JsonData, PathSegment},
 };
+#[cfg(feature = "http-server")]
 use pjson_rs_domain::MAX_DESERIALIZE_BYTES;
 use std::{
     num::{NonZeroU32, NonZeroUsize},
@@ -36,6 +37,7 @@ const NODE_COST: usize = 32;
 /// Byte-equivalents one step of a patch path adds on top of its key.
 const PATH_STEP_COST: usize = 16;
 
+#[cfg(feature = "http-server")]
 /// Decoded memory all permits of one owner stand for.
 ///
 /// It is not a ceiling on the heap: a growing container keeps its old
@@ -43,6 +45,7 @@ const PATH_STEP_COST: usize = 16;
 /// use up to half as much again, besides their encoded text.
 const MAX_DECODING_BYTES: usize = 4 * MAX_DESERIALIZE_BYTES;
 
+#[cfg(feature = "http-server")]
 /// Upper estimate of the memory a decoded document takes per byte of its text.
 /// Nested arrays come closest: two bytes a level, each with room for four
 /// values.
@@ -64,6 +67,7 @@ pub(crate) fn default_permits() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(*PERMITS))
 }
 
+#[cfg(feature = "http-server")]
 /// Permits of [`default_permits`] to hold while a text of `encoded_len` bytes is
 /// decoded and stored, or `None` for one short enough to decode inline.
 ///
@@ -86,6 +90,7 @@ pub(crate) fn frame_decoding_permits(encoded_len: usize, permits: usize) -> Opti
         .then(|| decoding_share(encoded_len, permits, MAX_DECODING_BYTES))
 }
 
+#[cfg(feature = "http-server")]
 /// The share of `permits` for a text of `encoded_len` bytes that decodes to at
 /// most `limit` bytes: at least one, and `limit` out of [`MAX_DECODING_BYTES`]
 /// rounded up at most.
@@ -359,6 +364,7 @@ mod tests {
         )]));
     }
 
+    #[cfg(feature = "http-server")]
     #[test]
     fn a_large_text_takes_up_to_a_quarter_of_the_permits() {
         let large = 10 * 1024 * 1024;
@@ -383,6 +389,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "http-server")]
     #[test]
     fn a_short_text_takes_few_permits_or_none() {
         assert_eq!(decoding_permits(INLINE_DOCUMENT_MAX_COST), None);
