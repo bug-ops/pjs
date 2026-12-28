@@ -117,6 +117,8 @@ def dump_yaml(obj: dict, indent: int = 0) -> list[str]:
 
 
 # --- Lean sources ------------------------------------------------------------------------------
+# The textual scan misses what macros generate: Verify.lean checks implemented_by and extern of the
+# model and statements in the built environment.
 
 
 def strip_lean(src: str) -> str:
@@ -628,7 +630,8 @@ def check_approval(p: Project, cap: str | None) -> dict | None:
 
 def gate_file(p: Project, cap: str | None) -> str:
     pkg = p.package
-    lines = [f"specs {pkg}.Spec"]
+    lines = [f"specs {pkg}.Spec", f"overrides {pkg}"]
+    lines += [f"allow-override {name}" for name in sorted(p.implemented_by) if LEAN_NAME.fullmatch(name)]
     # The modules the approval covers: the only ones the trusted job builds.
     lines += [f"import {module}" for module in p.hashed_modules()]
     for req in p.requirements:
@@ -661,7 +664,7 @@ def audit(p: Project, args: argparse.Namespace) -> int:
     if args.build != "ok":
         p.problems.append("lake build failed:\n" + tail(args.build_log))
     elif args.lean == "failed":
-        p.problems.append("Verify.lean rejected the build (a theorem that does not prove its traced statement, an unknown name, or a failed kernel replay):\n" + tail(args.lean_log))
+        p.problems.append("Verify.lean rejected the build (a theorem that does not prove its traced statement, an unknown name, a failed kernel replay, or a compiler override in the model or statements):\n" + tail(args.lean_log))
     elif args.lean == "ok":
         axioms_by_name = parse_axioms(Path(args.lean_log).read_text(encoding="utf-8", errors="replace"))
 

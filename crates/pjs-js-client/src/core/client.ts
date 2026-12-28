@@ -366,7 +366,7 @@ export class PJSClient extends Emitter<ClientEvents> {
       this.config.stateDelivery === 'live' ? reconstructor.getLiveState() : reconstructor.getCurrentState();
 
     // A frame callback may call stream() while the WASM module is still inside start(). Yield so that
-    // this stream neither frees the running one nor receives its remaining frames.
+    // this stream is not rejected as concurrent and receives none of the running one's frames.
     if (this.transport instanceof WasmBackend) await Promise.resolve();
 
     return new Promise<T>((resolve, reject) => {
@@ -530,9 +530,6 @@ export class PJSClient extends Emitter<ClientEvents> {
 
       this.on(PJSEvent.FrameReceived, frameReceivedHandler);
       this.transport.on(SHUTDOWN_EVENT, shutdownHandler);
-
-      // WASM streams run to completion inside startStream(), so a held one is finished and only blocks the next.
-      if (this.transport instanceof WasmBackend) void this.transport.stopStream();
 
       this.transport.startStream(endpoint, {
         sessionId: this.sessionId!,

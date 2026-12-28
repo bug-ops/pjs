@@ -120,7 +120,7 @@ Status: done.
 
 ### FR-044-010 Session state, event store, subscriber
 
-`SessionState` shall be `Initializing | Active | Closing | Completed | Failed | Expired` (`as_str`). The `EventStore` trait shall provide `append_events`, `get_events_for_session`, `get_events_for_stream`, `get_events_since` (all `Result<_, String>`); `InMemoryEventStore` implements it for tests. `EventId` wraps a UUID. `EventSubscriber` declares `fn handle(&self, event: &DomainEvent) -> impl Future<Output = DomainResult<()>> + Send;` (return-position `impl Trait` in traits, #806). `PriorityDistribution` (with `total_frames`, `as_percentages`, `from_counts`) and `PriorityPercentages` are standalone statistics types; the `events::PerformanceMetrics` payload was removed with its event (#808).
+`SessionState` shall be `Initializing | Active | Closing | Completed | Expired` (`as_str`; `Failed` had no producer and was removed, #1034). The `EventStore` trait shall provide `append_events`, `get_events_for_session`, `get_events_for_stream`, `get_events_since` (all `Result<_, String>`); `InMemoryEventStore` implements it for tests. `EventId` wraps a UUID. `EventSubscriber` declares `fn handle(&self, event: &DomainEvent) -> impl Future<Output = DomainResult<()>> + Send;` (return-position `impl Trait` in traits, #806). `PriorityDistribution` (with `total_frames`, `as_percentages`, `from_counts`) and `PriorityPercentages` are standalone statistics types; the `events::PerformanceMetrics` payload was removed with its event (#808).
 Status: done. These items have no users outside `pjs-domain` (see Open Questions); `pjs-core` defines its own port (`EventPublisherGat`).
 
 ### FR-044-012 Event kinds

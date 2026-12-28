@@ -45,7 +45,7 @@ See spec Scope callout; constructors: `SecurityConfig::{default, high_throughput
 
 | Function | Precondition | Postcondition | Notes |
 |---|---|---|---|
-| `SecurityConfig::validate` | none | `Ok` iff depth in 1..=512, session id bounds ordered, ten size fields > 0 | other fields unchecked (#614) |
+| `SecurityConfig::validate` | none | `Ok` iff depth in 1..=512, every limit, count and TTL > 0, `max_buffer_size` <= `max_total_memory` | (#614) |
 | `Validate::validated` | none | `Validated` holds a config that passed `validate` | sealed |
 | `MaxDepth::new` | | value in 1..=512 | |
 
@@ -55,4 +55,4 @@ Unit: `security.rs`, `config/security.rs`, `config.rs`. Integration: `tests/secu
 
 ## Security notes
 
-Residual risk: limits that exist only in the config (see spec Open Questions 1) give a false sense of bounds; the effective JSON bound today is `max_input_size` plus depth.
+Every limit in `SecurityConfig` is enforced (spec FR-009). HTTP body size and timeouts are bounded by the HTTP adapter, not by this config.

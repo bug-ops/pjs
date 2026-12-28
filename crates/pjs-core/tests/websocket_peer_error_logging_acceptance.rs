@@ -7,9 +7,11 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
-use std::io::Write;
+#[path = "common/log_buffer.rs"]
+mod log_buffer;
+
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
@@ -17,41 +19,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+use log_buffer::{LogBuffer, capture_logs};
 use pjson_rs::infrastructure::websocket::{
     AxumWebSocketTransport, server::create_websocket_router,
 };
-
-#[derive(Clone, Default)]
-struct LogBuffer(Arc<Mutex<Vec<u8>>>);
-
-impl Write for LogBuffer {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("log lock").extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-impl LogBuffer {
-    fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().expect("log lock")).into_owned()
-    }
-}
-
-/// Captures every level on the current thread; `#[tokio::test]` runs the
-/// spawned server on that same thread.
-fn capture_logs() -> (LogBuffer, tracing::subscriber::DefaultGuard) {
-    let buffer = LogBuffer::default();
-    let writer = buffer.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    (buffer, tracing::subscriber::set_default(subscriber))
-}
 
 async fn spawn_server() -> SocketAddr {
     let app = create_websocket_router().with_state(Arc::new(AxumWebSocketTransport::new()));
@@ -100,7 +71,7 @@ async fn raw_upgrade(addr: SocketAddr) -> TcpStream {
 
 #[tokio::test]
 async fn an_abrupt_disconnect_without_a_closing_handshake_is_not_an_error_line() {
-    let (logs, _guard) = capture_logs();
+    let (logs, _guard) = capture_logs(tracing::Level::TRACE);
     let addr = spawn_server().await;
     let (ws, _) = connect_async(format!("ws://{addr}/ws"))
         .await
@@ -114,7 +85,7 @@ async fn an_abrupt_disconnect_without_a_closing_handshake_is_not_an_error_line()
 
 #[tokio::test]
 async fn invalid_utf8_in_a_text_frame_is_not_an_error_line() {
-    let (logs, _guard) = capture_logs();
+    let (logs, _guard) = capture_logs(tracing::Level::TRACE);
     let addr = spawn_server().await;
     let mut tcp = raw_upgrade(addr).await;
     let mask = [1u8, 2, 3, 4];
@@ -141,7 +112,7 @@ async fn invalid_utf8_in_a_text_frame_is_not_an_error_line() {
 
 #[tokio::test]
 async fn a_clean_close_is_not_an_error_line() {
-    let (logs, _guard) = capture_logs();
+    let (logs, _guard) = capture_logs(tracing::Level::TRACE);
     let addr = spawn_server().await;
     let (mut ws, _) = connect_async(format!("ws://{addr}/ws"))
         .await

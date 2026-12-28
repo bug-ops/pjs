@@ -113,18 +113,14 @@ fn zero_buffer_ttl(c: &mut SecurityConfig) {
 fn zero_buffers_per_bucket(c: &mut SecurityConfig) {
     c.buffers.max_buffers_per_bucket = 0;
 }
-fn zero_connection_timeout(c: &mut SecurityConfig) {
-    c.network.connection_timeout_secs = 0;
-}
 
 #[test]
 fn test_validate_zero_field_rejected_as_must_be_positive() {
-    let cases: [(&str, Mutator); 5] = [
+    let cases: [(&str, Mutator); 4] = [
         ("json.max_object_keys", zero_max_object_keys),
         ("json.max_array_length", zero_max_array_length),
         ("buffers.buffer_ttl_secs", zero_buffer_ttl),
         ("buffers.max_buffers_per_bucket", zero_buffers_per_bucket),
-        ("network.connection_timeout_secs", zero_connection_timeout),
     ];
     for (name, mutate) in cases {
         let mut config = SecurityConfig::default();

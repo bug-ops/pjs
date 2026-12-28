@@ -454,7 +454,12 @@ mod session_state_tests {
         assert_eq!(SessionState::Active, SessionState::Active);
         assert_eq!(SessionState::Closing, SessionState::Closing);
         assert_eq!(SessionState::Completed, SessionState::Completed);
-        assert_eq!(SessionState::Failed, SessionState::Failed);
+        assert_eq!(SessionState::Expired, SessionState::Expired);
+    }
+
+    #[test]
+    fn test_session_state_deserialize_rejects_the_removed_failed_state() {
+        assert!(serde_json::from_str::<SessionState>(r#""Failed""#).is_err());
     }
 
     #[test]

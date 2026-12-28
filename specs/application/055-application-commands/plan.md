@@ -35,8 +35,8 @@ sequenceDiagram
   C->>R: complete_stream_delivery_atomic
   R-->>C: frames, drained events
   C->>P: publish_batch(events)
-  C->>D: train_if_ready(payload) per frame
   C-->>H: frames
+  C-)D: train_if_ready(payload) per frame, in a detached task
 ```
 
 ## Design decisions

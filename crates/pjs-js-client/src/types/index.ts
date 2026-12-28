@@ -367,10 +367,22 @@ export enum PJSErrorType {
   ServerShutdown = 'SERVER_SHUTDOWN'
 }
 
+// In the global symbol registry because the CommonJS and ESM bundles each declare their own `PJSError`.
+const PJS_ERROR_BRAND = Symbol.for('pjs.PJSError');
+
 /**
- * PJS error with additional context
+ * PJS error with additional context.
+ *
+ * `instanceof PJSError` also recognizes errors thrown by another copy of this
+ * package, such as the one `require` loads next to the one `import` loads.
  */
 export class PJSError extends Error {
+  /** Matches by brand for `PJSError` itself and by prototype chain for subclasses. */
+  static [Symbol.hasInstance](value: unknown): boolean {
+    if (this !== PJSError) return Function.prototype[Symbol.hasInstance].call(this, value);
+    return typeof value === 'object' && value !== null && PJS_ERROR_BRAND in value;
+  }
+
   constructor(
     public type: PJSErrorType,
     message: string,
@@ -381,6 +393,8 @@ export class PJSError extends Error {
     this.name = 'PJSError';
   }
 }
+
+Object.defineProperty(PJSError.prototype, PJS_ERROR_BRAND, { value: true });
 
 // Advanced Types
 

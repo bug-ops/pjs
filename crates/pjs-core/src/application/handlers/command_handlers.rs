@@ -43,6 +43,9 @@ where
     frame_store: Arc<F>,
     /// Bounds the source documents traversed on the blocking pool.
     document_permits: Arc<Semaphore>,
+    /// Bounds the batches training dictionaries in the background.
+    #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+    training_permits: Arc<Semaphore>,
 }
 
 impl<R, P, F> std::fmt::Debug for SessionCommandHandler<R, P, F>
@@ -70,6 +73,8 @@ where
             dictionary_store: self.dictionary_store.clone(),
             frame_store: self.frame_store.clone(),
             document_permits: self.document_permits.clone(),
+            #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+            training_permits: self.training_permits.clone(),
         }
     }
 }
@@ -96,6 +101,8 @@ where
             dictionary_store,
             frame_store,
             document_permits: offload::default_permits(),
+            #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+            training_permits: offload::default_permits(),
         }
     }
 
@@ -109,6 +116,46 @@ where
     ) -> T {
         let large = offload::are_frames_large(&frames);
         offload::run_bounded(&self.document_permits, large, move || encode(frames)).await
+    }
+
+    /// Train the session dictionary on `frames` in a task of its own, so that
+    /// the response of a committed delivery does not wait for it.
+    ///
+    /// With every training permit taken the batch is skipped, which bounds
+    /// both the tasks and the frames they hold.
+    #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+    fn spawn_training(&self, session_id: SessionId, frames: &[Frame]) {
+        if !self.dictionary_store.wants_samples(session_id) {
+            return;
+        }
+        let Ok(permit) = Arc::clone(&self.training_permits).try_acquire_owned() else {
+            tracing::debug!(%session_id, "dictionary training skipped: no free permit");
+            return;
+        };
+        let handler = self.clone();
+        let frames = frames.to_vec();
+        let training = async move {
+            handler.train_from_frames(session_id, &frames).await;
+            // The response may be gone, leaving these as the last handles.
+            let large = offload::are_frames_large(&frames);
+            offload::run_bounded(&handler.document_permits, large, move || drop(frames)).await;
+            handler.evict_dictionary_if_ended(session_id).await;
+            drop(permit);
+        };
+        tokio::spawn(training.in_current_span());
+    }
+
+    /// A session may end while its training runs, after its dictionary was
+    /// already evicted: evict what the training has stored since.
+    #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+    async fn evict_dictionary_if_ended(&self, session_id: SessionId) {
+        match self.repository.find_session(session_id).await {
+            Ok(Some(session)) if session.is_active() => {}
+            Ok(_) => self.evict_dictionary(session_id).await,
+            Err(error) => {
+                tracing::warn!(%session_id, %error, "failed to look up a trained session");
+            }
+        }
     }
 
     /// Feed accepted frame payloads into the per-session training corpus for
@@ -278,7 +325,7 @@ where
         // Feed accepted frame payloads into the per-session training corpus
         // so the dictionary endpoint becomes reachable end-to-end.
         #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
-        self.train_from_frames(session_id, &frames).await;
+        self.spawn_training(session_id, &frames);
 
         Ok(frames)
     }
@@ -634,6 +681,11 @@ where
 /// the returned future; handling therefore needs a Tokio runtime and fails with
 /// [`ApplicationError::Logic`] without one. While a delivery is in flight, a
 /// second one for the same stream is a conflict.
+///
+/// With the `compression` feature the frames also train the session dictionary,
+/// in a further task the response does not wait for: the dictionary can appear
+/// after the frames are returned, and a batch is skipped while too many are
+/// already training.
 impl<R, P, F> CommandHandlerGat<GenerateFramesCommand> for SessionCommandHandler<R, P, F>
 where
     R: StreamRepositoryGat + Send + Sync,
@@ -1744,6 +1796,171 @@ mod tests {
             fn evict_session<'a>(&'a self, session_id: SessionId) -> DictionaryFuture<'a, ()> {
                 self.inner.evict_session(session_id)
             }
+        }
+
+        /// Holds every training step until `release` hands out a permit.
+        struct GatedStore {
+            release: Semaphore,
+            started: AtomicUsize,
+            finished: AtomicUsize,
+            evicted: AtomicUsize,
+        }
+
+        impl DictionaryStore for GatedStore {
+            fn get_dictionary<'a>(
+                &'a self,
+                _: SessionId,
+            ) -> DictionaryFuture<'a, Option<Arc<TrainedDictionary>>> {
+                Box::pin(async { Ok(None) })
+            }
+
+            fn train_if_ready<'a>(&'a self, _: SessionId, _: Vec<u8>) -> DictionaryFuture<'a, ()> {
+                Box::pin(async {
+                    self.started.fetch_add(1, Ordering::SeqCst);
+                    self.release.acquire().await.unwrap().forget();
+                    self.finished.fetch_add(1, Ordering::SeqCst);
+                    Ok(())
+                })
+            }
+
+            fn wants_samples(&self, _: SessionId) -> bool {
+                true
+            }
+
+            fn evict_session<'a>(&'a self, _: SessionId) -> DictionaryFuture<'a, ()> {
+                self.evicted.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        type GatedHandler =
+            SessionCommandHandler<MockRepository, NoopEventPublisher, InMemoryFrameStore>;
+
+        fn gated_handler() -> (GatedHandler, Arc<GatedStore>) {
+            let store = Arc::new(GatedStore {
+                release: Semaphore::new(0),
+                started: AtomicUsize::new(0),
+                finished: AtomicUsize::new(0),
+                evicted: AtomicUsize::new(0),
+            });
+            let handler = SessionCommandHandler::new(
+                Arc::new(MockRepository::new()),
+                Arc::new(NoopEventPublisher),
+                store.clone(),
+                Arc::new(InMemoryFrameStore::new()),
+            );
+            (handler, store)
+        }
+
+        /// Generates the frames of a new stream; the training stays gated.
+        async fn generate(handler: &GatedHandler) -> (SessionId, usize) {
+            let session_id = handler
+                .handle(CreateSessionCommand {
+                    owner: Default::default(),
+                    config: SessionConfig::default(),
+                    client: ClientInfo::default(),
+                })
+                .await
+                .unwrap();
+            let stream_id = handler
+                .handle(CreateStreamCommand {
+                    session_id: session_id.into(),
+                    source_data: serde_json::json!({"a": 1, "b": 2}).into(),
+                    config: None,
+                })
+                .await
+                .unwrap();
+            handler
+                .handle(StartStreamCommand {
+                    session_id: session_id.into(),
+                    stream_id: stream_id.into(),
+                })
+                .await
+                .unwrap();
+            let generated = handler.handle(GenerateFramesCommand {
+                session_id: session_id.into(),
+                stream_id: stream_id.into(),
+                priority_threshold: crate::application::dto::PriorityDto::new(1).unwrap(),
+                max_frames: std::num::NonZeroUsize::new(8).unwrap(),
+            });
+            let frames = tokio::time::timeout(Duration::from_secs(5), generated)
+                .await
+                .expect("the response does not wait for training")
+                .unwrap();
+            (session_id, frames.len())
+        }
+
+        async fn eventually(condition: impl Fn() -> bool) {
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while !condition() {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("condition is reached");
+        }
+
+        /// Regression test for #1040.
+        #[tokio::test]
+        async fn test_generate_frames_does_not_wait_for_training() {
+            let (handler, store) = gated_handler();
+            let idle = handler.training_permits.available_permits();
+
+            let (_, frames) = generate(&handler).await;
+
+            assert_eq!(store.finished.load(Ordering::SeqCst), 0);
+            store.release.add_permits(frames);
+            // The permit is returned after the task has decided on eviction.
+            eventually(|| handler.training_permits.available_permits() == idle).await;
+            assert_eq!(store.finished.load(Ordering::SeqCst), frames);
+            assert_eq!(store.evicted.load(Ordering::SeqCst), 0);
+        }
+
+        #[derive(Debug, Clone, Copy)]
+        enum Ended {
+            Closed,
+            Removed,
+        }
+
+        #[tokio::test]
+        async fn test_training_that_outlives_its_session_evicts_the_dictionary_again() {
+            for ended in [Ended::Closed, Ended::Removed] {
+                let (handler, store) = gated_handler();
+                let (session_id, frames) = generate(&handler).await;
+                eventually(|| store.started.load(Ordering::SeqCst) == 1).await;
+
+                handler
+                    .handle(CloseSessionCommand {
+                        session_id: session_id.into(),
+                    })
+                    .await
+                    .unwrap();
+                assert_eq!(store.evicted.load(Ordering::SeqCst), 1);
+                if matches!(ended, Ended::Removed) {
+                    let repository = &handler.repository;
+                    repository
+                        .evict_ended_sessions(Duration::ZERO)
+                        .await
+                        .unwrap();
+                    assert!(repository.find_session(session_id).await.unwrap().is_none());
+                }
+                store.release.add_permits(frames);
+
+                eventually(|| store.evicted.load(Ordering::SeqCst) == 2).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn test_training_is_skipped_without_a_free_permit() {
+            let (mut handler, store) = gated_handler();
+            handler.training_permits = Arc::new(Semaphore::new(0));
+
+            generate(&handler).await;
+            for _ in 0..100 {
+                tokio::task::yield_now().await;
+            }
+
+            assert_eq!(store.started.load(Ordering::SeqCst), 0);
         }
 
         fn make_patch_frame(stream_id: StreamId, sequence: u64, n: usize) -> Frame {

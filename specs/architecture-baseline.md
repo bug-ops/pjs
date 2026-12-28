@@ -106,7 +106,7 @@ All `Stream` fields are private. `StreamMap::get_mut` is `pub` and can in princi
 **Status:** Compliant (previously Partial). Root: `StreamSession` in `crates/pjs-core/src/domain/aggregates/stream_session.rs`.
 
 - All fields private; children held in `streams: StreamMap`; `pending_events: VecDeque<DomainEvent>`; injectable `TimeProvider` (`with_time_provider`, port `TimeProvider` in `domain/ports/mod.rs`).
-- Invariants enforced in the root: `create_stream` checks `is_active()` and `SessionConfig::max_concurrent_streams`; `activate`, `close` enforce the session state machine `Initializing -> Active -> Closing -> Completed | Failed`; `SessionStats` updated inside aggregate methods.
+- Invariants enforced in the root: `create_stream` checks `is_active()` and `SessionConfig::max_concurrent_streams`; `activate`, `close` enforce the session state machine `Initializing -> Active -> Closing -> Completed`; `SessionStats` updated inside aggregate methods.
 - Child mutation goes through the root: `update_stream_config`, `create_stream_with_config`, `claim_delivery`, `complete_delivery`, `abandon_delivery`, `start_stream`, `cancel_stream`. Each bumps `updated_at` and raises events.
 - Reads: `streams() -> &StreamMap`, `stream(id) -> Option<&Stream>`. The former `get_stream_mut` was removed (#259).
 - Events are raised only via private `add_event`, drained by `take_events()`.
@@ -232,7 +232,7 @@ Other enforced patterns: sealed `PartialJsonParser` (`parser/partial.rs`, featur
 6. Depth/size bounds: `SecurityConfig` (`config/security.rs`, `MAX_SAFE_JSON_DEPTH` ceiling), schema/DTO recursion guards, `serve_with_limits` connection limits (`infrastructure/http/serve.rs`), WebSocket origin allow-list and rate limits (`infrastructure/websocket/security.rs`).
 7. CORS origins validated at router build time (`build_cors_layer` returns `PjsError::HttpError`).
 
-`ZeroCopyParser` enforces the array, object-key and string limits (#613) and `ConnectionLimits.max_header_bytes` caps request headers (#618); several other `SecurityConfig` fields remain unread.
+`ZeroCopyParser` enforces the array, object-key and string limits (#613) and `ConnectionLimits.max_header_bytes` caps request headers (#618); the unenforced `SecurityConfig` fields were removed (#821, #1026, #1035).
 
 **Rule:** untrusted decoding goes through a budget gate; structured inputs fail at type construction; credential comparison is constant-time; document the threat model in the module doc.
 

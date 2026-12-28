@@ -10,9 +10,11 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
-use std::io::Write;
+#[path = "common/log_buffer.rs"]
+mod log_buffer;
+
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
@@ -21,6 +23,7 @@ use tokio::net::TcpListener;
 use tokio::time::timeout;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 
+use log_buffer::{LogBuffer, capture_logs};
 use pjson_rs::domain::SessionId;
 use pjson_rs::infrastructure::websocket::{
     AxumWebSocketTransport, server::create_websocket_router,
@@ -234,37 +237,8 @@ async fn test_many_sequential_streams_on_one_connection_all_succeed() {
     }
 }
 
-#[derive(Clone, Default)]
-struct LogBuffer(Arc<Mutex<Vec<u8>>>);
-
-impl Write for LogBuffer {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().expect("log lock").extend_from_slice(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn capture_logs(max_level: tracing::Level) -> (LogBuffer, tracing::subscriber::DefaultGuard) {
-    let buffer = LogBuffer::default();
-    let writer = buffer.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(max_level)
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    (buffer, tracing::subscriber::set_default(subscriber))
-}
-
 fn longest_line(buffer: &LogBuffer) -> usize {
-    let bytes = buffer.0.lock().expect("log lock").clone();
-    String::from_utf8_lossy(&bytes)
-        .lines()
-        .map(str::len)
-        .max()
-        .unwrap_or(0)
+    buffer.text().lines().map(str::len).max().unwrap_or(0)
 }
 
 #[tokio::test]

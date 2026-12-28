@@ -119,7 +119,7 @@ When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_stream
 
 ### FR-006 Query parameter validation
 
-`state`, `sort_by`, `sort_order` on `/pjs/sessions/search` are taken as raw strings and parsed inside the handler so that failures use the JSON error envelope instead of axum's plain-text `Query` rejection. Accepted values: `state` in `Initializing|Active|Closing|Completed|Failed|Expired` (case-sensitive); `sort_by` in `created_at|updated_at|stream_count|total_bytes`; `sort_order` in `asc|ascending|desc|descending`. Empty strings are rejected. Absent parameters mean "no filter / default order". Path ids are parsed to `SessionId`/`StreamId`; failures give `InvalidSessionId`/`InvalidStreamId` (400).
+`state`, `sort_by`, `sort_order` on `/pjs/sessions/search` are taken as raw strings and parsed inside the handler so that failures use the JSON error envelope instead of axum's plain-text `Query` rejection. Accepted values: `state` in `Initializing|Active|Closing|Completed|Expired` (case-sensitive); `sort_by` in `created_at|updated_at|stream_count|total_bytes`; `sort_order` in `asc|ascending|desc|descending`. Empty strings are rejected. Absent parameters mean "no filter / default order". Path ids are parsed to `SessionId`/`StreamId`; failures give `InvalidSessionId`/`InvalidStreamId` (400).
 
 ### FR-007 Error envelope and status mapping
 

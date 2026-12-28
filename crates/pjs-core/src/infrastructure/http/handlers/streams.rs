@@ -232,7 +232,7 @@ pub(crate) async fn get_stream_frames<R, P, F>(
     AuthorizedSession(session_id): AuthorizedSession,
     AxumPath((_, stream_id)): AxumPath<(String, String)>,
     Query(params): Query<FrameQueryParams>,
-) -> Result<Json<FramesResponse>, PjsError>
+) -> Result<Response, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
     P: EventPublisherGat + Send + Sync + 'static,
@@ -254,14 +254,26 @@ where
         limit: params.limit,
     };
 
-    let response = <StreamQueryHandler<R, F> as QueryHandlerGat<GetStreamFramesQuery>>::handle(
+    let FramesResponse {
+        frames,
+        total_count,
+    } = <StreamQueryHandler<R, F> as QueryHandlerGat<GetStreamFramesQuery>>::handle(
         &*state.stream_query_handler,
         query,
     )
     .await
     .map_err(PjsError::Application)?;
 
-    Ok(Json(response))
+    Ok(state
+        .command_handler
+        .encode_frames(frames, move |frames| {
+            Json(FramesResponse {
+                frames,
+                total_count,
+            })
+            .into_response()
+        })
+        .await)
 }
 
 /// Stream frames for a stream as an incremental, frame-delimited HTTP response.

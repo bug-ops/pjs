@@ -62,8 +62,8 @@ function emitKeepingListenerError(run: StreamRun, emit: () => void): void {
 /** One `startStream` call whose `PriorityStream` the backend holds. */
 interface StreamRun {
   readonly stream: PriorityStream;
-  /** `start()` borrows the stream, so it must not be freed, until the phase is `returned`. */
-  phase: 'delivering' | 'ending' | 'returned';
+  /** A stop rejects `startStream` only before the run reaches `ending`. */
+  phase: 'delivering' | 'ending';
   /** What `startStream` rejects with: a stop during delivery, or the failure `onError` has emitted. */
   rejection?: PJSError;
 }
@@ -216,10 +216,11 @@ export class WasmBackend extends Transport {
       this.emitError(pjsError);
       throw pjsError;
     } finally {
+      // `start()` borrows the stream, so this is the only place that can free it.
       if (run) {
-        run.phase = 'returned';
-        // Detached by a stop during `start()`, which left freeing to this call.
-        if (this.currentRun !== run) freeStream(run.stream);
+        // No `await` above: a run started by a listener has already finished, so none else is current.
+        this.currentRun = undefined;
+        freeStream(run.stream);
       }
     }
   }
@@ -282,16 +283,12 @@ export class WasmBackend extends Transport {
     }
   }
 
-  /** Detaches the held stream, if any, and frees it unless `start()` still borrows it. */
+  /** Detaches the run in progress, if any; its `startStream` frees the stream. */
   private releaseRun(reason: () => PJSError): boolean {
     const run = this.currentRun;
     if (!run) return false;
     this.currentRun = undefined;
-    if (run.phase === 'delivering') {
-      run.rejection = reason();
-    } else if (run.phase === 'returned') {
-      freeStream(run.stream);
-    }
+    if (run.phase === 'delivering') run.rejection = reason();
     return true;
   }
 

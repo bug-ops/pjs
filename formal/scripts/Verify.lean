@@ -17,9 +17,14 @@ Usage: lean --run Verify.lean REQUEST, with LEAN_PATH unset. REQUEST holds one `
   witness NAME
   scan ROOT      check the axioms of every declaration of the trusted modules under ROOT, and then
                  also of every constant of the export
+  overrides ROOT reject implemented_by and extern on every declaration of the trusted modules
+                 under ROOT: the compiled oracle would not run what the proofs are about
+  allow-override NAME   except this declaration
 Prints `{"name": …, "axioms": […]}` for each theorem and witness. Exit codes: 0 passed, 1 failed.
 -/
 import LeanExport.Parse
+import Lean.Compiler.ExternAttr
+import Lean.Compiler.ImplementedByAttr
 import Lean.Data.Json
 import Lean.Environment
 import Lean.Replay
@@ -41,6 +46,8 @@ structure Request where
   statements : Array (Name × Name) := #[]
   witnesses : Array Name := #[]
   scan : Array Name := #[]
+  overrides : Array Name := #[]
+  allowedOverrides : NameSet := {}
 
 def Request.add (r : Request) (line : String) : IO Request := do
   let fields := line.splitOn " "
@@ -56,6 +63,9 @@ def Request.add (r : Request) (line : String) : IO Request := do
   | ["statement", p, t] => return { r with statements := r.statements.push (p.toName, t.toName) }
   | ["witness", w] => return { r with witnesses := r.witnesses.push w.toName }
   | ["scan", p] => return { r with scan := r.scan.push p.toName }
+  | ["overrides", p] => return { r with overrides := r.overrides.push p.toName }
+  | ["allow-override", n] =>
+    return { r with allowedOverrides := r.allowedOverrides.insert n.toName }
   | _ => throw <| .userError s!"malformed request line: {line}"
 
 def loadTrusted (r : Request) : IO Environment := do
@@ -135,10 +145,47 @@ def scan (base : Environment) (env : Kernel.Environment) (added : List Name) (r 
       unless kernelAxioms.contains ax do
         throw <| .userError s!"{privateToUserName decl} depends on {ax}"
 
+/-- The one override the compiler adds by itself: `T.ctorIdx` of an inductive `T` reads the tag of
+the object, unless `T` has exactly one constructor. Definition and implementation are both compared,
+so that the names alone are no pass. -/
+def isCtorIdxImpl (env : Environment) (name impl : Name) : Bool := Id.run do
+  let .str type "ctorIdx" := name | return false
+  let some (.inductInfo ind) := env.find? type | return false
+  let some definition := env.find? name >>= (·.value?) | return false
+  let some body := env.find? impl >>= (·.value?) | return false
+  let definition := definition.getLambdaBody
+  let body := body.getLambdaBody
+  let args := definition.getAppArgs
+  let major := ind.numParams + 1 + ind.numIndices
+  -- `T.casesOn … x alt₀ …` with alternative `i` returning `i`, implemented by `getObjTagNat x`.
+  return impl == .str name "_impl" && ind.numCtors != 1
+    && definition.getAppFn.isConstOf (mkCasesOnName type)
+    && args.size == major + 1 + ind.numCtors && args[major]? == some (.bvar 0)
+    && (args.extract (major + 1) args.size).zipIdx.all (fun (alt, i) => alt.getLambdaBody == mkRawNatLit i)
+    && body.getAppFn.isConstOf ``getObjTagNat && body.getAppNumArgs == 2 && body.appArg! == .bvar 0
+
+/-- The attribute that makes compiled code run something else than the definition of `name`.
+Read from the environment, so it also finds one that a macro or an elaborator attached. -/
+def overrideOf (env : Environment) (name : Name) : Option String :=
+  if (getExternAttrData? env name).isSome then some "extern"
+  else match Compiler.getImplementedBy? env name with
+    | some impl => if isCtorIdxImpl env name impl then none else some "implemented_by"
+    | none => none
+
+def checkOverrides (base : Environment) (r : Request) : IO Unit := do
+  for module in base.header.moduleNames, data in base.header.moduleData do
+    unless r.overrides.contains module.getRoot do continue
+    for name in data.constNames do
+      let some attr := overrideOf base name | continue
+      let user := privateToUserName name
+      unless r.allowedOverrides.contains user do
+        throw <| .userError s!"{user} uses {attr} without an exception in trace.yaml"
+
 def main (args : List String) : IO Unit := do
   let [file] := args | throw <| .userError "usage: lean --run Verify.lean REQUEST"
   let r ← (← IO.FS.lines file).foldlM Request.add {}
   let base ← loadTrusted r
+  checkOverrides base r
   let exported ← readExport r.exportFile
   let added := exported.constMap.toList.filter fun (name, _) => (base.find? name).isNone
   let env ← try base.toKernelEnv.replay (.ofList added)

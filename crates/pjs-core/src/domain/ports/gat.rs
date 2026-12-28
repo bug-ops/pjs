@@ -110,6 +110,9 @@ gat_port! {
         /// `StreamSession::cancel_stream` instead. Returns
         /// `DomainError::SessionNotFound` if `session_id` does not exist, or
         /// whatever error `StreamSession::cancel_stream` returns.
+        ///
+        /// An implementation may await after committing, so a caller that
+        /// needs the events must drive the future to completion.
         async fn cancel_stream_atomic(
             &self,
             session_id: SessionId,
@@ -172,6 +175,9 @@ gat_port! {
         /// `StreamSession::close` instead. Returns
         /// `DomainError::SessionNotFound` if `session_id` does not exist, or
         /// whatever error `StreamSession::close` returns.
+        ///
+        /// An implementation may await after committing, so a caller that
+        /// needs the events must drive the future to completion.
         async fn close_session_atomic(
             &self,
             session_id: SessionId
@@ -184,6 +190,9 @@ gat_port! {
         /// [`StreamSession::is_evictable`] atomically with the removal, so
         /// that a session with a delivery in flight stays. The caller deletes
         /// what other stores hold for the reported sessions.
+        ///
+        /// An implementation may await after removing, so a caller that needs
+        /// the report must drive the future to completion.
         async fn evict_ended_sessions(
             &self,
             grace: std::time::Duration

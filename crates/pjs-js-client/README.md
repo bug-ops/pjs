@@ -376,6 +376,8 @@ Server requirements (Rust side):
   `dist/index.mjs` (was `dist/index.esm.js`). Import from `@pjson/node`.
 - Node ESM `import` loads the ESM bundle, which has no default export: use
   named imports.
+- `require` and `import` load separate copies of the package. `instanceof
+  PJSError` works across them; `instanceof` with other classes does not.
 
 ### Server-Sent Events
 

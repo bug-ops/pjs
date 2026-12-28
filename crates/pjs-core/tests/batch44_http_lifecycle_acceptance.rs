@@ -398,6 +398,24 @@ async fn test_expired_session_reports_expired_and_refuses_data_operations() {
     assert_eq!(status, StatusCode::NO_CONTENT, "close");
 }
 
+// #1034
+#[tokio::test]
+async fn test_search_by_the_removed_failed_state_answers_400() {
+    let api = Api::new();
+
+    let (status, body) = api
+        .call("GET", "/pjs/sessions/search?state=Failed", None)
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(
+        body["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("Invalid session state: Failed")),
+        "{body}"
+    );
+}
+
 // #855
 #[tokio::test]
 async fn test_store_that_wants_no_samples_is_never_trained() {

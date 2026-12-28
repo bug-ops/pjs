@@ -2,11 +2,11 @@
  * @jest-environment node
  *
  * Regression tests for #879 against the packed tarball, so `package.json`
- * `files` and entry points are covered, not only the rollup output.
+ * `files`, entry points and published types are covered, not only the rollup output.
  */
 
 import { afterAll, beforeAll, describe, expect, test } from '@jest/globals';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -95,6 +95,64 @@ process.stdout.write(JSON.stringify([
 
   test('files outside the map cannot be imported', () => {
     expect(() => run('deep.cjs', `require('@pjs/client/dist/index.js');`)).toThrow('ERR_PACKAGE_PATH_NOT_EXPORTED');
+  });
+});
+
+const TYPED_CONSUMER = `
+import { createPJSClient, PJSClient, PJSError, PJSErrorType, TransportType } from '@pjs/client';
+
+export const client: PJSClient = createPJSClient({ baseUrl: 'http://localhost', transport: TransportType.HTTP });
+// @ts-expect-error -- unused, and so an error, if the package resolves to \`any\`
+export const misused = new PJSClient(42);
+export const typeOf = (error: unknown): PJSErrorType | undefined => (error instanceof PJSError ? error.type : undefined);
+`;
+
+describe('published types (#1043)', () => {
+  test.each([
+    ['nodenext, from an ES module', 'consumer.mts', 'nodenext', 'nodenext'],
+    ['nodenext, from a CommonJS module', 'consumer.cts', 'nodenext', 'nodenext'],
+    ['bundler', 'consumer.ts', 'esnext', 'bundler']
+  ])('type-check a consumer with %s resolution', (_, file, module, moduleResolution) => {
+    writeFileSync(join(consumerDir, file), TYPED_CONSUMER);
+    const { status, stdout } = spawnSync(
+      process.execPath,
+      [
+        join(packageDir, 'node_modules/typescript/bin/tsc'),
+        ...['--noEmit', '--strict', '--skipLibCheck', 'false', '--target', 'es2022', '--lib', 'es2022,dom'],
+        ...['--module', module, '--moduleResolution', moduleResolution, file]
+      ],
+      { cwd: consumerDir, encoding: 'utf8' }
+    );
+
+    expect({ status, stdout }).toEqual({ status: 0, stdout: '' });
+  }, 60_000);
+});
+
+describe('both bundles in one process (#1042)', () => {
+  test('an error from either one is an instance of the PJSError of both', () => {
+    const printed = run(
+      'dual.cjs',
+      `const cjs = require('@pjs/client');
+import('@pjs/client').then((esm) => {
+  class Own extends cjs.PJSError {}
+  const fromCjs = new cjs.PJSError(cjs.PJSErrorType.StreamError, 'x');
+  const fromEsm = new esm.PJSError(esm.PJSErrorType.StreamError, 'x');
+  process.stdout.write(JSON.stringify({
+    separateCopies: cjs.PJSError !== esm.PJSError,
+    recognized: [fromCjs instanceof esm.PJSError, fromEsm instanceof cjs.PJSError, new Own('STREAM_ERROR', 'x') instanceof esm.PJSError],
+    rejected: [new Error('x'), { type: 'STREAM_ERROR' }, null, 'x'].map((value) => value instanceof esm.PJSError),
+    subclass: [fromCjs instanceof Own, fromEsm instanceof Own, new Own('STREAM_ERROR', 'x') instanceof Own]
+  }));
+});
+`
+    );
+
+    expect(JSON.parse(printed)).toEqual({
+      separateCopies: true,
+      recognized: [true, true, true],
+      rejected: [false, false, false, false],
+      subclass: [false, false, true]
+    });
   });
 });
 

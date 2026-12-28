@@ -12,9 +12,6 @@ pub struct SecurityConfig {
 
     /// Buffer management limits
     pub buffers: BufferLimits,
-
-    /// Network and connection limits
-    pub network: NetworkLimits,
 }
 
 /// Hard ceiling on [`JsonLimits::max_depth`], enforced by [`SecurityConfig::validate`].
@@ -122,16 +119,6 @@ pub struct BufferLimits {
     pub max_buffers_per_bucket: usize,
 }
 
-/// Network and connection security limits
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct NetworkLimits {
-    /// Connection timeout in seconds
-    pub connection_timeout_secs: u64,
-
-    /// Maximum payload size for HTTP requests
-    pub max_http_payload_size: usize,
-}
-
 impl Default for JsonLimits {
     fn default() -> Self {
         Self {
@@ -155,15 +142,6 @@ impl Default for BufferLimits {
     }
 }
 
-impl Default for NetworkLimits {
-    fn default() -> Self {
-        Self {
-            connection_timeout_secs: 30,
-            max_http_payload_size: 50 * 1024 * 1024, // 50MB
-        }
-    }
-}
-
 impl SecurityConfig {
     /// Validate all security configuration values.
     ///
@@ -172,7 +150,7 @@ impl SecurityConfig {
     ///
     /// # Errors
     ///
-    /// Returns [`ConfigError::MustBePositive`] when any limit, count or timeout is zero.
+    /// Returns [`ConfigError::MustBePositive`] when any limit, count or TTL is zero.
     /// Returns [`ConfigError::InconsistentBounds`] when `max_depth` exceeds
     /// [`MAX_SAFE_JSON_DEPTH`] or `buffers.max_buffer_size` exceeds
     /// `buffers.max_total_memory`.
@@ -221,11 +199,6 @@ impl SecurityConfig {
             self.buffers.max_total_memory
         );
         must_be_positive!(
-            "security.network",
-            "max_http_payload_size",
-            self.network.max_http_payload_size
-        );
-        must_be_positive!(
             "security.json",
             "max_object_keys",
             self.json.max_object_keys
@@ -244,11 +217,6 @@ impl SecurityConfig {
             "security.buffers",
             "max_buffers_per_bucket",
             self.buffers.max_buffers_per_bucket
-        );
-        must_be_positive!(
-            "security.network",
-            "connection_timeout_secs",
-            self.network.connection_timeout_secs
         );
 
         if self.buffers.max_buffer_size > self.buffers.max_total_memory {
@@ -277,10 +245,6 @@ impl SecurityConfig {
                 buffer_ttl_secs: 600,                     // 10 minutes
                 max_buffers_per_bucket: 200,
             },
-            network: NetworkLimits {
-                connection_timeout_secs: 60,
-                max_http_payload_size: 200 * 1024 * 1024, // 200MB
-            },
         }
     }
 
@@ -299,10 +263,6 @@ impl SecurityConfig {
                 max_total_memory: 50 * 1024 * 1024, // 50MB
                 buffer_ttl_secs: 60,                // 1 minute
                 max_buffers_per_bucket: 10,
-            },
-            network: NetworkLimits {
-                connection_timeout_secs: 15,
-                max_http_payload_size: 5 * 1024 * 1024, // 5MB
             },
         }
     }
@@ -323,21 +283,12 @@ impl SecurityConfig {
                 buffer_ttl_secs: 120,                // 2 minutes
                 max_buffers_per_bucket: 25,
             },
-            network: NetworkLimits {
-                connection_timeout_secs: 30,
-                max_http_payload_size: 25 * 1024 * 1024, // 25MB
-            },
         }
     }
 
     /// Get buffer TTL as Duration
     pub fn buffer_ttl(&self) -> Duration {
         Duration::from_secs(self.buffers.buffer_ttl_secs)
-    }
-
-    /// Get connection timeout as Duration
-    pub fn connection_timeout(&self) -> Duration {
-        Duration::from_secs(self.network.connection_timeout_secs)
     }
 }
 
@@ -354,7 +305,6 @@ mod tests {
         // Test reasonable defaults
         assert!(config.json.max_input_size > 0);
         assert!(config.buffers.max_buffer_size > 0);
-        assert!(config.network.max_http_payload_size > 0);
     }
 
     #[test]
@@ -362,6 +312,17 @@ mod tests {
         SecurityConfig::default()
             .validate()
             .expect("SecurityConfig::default() must be valid");
+    }
+
+    #[test]
+    fn test_config_with_removed_network_section_still_loads() {
+        let mut value = serde_json::to_value(SecurityConfig::default()).unwrap();
+        value["network"] = serde_json::json!({
+            "connection_timeout_secs": 30,
+            "max_http_payload_size": 1,
+        });
+
+        serde_json::from_value::<SecurityConfig>(value).expect("unknown section is ignored");
     }
 
     #[test]
@@ -428,10 +389,15 @@ mod tests {
         let config = SecurityConfig::high_throughput();
         let default = SecurityConfig::default();
 
-        // High throughput should have higher limits
-        assert!(config.json.max_input_size >= default.json.max_input_size);
-        assert!(config.buffers.max_total_memory >= default.buffers.max_total_memory);
-        assert!(config.network.max_http_payload_size >= default.network.max_http_payload_size);
+        assert!(config.json.max_input_size > default.json.max_input_size);
+        assert!(config.json.max_depth > default.json.max_depth);
+        assert!(config.json.max_object_keys > default.json.max_object_keys);
+        assert!(config.json.max_array_length > default.json.max_array_length);
+        assert!(config.json.max_string_length > default.json.max_string_length);
+        assert!(config.buffers.max_buffer_size > default.buffers.max_buffer_size);
+        assert!(config.buffers.max_total_memory > default.buffers.max_total_memory);
+        assert!(config.buffers.buffer_ttl_secs > default.buffers.buffer_ttl_secs);
+        assert!(config.buffers.max_buffers_per_bucket > default.buffers.max_buffers_per_bucket);
     }
 
     #[test]
@@ -450,7 +416,6 @@ mod tests {
         let config = SecurityConfig::default();
 
         assert!(config.buffer_ttl().as_secs() > 0);
-        assert!(config.connection_timeout().as_secs() > 0);
     }
 
     #[test]
