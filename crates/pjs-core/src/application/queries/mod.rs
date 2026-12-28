@@ -1,16 +1,12 @@
 //! Queries - Read operations that don't change system state
 
-use crate::application::dto::{PriorityDto, SessionIdDto, StreamIdDto};
-use crate::domain::aggregates::stream_session::{
-    serialize_all_without_owner, serialize_without_owner,
+use crate::application::dto::{
+    PriorityDto, SessionIdDto, SessionSummary, StreamIdDto, StreamSummary,
 };
 use crate::domain::{
     SessionState,
-    aggregates::{
-        StreamSession,
-        stream_session::{SessionHealth, SessionStats},
-    },
-    entities::{Frame, Stream},
+    aggregates::stream_session::{SessionHealth, SessionStats},
+    entities::Frame,
     principal::Principal,
 };
 use jiff::Timestamp;
@@ -151,8 +147,7 @@ pub use crate::domain::ports::SessionSortField;
 
 /// Response for session queries.
 ///
-/// Serialize only: the encoding omits the session's owner, so decoding it could
-/// only invent one.
+/// Serialize only: it is a one-way view of the session.
 ///
 /// ```compile_fail
 /// fn decodable<T: serde::de::DeserializeOwned>() {}
@@ -160,9 +155,10 @@ pub use crate::domain::ports::SessionSortField;
 /// ```
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionResponse {
-    /// The retrieved session aggregate; its owner is not serialized.
-    #[serde(serialize_with = "serialize_without_owner")]
-    pub session: StreamSession,
+    /// Summary of the retrieved session.
+    pub session: SessionSummary,
+    /// Identifiers of the streams the session retains, in no particular order.
+    pub stream_ids: Vec<StreamIdDto>,
 }
 
 /// Response for multiple sessions queries.
@@ -175,9 +171,8 @@ pub struct SessionResponse {
 /// ```
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionsResponse {
-    /// Sessions returned in this page; their owners are not serialized.
-    #[serde(serialize_with = "serialize_all_without_owner")]
-    pub sessions: Vec<StreamSession>,
+    /// Summaries of the sessions in this page.
+    pub sessions: Vec<SessionSummary>,
     /// Total number of sessions matching the query, ignoring pagination.
     pub total_count: usize,
     /// Whether more sessions exist beyond this page.
@@ -187,8 +182,8 @@ pub struct SessionsResponse {
 /// Response for stream queries
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamResponse {
-    /// The retrieved stream entity.
-    pub stream: Stream,
+    /// Summary of the retrieved stream.
+    pub stream: StreamSummary,
 }
 
 /// Response for frame queries

@@ -76,6 +76,15 @@ pub const DEFAULT_MAX_SESSIONS: NonZeroUsize = NonZeroUsize::new(10_000).unwrap(
 /// [`StreamSession::retained_bytes`](crate::domain::aggregates::StreamSession::retained_bytes).
 pub const MAX_SESSION_RETAINED_BYTES: usize = 256 * 1024 * 1024;
 
+/// Most bytes the patches of one stream may take in JSON beside their values,
+/// estimated as
+/// [`SourceDocument::encoded_patch_overhead`](crate::domain::entities::SourceDocument::encoded_patch_overhead).
+///
+/// A patch carries its whole path, so keys above many values are sent once per
+/// value: without this bound a delivery could be thousands of times its
+/// document.
+pub const MAX_STREAM_PATCH_OVERHEAD_BYTES: usize = 64 * 1024 * 1024;
+
 /// Most bytes the streams of all sessions of a repository may retain, unless
 /// configured otherwise.
 pub const DEFAULT_MAX_RETAINED_BYTES: NonZeroUsize = NonZeroUsize::new(1024 * 1024 * 1024).unwrap();

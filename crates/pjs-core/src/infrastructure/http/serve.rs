@@ -680,7 +680,7 @@ async fn end_streams_on_shutdown(
 ///   unspecified address and other zero-prefix addresses. Reachable only
 ///   locally, so this is lower stakes than the IPv4-mapped case, but kept
 ///   explicit rather than left as an incidental collision.
-fn accept_rate_limit_key(ip: IpAddr) -> IpAddr {
+pub(crate) fn accept_rate_limit_key(ip: IpAddr) -> IpAddr {
     match ip {
         IpAddr::V4(_) => ip,
         IpAddr::V6(v6) => {

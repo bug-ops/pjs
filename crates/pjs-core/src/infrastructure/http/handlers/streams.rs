@@ -5,12 +5,12 @@ use axum::{
     body::{Body, Bytes},
     extract::{FromRequest, Path as AxumPath, Query, Request, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::Response,
 };
-use futures::stream;
 use serde::de::IgnoredAny;
+use sonic_rs::writer::BufferedWriter;
 
-use std::{num::NonZeroUsize, sync::Arc};
+use std::{fmt::Display, num::NonZeroUsize};
 
 use crate::{
     application::ApplicationError,
@@ -32,14 +32,44 @@ use crate::{
             FrameQueryParams, GenerateFramesRequest, GenerateFramesResponse, PjsAppState, PjsError,
             StartStreamRequest, parse_stream_id,
         },
-        extract::AuthorizedSession,
+        extract::{AuthorizedSession, Client},
         headers,
-        streaming::{
-            BatchFrameStream, StreamFormat, create_streaming_response,
-            create_streaming_response_with_content_type, format_batch_owned,
-        },
+        request_budget::Budgeted,
+        response_budget::{EncodedBody, RESPONSE_REFUSED, SegmentWriter},
+        streaming::{StreamFormat, frame_page_response, write_frames},
     },
 };
+
+/// The delivery of generated frames is committed before they are encoded.
+const GENERATED_FRAMES_REFUSED: &str = "the responses being sent are at their byte limit; \
+     the frames are generated, read them with GET .../frames";
+
+/// Encodes a body of `frames` under the response budget of the state, or fails
+/// with `refused` when it has no room.
+async fn encode_body<R, P, F, E>(
+    state: &PjsAppState<R, P, F>,
+    client: Client,
+    frames: Vec<Frame>,
+    refused: &'static str,
+    write: impl FnOnce(Vec<Frame>, &mut SegmentWriter) -> Result<(), E> + Send + 'static,
+) -> Result<EncodedBody, PjsError>
+where
+    R: StreamRepositoryGat + Send + Sync + 'static,
+    P: EventPublisherGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
+    E: Display + Send + 'static,
+{
+    let budget = state.response_budget.for_client(client);
+    state
+        .command_handler
+        .encode_frames(frames, move |frames| {
+            let mut writer = budget.writer();
+            let written = write(frames, &mut writer);
+            writer.finish(written)
+        })
+        .await
+        .map_err(|error| error.into_pjs_error(refused))
+}
 
 /// A body the [`Json`] extractor would accept, not decoded yet.
 pub(crate) struct EncodedJson(Bytes);
@@ -60,7 +90,7 @@ impl<S: Send + Sync> FromRequest<S> for EncodedJson {
 pub(crate) async fn create_stream<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     AuthorizedSession(session_id): AuthorizedSession,
-    request: Result<EncodedJson, JsonRejection>,
+    Budgeted(request): Budgeted<Result<EncodedJson, JsonRejection>>,
 ) -> Result<Json<serde_json::Value>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
@@ -126,8 +156,9 @@ where
 pub(crate) async fn generate_frames<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     AuthorizedSession(session_id): AuthorizedSession,
+    client: Client,
     AxumPath((_, stream_id)): AxumPath<(String, String)>,
-    request: Result<Option<Json<GenerateFramesRequest>>, JsonRejection>,
+    Budgeted(request): Budgeted<Result<Option<Json<GenerateFramesRequest>>, JsonRejection>>,
 ) -> Result<Response, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
@@ -160,17 +191,22 @@ where
         .await
         .map_err(PjsError::Application)?;
 
-    Ok(state
-        .command_handler
-        .encode_frames(frames, |frames| {
+    let body = encode_body(
+        &state,
+        client,
+        frames,
+        GENERATED_FRAMES_REFUSED,
+        |frames, writer| {
             let frame_count = frames.len();
-            Json(GenerateFramesResponse {
+            let response = GenerateFramesResponse {
                 frames,
                 frame_count,
-            })
-            .into_response()
-        })
-        .await)
+            };
+            serde_json::to_writer(writer, &response)
+        },
+    )
+    .await?;
+    Ok(body.into_json_response())
 }
 
 /// Cancel an active stream, releasing its slot in the session.
@@ -230,6 +266,7 @@ where
 pub(crate) async fn get_stream_frames<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     AuthorizedSession(session_id): AuthorizedSession,
+    client: Client,
     AxumPath((_, stream_id)): AxumPath<(String, String)>,
     Query(params): Query<FrameQueryParams>,
 ) -> Result<Response, PjsError>
@@ -264,16 +301,21 @@ where
     .await
     .map_err(PjsError::Application)?;
 
-    Ok(state
-        .command_handler
-        .encode_frames(frames, move |frames| {
-            Json(FramesResponse {
+    let body = encode_body(
+        &state,
+        client,
+        frames,
+        RESPONSE_REFUSED,
+        move |frames, writer| {
+            let response = FramesResponse {
                 frames,
                 total_count,
-            })
-            .into_response()
-        })
-        .await)
+            };
+            serde_json::to_writer(writer, &response)
+        },
+    )
+    .await?;
+    Ok(body.into_json_response())
 }
 
 /// Stream frames for a stream as an incremental, frame-delimited HTTP response.
@@ -317,14 +359,17 @@ where
 /// parameter: the session is established by the `StreamInit` message sent after
 /// the upgrade. `retry:`/`Last-Event-ID` handling is out of scope for this route.
 ///
-/// A large frame is encoded on the blocking pool, under the same permits as
-/// [`get_stream_frames`].
+/// The whole page is encoded before the response starts, under the same permits
+/// and response budget as [`get_stream_frames`]: a slow reader holds encoded
+/// bytes, never the frames, and a page without room in the budget is answered
+/// with `503`.
 ///
 /// The response carries `X-Total-Count`, mirroring [`FramesResponse::total_count`],
 /// since a frame-delimited stream has no envelope to carry it in-body.
 pub(crate) async fn stream_stream_frames<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     AuthorizedSession(session_id): AuthorizedSession,
+    client: Client,
     AxumPath((_, stream_id)): AxumPath<(String, String)>,
     Query(params): Query<FrameQueryParams>,
     headers: HeaderMap,
@@ -367,22 +412,15 @@ where
         other => other,
     };
 
-    let batch = BatchFrameStream::new(stream::iter(response.frames), format, 1);
-    let content_type = batch.content_type();
-    let command_handler = Arc::clone(&state.command_handler);
-    let body = batch.into_stream_with(move |frames, format| {
-        let command_handler = Arc::clone(&command_handler);
-        async move {
-            command_handler
-                .encode_frames(frames, move |frames| format_batch_owned(&frames, format))
-                .await
-        }
-    });
-    let mut http_response = match format {
-        StreamFormat::Json => create_streaming_response_with_content_type(body, content_type),
-        _ => create_streaming_response(body, format),
-    }
-    .map_err(|e| {
+    let page = encode_body(
+        &state,
+        client,
+        response.frames,
+        RESPONSE_REFUSED,
+        move |frames, writer| write_frames(&frames, format, &mut BufferedWriter::new(writer)),
+    )
+    .await?;
+    let mut http_response = frame_page_response(page, format).map_err(|e| {
         tracing::error!(error = %e, "failed to build streaming response");
         PjsError::HttpError("failed to build streaming response".into())
     })?;
@@ -408,7 +446,10 @@ mod tests {
     };
     use axum::{Router, body::to_bytes, http::header};
     use serde_json::{Value, json};
-    use std::{sync::mpsc, time::Duration};
+    use std::{
+        sync::{Arc, mpsc},
+        time::Duration,
+    };
     use tower::ServiceExt;
 
     const TEXT_LEN: usize = 64 * 1024;
@@ -431,6 +472,34 @@ mod tests {
             .await
             .expect("body reads");
         serde_json::from_slice(&bytes).expect("JSON body")
+    }
+
+    /// Takes every document permit of the handler until the senders drop.
+    async fn take_document_permits(
+        state: &PjsAppState<GatInMemoryStreamRepository, InMemoryEventPublisher>,
+    ) -> Vec<mpsc::Sender<()>> {
+        let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
+        let releases: Vec<_> = (0..offload::default_permits().available_permits())
+            .map(|_| {
+                let (release, held) = mpsc::channel::<()>();
+                let (handler, started) = (Arc::clone(&state.command_handler), started.clone());
+                tokio::spawn(async move {
+                    let data = JsonData::string("x".repeat(TEXT_LEN));
+                    let large = vec![Frame::skeleton(StreamId::new(), 1, data)];
+                    handler
+                        .encode_frames(large, move |_| {
+                            started.send(()).expect("the test listens");
+                            assert!(held.recv().is_err(), "released by dropping the sender");
+                        })
+                        .await;
+                });
+                release
+            })
+            .collect();
+        for _ in &releases {
+            running.recv().await.expect("a permit is taken");
+        }
+        releases
     }
 
     /// The route encodes under the permits of the command handler, not under
@@ -457,34 +526,43 @@ mod tests {
         post(&router, &format!("{uri}/start"), json!({})).await;
         post(&router, &format!("{uri}/generate-frames"), json!({})).await;
 
-        let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
-        let releases: Vec<_> = (0..offload::default_permits().available_permits())
-            .map(|_| {
-                let (release, held) = mpsc::channel::<()>();
-                let (handler, started) = (Arc::clone(&state.command_handler), started.clone());
-                tokio::spawn(async move {
-                    let data = JsonData::string("x".repeat(TEXT_LEN));
-                    let large = vec![Frame::skeleton(StreamId::new(), 1, data)];
-                    handler
-                        .encode_frames(large, move |_| {
-                            started.send(()).expect("the test listens");
-                            assert!(held.recv().is_err(), "released by dropping the sender");
-                        })
-                        .await;
-                });
-                release
-            })
-            .collect();
-        for _ in &releases {
-            running.recv().await.expect("a permit is taken");
-        }
+        let releases = take_document_permits(&state).await;
 
-        let response = send(&router, "GET", &format!("{uri}/frames/stream"), Value::Null).await;
-        let mut body = std::pin::pin!(to_bytes(response.into_body(), usize::MAX));
-        let waiting = tokio::time::timeout(Duration::from_millis(500), &mut body).await;
+        let page = format!("{uri}/frames/stream");
+        let mut response = std::pin::pin!(send(&router, "GET", &page, Value::Null));
+        let waiting = tokio::time::timeout(Duration::from_millis(500), &mut response).await;
         assert!(waiting.is_err(), "the large frame must wait for a permit");
 
         drop(releases);
-        assert!(body.await.expect("body reads").len() > TEXT_LEN);
+        let body = to_bytes(response.await.into_body(), usize::MAX).await;
+        assert!(body.expect("body reads").len() > TEXT_LEN);
+    }
+
+    /// A body read but not decoded yet still counts against the request budget.
+    #[tokio::test]
+    async fn a_body_waiting_for_a_permit_keeps_its_share_of_the_request_budget() {
+        let state = PjsAppState::new(
+            Arc::new(GatInMemoryStreamRepository::new()),
+            Arc::new(InMemoryEventPublisher::new()),
+        );
+        let budget = state.request_budget.clone();
+        let whole = budget.available();
+        let router = create_pjs_router().with_state(state.clone());
+        let session = post(&router, "/pjs/sessions", json!({})).await;
+        let streams = format!(
+            "/pjs/sessions/{}/streams",
+            session["session_id"].as_str().expect("session_id")
+        );
+        let releases = take_document_permits(&state).await;
+
+        let data = json!({ "data": { "text": "x".repeat(TEXT_LEN) } });
+        let mut created = std::pin::pin!(post(&router, &streams, data));
+        let waiting = tokio::time::timeout(Duration::from_millis(500), &mut created).await;
+        assert!(waiting.is_err(), "the large body must wait for a permit");
+        assert!(whole - budget.available() > TEXT_LEN);
+
+        drop(releases);
+        created.await;
+        assert_eq!(budget.available(), whole);
     }
 }

@@ -1,13 +1,18 @@
 //! Query handlers for read operations
 
 use crate::{
-    application::{ApplicationError, ApplicationResult, handlers::QueryHandlerGat, queries::*},
+    application::{
+        ApplicationError, ApplicationResult,
+        dto::{SessionSummary, StreamSummary},
+        handlers::QueryHandlerGat,
+        queries::*,
+    },
     domain::{
         SessionState,
         aggregates::StreamSession,
         ports::{
             FrameStoreGat, OwnerFilter, SessionPagination, SessionQueryCriteria,
-            StreamRepositoryGat,
+            SessionQueryResult, StreamRepositoryGat,
         },
         value_objects::SessionId,
     },
@@ -26,6 +31,14 @@ async fn load_session<R: StreamRepositoryGat>(
         .await
         .map_err(ApplicationError::Domain)?
         .ok_or_else(|| ApplicationError::session_not_found(session_id))
+}
+
+fn sessions_response(page: SessionQueryResult) -> SessionsResponse {
+    SessionsResponse {
+        sessions: page.sessions.iter().map(SessionSummary::from).collect(),
+        total_count: page.total_count,
+        has_more: page.has_more,
+    }
 }
 
 /// Handler for session-related queries
@@ -76,7 +89,10 @@ where
     async fn handle(&self, query: GetSessionQuery) -> ApplicationResult<Self::Response> {
         let session = load_session(&*self.repository, query.session_id.into()).await?;
 
-        Ok(SessionResponse { session })
+        Ok(SessionResponse {
+            session: SessionSummary::from(&session),
+            stream_ids: session.streams().iter().map(|(id, _)| id.into()).collect(),
+        })
     }
 }
 
@@ -102,11 +118,7 @@ where
             .await
             .map_err(ApplicationError::Domain)?;
 
-        Ok(SessionsResponse {
-            sessions: result.sessions,
-            total_count: result.total_count,
-            has_more: result.has_more,
-        })
+        Ok(sessions_response(result))
     }
 }
 
@@ -178,11 +190,7 @@ where
             .await
             .map_err(ApplicationError::Domain)?;
 
-        Ok(SessionsResponse {
-            sessions: result.sessions,
-            total_count: result.total_count,
-            has_more: result.has_more,
-        })
+        Ok(sessions_response(result))
     }
 }
 
@@ -249,10 +257,11 @@ where
 
         let stream = session
             .stream(query.stream_id.into())
-            .ok_or_else(|| ApplicationError::stream_not_found(query.stream_id))?
-            .clone();
+            .ok_or_else(|| ApplicationError::stream_not_found(query.stream_id))?;
 
-        Ok(StreamResponse { stream })
+        Ok(StreamResponse {
+            stream: StreamSummary::from(stream),
+        })
     }
 }
 
@@ -432,7 +441,7 @@ mod tests {
 
         assert!(result.is_ok());
         let response = result.unwrap();
-        assert_eq!(response.session.id(), session_id);
+        assert_eq!(response.session.id, session_id.into());
     }
 
     #[tokio::test]
@@ -1370,7 +1379,11 @@ mod tests {
         let result = QueryHandlerGat::handle(&handler, query).await;
         assert!(result.is_ok());
         let response = result.unwrap();
-        let ids: Vec<_> = response.sessions.iter().map(|s| s.id()).collect();
+        let ids: Vec<_> = response
+            .sessions
+            .iter()
+            .map(|s| SessionId::from(s.id))
+            .collect();
         assert_eq!(ids, vec![many_id, few_id, none_id]);
     }
 
@@ -1418,7 +1431,11 @@ mod tests {
         let result = QueryHandlerGat::handle(&handler, query).await;
         assert!(result.is_ok());
         let response = result.unwrap();
-        let ids: Vec<_> = response.sessions.iter().map(|s| s.id()).collect();
+        let ids: Vec<_> = response
+            .sessions
+            .iter()
+            .map(|s| SessionId::from(s.id))
+            .collect();
         assert_eq!(ids, vec![heavy_id, empty_id]);
     }
 
@@ -1476,7 +1493,11 @@ mod tests {
         let result = QueryHandlerGat::handle(&handler, query).await;
         assert!(result.is_ok());
         let response = result.unwrap();
-        let ids: Vec<_> = response.sessions.iter().map(|s| s.id()).collect();
+        let ids: Vec<_> = response
+            .sessions
+            .iter()
+            .map(|s| SessionId::from(s.id))
+            .collect();
         assert_eq!(ids, vec![second_id, first_id]);
     }
 
@@ -1520,7 +1541,11 @@ mod tests {
         let result = QueryHandlerGat::handle(&handler, query).await;
         assert!(result.is_ok());
         let response = result.unwrap();
-        let ids: Vec<_> = response.sessions.iter().map(|s| s.id()).collect();
+        let ids: Vec<_> = response
+            .sessions
+            .iter()
+            .map(|s| SessionId::from(s.id))
+            .collect();
         assert_eq!(ids, vec![touched_id, untouched_id]);
     }
 
@@ -1563,7 +1588,7 @@ mod tests {
         assert!(result.is_ok());
         let response = result.unwrap();
         assert_eq!(response.sessions.len(), 1);
-        assert_eq!(response.sessions[0].id(), middle_id);
+        assert_eq!(response.sessions[0].id, middle_id.into());
     }
 
     #[tokio::test]
@@ -1601,7 +1626,7 @@ mod tests {
         assert!(result.is_ok());
         let response = result.unwrap();
         assert_eq!(response.sessions.len(), 1);
-        assert_eq!(response.sessions[0].id(), with_active_id);
+        assert_eq!(response.sessions[0].id, with_active_id.into());
 
         let query_inactive_only = SearchSessionsQuery {
             owner: Default::default(),
@@ -1618,7 +1643,7 @@ mod tests {
         assert!(result.is_ok());
         let response = result.unwrap();
         assert_eq!(response.sessions.len(), 1);
-        assert_eq!(response.sessions[0].id(), without_active_id);
+        assert_eq!(response.sessions[0].id, without_active_id.into());
     }
 
     /// Locks in the exact-match state filter semantics that replaced the old
@@ -1725,7 +1750,7 @@ mod tests {
         assert!(result.is_ok());
         let response = result.unwrap();
         assert_eq!(response.sessions.len(), 1);
-        assert_eq!(response.sessions[0].id(), active_id);
+        assert_eq!(response.sessions[0].id, active_id.into());
     }
 
     /// Regression test: `limit=0` and an offset beyond `MAX_PAGINATION_OFFSET`

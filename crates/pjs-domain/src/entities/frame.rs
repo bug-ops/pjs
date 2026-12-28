@@ -196,6 +196,12 @@ impl Serialize for FrameBody {
 /// validates what the constructors guarantee: skeleton, complete and error
 /// frames carry a critical priority, and the payload has the shape of its
 /// `frame_type`.
+///
+/// Decoding a frame does not apply
+/// [`MAX_DESERIALIZE_BYTES`](crate::value_objects::MAX_DESERIALIZE_BYTES):
+/// patches repeat their paths, so a frame of an accepted document can take more
+/// memory than the limit. Bound the input length when frames come from a source
+/// you do not trust.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(try_from = "FrameWire")]
 pub struct Frame {
@@ -217,6 +223,7 @@ struct FrameWire {
     priority: Priority,
     sequence: u64,
     timestamp: Timestamp,
+    #[serde(deserialize_with = "JsonData::deserialize_payload")]
     payload: JsonData,
     metadata: HashMap<String, String>,
 }
@@ -516,6 +523,11 @@ impl Serialize for FramePatch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        entities::{SourceDocument, Stream},
+        value_objects::{MAX_DESERIALIZE_BYTES, MAX_DESERIALIZE_DEPTH, SessionId},
+    };
+    use std::num::NonZeroUsize;
 
     #[test]
     fn test_skeleton_frame_creation() {
@@ -583,5 +595,45 @@ mod tests {
         let result = Frame::patch(stream_id, 1, Priority::MEDIUM, vec![]);
 
         assert!(result.is_err());
+    }
+
+    /// Delivers `data` in one patch frame and reads every frame back from JSON
+    /// and from MessagePack.
+    fn assert_delivered_frames_decode(data: JsonData) {
+        let admitted = SourceDocument::from(data.clone());
+        assert!(admitted.deserialized_bytes() <= MAX_DESERIALIZE_BYTES);
+        let mut stream = Stream::new(SessionId::new(), data, Default::default());
+        stream.start_streaming().unwrap();
+        let plan = stream.plan_frames(Priority::BACKGROUND).unwrap();
+
+        for frame in stream.commit_frame_plan(plan, NonZeroUsize::MIN).unwrap() {
+            let json = serde_json::to_string(&frame).unwrap();
+            assert_eq!(serde_json::from_str::<Frame>(&json).unwrap(), frame);
+            for packed in [rmp_serde::to_vec(&frame), rmp_serde::to_vec_named(&frame)] {
+                assert_eq!(
+                    rmp_serde::from_slice::<Frame>(&packed.unwrap()).unwrap(),
+                    frame
+                );
+            }
+        }
+    }
+
+    /// Every patch repeats its path, so the frame takes more memory to decode
+    /// than the document it was built from.
+    #[test]
+    fn test_frame_larger_than_its_document_decodes() {
+        let entries = (0..450_000).map(|i| (format!("k{i}"), JsonData::integer(1)));
+
+        assert_delivered_frames_decode(JsonData::object(entries.collect()));
+    }
+
+    /// A patch frame nests its values below the payload, the patch list and
+    /// the patch.
+    #[test]
+    fn test_frame_of_a_document_at_the_depth_limit_decodes() {
+        let deepest = (0..MAX_DESERIALIZE_DEPTH)
+            .fold(JsonData::Null, |value, _| JsonData::array(vec![value]));
+
+        assert_delivered_frames_decode(deepest);
     }
 }

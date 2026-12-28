@@ -4,9 +4,11 @@
 //! [`AuthorizedSession`], so no handler can act on a session before ownership is
 //! checked.
 
+use std::net::{IpAddr, SocketAddr};
+
 use axum::{
-    extract::{FromRequestParts, RawPathParams},
-    http::request::Parts,
+    extract::{ConnectInfo, FromRequestParts, RawPathParams},
+    http::{Extensions, request::Parts},
 };
 
 use crate::{
@@ -19,7 +21,10 @@ use crate::{
         principal::Principal,
         value_objects::SessionId,
     },
-    infrastructure::http::axum_adapter::{PjsAppState, PjsError, parse_session_id},
+    infrastructure::http::{
+        axum_adapter::{PjsAppState, PjsError, parse_session_id},
+        serve::accept_rate_limit_key,
+    },
 };
 
 /// The caller identified by the auth layer, [`Principal::Anonymous`] without one.
@@ -36,6 +41,32 @@ impl<S: Send + Sync> FromRequestParts<S> for RequestPrincipal {
                 .cloned()
                 .unwrap_or_default(),
         ))
+    }
+}
+
+/// The address that the bytes of a request are counted against, `None` when the
+/// server does not report one.
+///
+/// Forwarded headers are not read. Addresses are grouped as
+/// [`serve_with_limits`](super::serve::serve_with_limits) groups them.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Client(pub(crate) Option<IpAddr>);
+
+impl Client {
+    pub(crate) fn of(extensions: &Extensions) -> Self {
+        Self(
+            extensions
+                .get::<ConnectInfo<SocketAddr>>()
+                .map(|ConnectInfo(peer)| accept_rate_limit_key(peer.ip())),
+        )
+    }
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for Client {
+    type Rejection = !;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        Ok(Self::of(&parts.extensions))
     }
 }
 

@@ -388,6 +388,8 @@ Session ids are chosen by the client and scoped to its connection. Invalid optio
 
 The read routes are `GET /pjs/sessions`, `GET /pjs/sessions/search`, `GET /pjs/sessions/{sid}` with its `/health`, `/stats` and (feature `compression`) `/dictionary` sub-routes, `GET /pjs/sessions/{sid}/streams/{stid}` with `/frames` and `/frames/stream`, `GET /pjs/stats` and `GET /pjs/health`. With the `metrics` feature there is also `GET /metrics`.
 
+The session and stream read routes return summaries (identifiers, state, counters and timestamps), without stream documents, configuration or events. `GET /pjs/sessions/{sid}` also returns the stream ids; stream data is read from the `/frames` routes.
+
 The stream creation body holds `data` only. `null` data is answered with 400, and an unknown field is rejected.
 
 **Authentication and ownership.** An auth layer protects every route except `/pjs/health` and `/metrics`. A session belongs to the principal that created it; other callers get 404 and do not see it in lists or stats. Without an auth layer all callers share all sessions (see [Session Ownership](../../SECURITY.md#session-ownership)).

@@ -54,7 +54,7 @@ Module layout: `lib.rs` (errors, re-exports), `value_objects/{priority,id,json_d
 
 ## Public API surface
 
-Root re-exports: `Frame`, `Stream`, `DomainEvent`, `SessionState`, `PriorityHeuristicConfig`, `compute_priority`, `JsonData`, `JsonPath`, `PathSegment`, `Priority`, `Schema`, `SessionId`, `StreamId`, `MAX_DESERIALIZE_DEPTH`, `DomainError`, `DomainResult`. Module `value_objects` additionally exports `Id`, `IdMarker`, `SessionMarker`, `StreamMarker`, `BackpressureSignal`, `DepthGuard`, `enter_deserialize_depth`, `SchemaId`, `SchemaType`, `SchemaValidationError`, `SchemaValidationResult`.
+Root re-exports: `Frame`, `Stream`, `DomainEvent`, `SessionState`, `PriorityHeuristicConfig`, `compute_priority`, `JsonData`, `JsonPath`, `PathSegment`, `Priority`, `Schema`, `SessionId`, `StreamId`, `MAX_DESERIALIZE_BYTES`, `MAX_DESERIALIZE_DEPTH`, `DomainError`, `DomainResult`. Module `value_objects` additionally exports `Id`, `IdMarker`, `SessionMarker`, `StreamMarker`, `BackpressureSignal`, `DepthGuard`, `enter_deserialize_depth`, `SchemaId`, `SchemaType`, `SchemaValidationError`, `SchemaValidationResult`.
 
 ## Contracts
 

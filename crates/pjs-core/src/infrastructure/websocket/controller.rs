@@ -25,7 +25,10 @@ use std::{
     },
     time::{Duration, Instant},
 };
-use tokio::{sync::Semaphore, task::JoinHandle};
+use tokio::{
+    sync::{OwnedSemaphorePermit, Semaphore},
+    task::JoinHandle,
+};
 use tracing::{Instrument, debug, error, info, warn};
 use uuid::Uuid;
 
@@ -237,22 +240,30 @@ fn paced_delay(adaptive: Duration, floor: Option<Duration>, frames: usize) -> Du
 pub(super) const INLINE_PLAN_MAX_BYTES: usize = 32 * 1024;
 
 /// Plans `data`, off the async worker when its cost passes the gate and a Tokio
-/// runtime is present, inline otherwise.
+/// runtime is present, inline otherwise. With a `decoding` permit the plan runs
+/// under it, on the blocking pool.
 ///
 /// A panic in the planner is propagated to the caller. Cancellation of the
 /// blocking task happens only while the runtime shuts down; the future then
 /// never completes, like any task dropped by a shutting-down runtime.
 async fn plan_stream_offloaded(
     permits: Arc<Semaphore>,
+    decoding: Option<OwnedSemaphorePermit>,
     session_id: SessionId,
     data: Value,
     options: PlanOptions,
 ) -> Result<Plan, PlanError> {
-    let expensive = planner::exceeds_plan_cost(&data, INLINE_PLAN_MAX_BYTES);
-    offload::run_bounded(&permits, expensive, move || {
-        planner::plan_stream(session_id, data, &options)
-    })
-    .await
+    // Never a second permit beside `decoding`: every holder waiting for one
+    // more would block them all.
+    let permit = match decoding {
+        Some(permit) => Some(permit),
+        None => {
+            let expensive = planner::exceeds_plan_cost(&data, INLINE_PLAN_MAX_BYTES);
+            offload::permit_for(&permits, expensive).await
+        }
+    };
+    let plan = move || planner::plan_stream(session_id, data, &options);
+    offload::run_permitted(permit, plan).await.0
 }
 
 #[cfg(test)]
@@ -402,7 +413,11 @@ pub struct AdaptiveStreamController {
     next_generation: AtomicU64,
     max_sessions_per_connection: NonZeroUsize,
     connection_plan_budget: NonZeroUsize,
+    /// Bounds the frames decoded and the documents planned at once.
     plan_permits: Arc<Semaphore>,
+    /// Permits `plan_permits` was created with: a weighted share never
+    /// exceeds it.
+    plan_permit_count: usize,
     shutdown: Option<ShutdownSignal>,
 }
 
@@ -611,6 +626,7 @@ impl AdaptiveStreamController {
             max_sessions_per_connection: DEFAULT_MAX_SESSIONS_PER_CONNECTION,
             connection_plan_budget: DEFAULT_CONNECTION_PLAN_BUDGET,
             plan_permits: offload::default_permits(),
+            plan_permit_count: offload::permit_count(),
             shutdown: None,
         }
     }
@@ -674,7 +690,9 @@ impl AdaptiveStreamController {
     /// An existing session of `owner` is never overwritten.
     ///
     /// The document is split into messages according to `options`
-    /// (see [`StreamOptions`]); planning costs O(payload) and runs on the
+    /// (see [`StreamOptions`]). The server also decodes text frames above
+    /// 2 KiB under permits of the same pool, more for a longer frame, and plans
+    /// their documents under those. Planning costs O(payload) and runs on the
     /// blocking pool for documents whose planning cost passes 32 KiB
     /// (`INLINE_PLAN_MAX_BYTES`) when called inside a Tokio runtime, inline
     /// otherwise. The cost equals the size for a scalar string and adds weight per
@@ -742,6 +760,20 @@ impl AdaptiveStreamController {
         data: Value,
         options: StreamOptions,
     ) -> Result<(), CreateSessionError> {
+        self.create_session_under(None, session_id, owner, data, options)
+            .await
+    }
+
+    /// [`Self::create_session`] for a document decoded under `decoding`, taken
+    /// with [`Self::decoding_permit`] and held until the plan is built.
+    pub(super) async fn create_session_under(
+        &self,
+        decoding: Option<OwnedSemaphorePermit>,
+        session_id: SessionId,
+        owner: ConnectionId,
+        data: Value,
+        options: StreamOptions,
+    ) -> Result<(), CreateSessionError> {
         let plan_options = PlanOptions::from(&options);
         // Cheap rejections first: planning is O(payload) and would be wasted on
         // a duplicate id or a full connection. The exact budget check needs the
@@ -763,6 +795,7 @@ impl AdaptiveStreamController {
         let frame_interval = plan_options.frame_interval;
         let plan = plan_stream_offloaded(
             Arc::clone(&self.plan_permits),
+            decoding,
             session_id,
             data,
             plan_options,
@@ -807,6 +840,22 @@ impl AdaptiveStreamController {
             info!(%session_id, "Created streaming session");
         }
         outcome
+    }
+
+    /// Permits of the plan pool to hold while a text frame of `len` bytes is
+    /// decoded and its document planned, or `None` for a frame short enough to
+    /// decode on the worker. Dropping the future takes nothing.
+    pub(super) async fn decoding_permit(&self, len: usize) -> Option<OwnedSemaphorePermit> {
+        let share = offload::frame_decoding_permits(len, self.plan_permit_count);
+        offload::permits_for(&self.plan_permits, share).await
+    }
+
+    /// Replaces the plan pool by one of `count` permits and returns it.
+    #[cfg(all(test, feature = "websocket-client"))]
+    pub(super) fn replace_plan_permits(&mut self, count: usize) -> Arc<Semaphore> {
+        self.plan_permits = Arc::new(Semaphore::new(count));
+        self.plan_permit_count = count;
+        Arc::clone(&self.plan_permits)
     }
 
     /// Rejects a duplicate id or a connection at its session cap without

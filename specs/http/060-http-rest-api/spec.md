@@ -112,10 +112,14 @@ When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_stream
 - Delivery is store-then-commit and survives client disconnect ([[055-application-commands/spec|055]] FR-006): a failed frame store leaves the stream retryable; after a 30 s wall-limit timeout the stream answers 409 until the 35 s lease expires. Frames of an in-flight delivery may be visible to `GET .../frames` and are removed on rollback, so clients read after `generate-frames` returns.
 - `POST .../streams` is 409 when active streams equal the limit. Beyond 100 finished streams per session the earliest finished are evicted with their frames and answer 404. Create, start and generate need an unexpired session (409); cancel and close do not.
 - Session retention: `PjsAppState::with_stores` spawns a task that every 60 s, first one interval after start, evicts sessions closed or expired for 5 minutes ([[055-application-commands/spec|055]] FR-014); it holds a `Weak` handler and stops with the state, and without a Tokio runtime it is not started. An evicted session answers 404. `POST /pjs/sessions` above the repository's session limit, with nothing to evict, answers 503 with `Retry-After: 60`.
-- Byte budget: `POST .../streams` answers 400 for a document above the session or repository byte bound, 409 when the active streams leave no room, and 503 with `Retry-After: 60` when the repository bound is reached and evicting ended sessions does not help ([[053-stream-session-aggregate/spec|053]] FR-003, [[057-in-memory-repositories/spec|057]] FR-002).
+- Byte budget: `POST .../streams` answers 400, in the JSON error envelope, for a document that needs more than `MAX_DESERIALIZE_BYTES` (128 MiB) when decoded ([[042-domain-crate-contract-and-value-objects/spec|042]] FR-042-009) and for a document above the session or repository byte bound, 409 when the active streams leave no room, and 503 with `Retry-After: 60` when the repository bound is reached and evicting ended sessions does not help ([[053-stream-session-aggregate/spec|053]] FR-003, [[057-in-memory-repositories/spec|057]] FR-002).
 - A request refused for lack of capacity (`DomainError::ResourceExhausted` mapped to 503) is logged at `warn` with its reason, at most once per 60 s, with the number of lines suppressed since the previous one (#1014).
-- `GET` stream and session JSON returns `"source_data": null` for finished streams and never includes the session owner.
+- `GET` session list, search, session and stream return summaries ([[056-application-queries-dto/spec|056]] FR-012) without stream documents, configuration, events or the session owner; `GET .../{session_id}` adds `stream_ids`. Stream data is read from the frame routes.
 - `GET .../frames` returns a `FramesResponse` page; an invalid `priority` yields 400.
+- Response budget: the bodies of `generate-frames`, `GET .../frames`, `.../frames/stream`, the session list, search, `GET .../{session_id}` and `GET .../{session_id}/dictionary` are encoded into segments of at most 64 KiB that take their capacity from one byte budget per `PjsAppState`, shared by its clones (`DEFAULT_MAX_RESPONSE_BYTES` = 256 MiB; `with_max_response_bytes`). A segment returns its share when the transport has written or copied it, so a connection may hold about 400 KiB of transport buffer beyond the budget. The budget is never waited for: a body without room is answered with 503 and `Retry-After: 60`. A refused `generate-frames` has already delivered the stream: a repeat is 409 and the frames are read with `GET .../frames`, as the message says. The buffered routes send `Content-Length`; their bytes and `Content-Type` are those of `serde_json`.
+- `POST .../streams` also answers 400 for a document whose patch frames would take more than `MAX_STREAM_PATCH_OVERHEAD_BYTES` (64 MiB) besides the values ([[053-stream-session-aggregate/spec|053]] FR-003).
+- Request budget: the bodies of the session creation, stream creation and `generate-frames` routes take their capacity, as they arrive and whatever `Content-Length` says, from one byte budget per `PjsAppState`, shared by its clones (`DEFAULT_MAX_REQUEST_BYTES` = 256 MiB; `with_max_request_bytes`). Capacity grows in powers of two, so a body holds up to twice its size; the share returns when the body is dropped, for a stream creation after its document is decoded. The budget is never waited for: a body without room is answered with 503 and `Retry-After: 60`. A request refused for its headers is not read and takes nothing; transport buffers are outside the budget.
+- Client share: of each of the two budgets one client may hold a `divisor`th (4 by default; `with_client_budget_divisor`), except that a body which is all its client holds is bounded by the budget only, so the largest legitimate one passes. Above that the answer is the same 503. A client is the peer address from `ConnectInfo<SocketAddr>`, grouped as `serve_with_limits` groups connections (IPv6 by /64, IPv4-mapped as IPv4); forwarded headers are not read. Without `ConnectInfo` (plain `axum::serve`) no client is limited; behind a proxy set the divisor to 1. An entry per client exists only while it holds bytes of the budget.
 
 ### FR-006 Query parameter validation
 
@@ -123,7 +127,7 @@ When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_stream
 
 ### FR-007 Error envelope and status mapping
 
-Every `PjsError` shall render as `{"error": "<message>"}` with the status below.
+Every `PjsError` shall render as `{"error": "<message>"}` with the status below. A message longer than 512 bytes is cut at a character boundary and `...` is appended, because several variants quote what the client sent.
 
 | Error | Status |
 |---|---|
@@ -160,7 +164,7 @@ Every `PjsError` shall render as `{"error": "<message>"}` with the status below.
 
 | Type | Role |
 |---|---|
-| `PjsAppState<R, P, F = InMemoryFrameStore>` | `Arc`-held `SessionCommandHandler`, `SessionQueryHandler`, `StreamQueryHandler`, `SystemQueryHandler`, `Arc<dyn DictionaryStore>`; constructors `new(repository, publisher)`, `with_dictionary_store`, `with_stores`. Router constructors, handlers and extractors are generic over `F` |
+| `PjsAppState<R, P, F = InMemoryFrameStore>` | `Arc`-held `SessionCommandHandler`, `SessionQueryHandler`, `StreamQueryHandler`, `SystemQueryHandler`, `Arc<dyn DictionaryStore>` and the response and request budgets; constructors `new(repository, publisher)`, `with_dictionary_store`, `with_stores`; builders `with_max_response_bytes(NonZeroUsize)`, `with_max_request_bytes(NonZeroUsize)` and `with_client_budget_divisor(NonZeroUsize)`. Router constructors, handlers and extractors are generic over `F` |
 | `HttpServerConfig { allowed_origins }` | CORS allow-list |
 | `CreateSessionRequest`/`Response`, `StartStreamRequest`, `GenerateFramesRequest`/`Response`, `SessionHealthResponse` | JSON DTOs |
 | `PaginationParams`, `SearchSessionsParams`, `FrameQueryParams` | Query DTOs |

@@ -3,8 +3,8 @@
 use crate::{
     DomainError, DomainResult,
     entities::{Frame, stream::STREAM_OVERHEAD_BYTES},
-    services::patch_plan::planned_patch_bytes,
-    value_objects::{JsonData, MAX_DESERIALIZE_DEPTH, allocation_size, table_size},
+    services::patch_plan::{PatchCost, planned_patch_cost},
+    value_objects::{HeapSizes, JsonData, MAX_DESERIALIZE_DEPTH, allocation_size, table_size},
 };
 use std::sync::Arc;
 
@@ -33,13 +33,14 @@ pub const MAX_CHARGED_PATCH_FRAMES: usize = 1_000;
 #[derive(Debug, Clone)]
 pub struct SourceDocument {
     data: Arc<JsonData>,
-    /// Upper estimate of the memory the data occupies; `None` for data nested
-    /// deeper than [`MAX_DESERIALIZE_DEPTH`], which the measuring walk does not
-    /// enter.
-    source_bytes: Option<usize>,
+    /// Upper estimate of the heap below the data; `None` for data nested deeper
+    /// than [`MAX_DESERIALIZE_DEPTH`], which the measuring walk does not enter.
+    heap: Option<HeapSizes>,
     /// Upper estimate of the stored frames of one delivery: the skeleton, every
     /// value once, the patches with their full paths and the frames around them.
     frame_bytes: usize,
+    /// [`PatchCost::encoded`] of the data.
+    encoded_patch_overhead: usize,
 }
 
 impl SourceDocument {
@@ -50,7 +51,7 @@ impl SourceDocument {
     /// [`Stream::retained_bytes`]: crate::entities::Stream::retained_bytes
     pub fn retained_bytes(&self) -> usize {
         STREAM_OVERHEAD_BYTES
-            .saturating_add(self.source_bytes.unwrap_or(usize::MAX))
+            .saturating_add(self.source_bytes().unwrap_or(usize::MAX))
             .saturating_add(self.frame_bytes)
     }
 
@@ -82,7 +83,7 @@ impl SourceDocument {
     /// assert!(SourceDocument::from(nested(MAX_DESERIALIZE_DEPTH + 1)).check_depth().is_err());
     /// ```
     pub fn check_depth(&self) -> DomainResult<()> {
-        if self.source_bytes.is_some() {
+        if self.heap.is_some() {
             Ok(())
         } else {
             Err(DomainError::InvalidInput(format!(
@@ -91,19 +92,68 @@ impl SourceDocument {
         }
     }
 
+    /// Heap bytes deserializing the data is charged, which depends on its
+    /// content alone. Above
+    /// [`MAX_DESERIALIZE_BYTES`](crate::MAX_DESERIALIZE_BYTES) a stored copy of
+    /// the document could not be read back, so a host refuses it on admission.
+    /// It is `usize::MAX` for a document that [`Self::check_depth`] refuses.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs_domain::MAX_DESERIALIZE_BYTES;
+    /// use pjson_rs_domain::entities::SourceDocument;
+    /// use pjson_rs_domain::value_objects::JsonData;
+    ///
+    /// let document = SourceDocument::from(JsonData::from(serde_json::json!([1, 2, 3])));
+    ///
+    /// assert!(document.deserialized_bytes() <= MAX_DESERIALIZE_BYTES);
+    /// ```
+    pub fn deserialized_bytes(&self) -> usize {
+        self.heap.map_or(usize::MAX, |heap| heap.deserialized)
+    }
+
+    /// Upper estimate of the bytes the patches of one delivery take in JSON
+    /// beside their values: the path of each, escaped as it is sent, and the
+    /// object around it. Keys above many values are repeated in every patch, so
+    /// this can be far larger than the document, and a host bounds it on
+    /// admission.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs_domain::entities::SourceDocument;
+    /// use pjson_rs_domain::value_objects::JsonData;
+    ///
+    /// let key = "k".repeat(1_000);
+    /// let data = JsonData::from(serde_json::json!({ key: {"a": 1, "b": 2} }));
+    ///
+    /// assert!(SourceDocument::from(data).encoded_patch_overhead() > 2 * 1_000);
+    /// ```
+    pub fn encoded_patch_overhead(&self) -> usize {
+        self.encoded_patch_overhead
+    }
+
+    /// Upper estimate of the memory the data occupies.
+    fn source_bytes(&self) -> Option<usize> {
+        self.heap.map(shared_data_bytes)
+    }
+
     pub(crate) fn into_parts(self) -> (Arc<JsonData>, usize, usize) {
-        let source_bytes = self.source_bytes.unwrap_or(usize::MAX);
+        let source_bytes = self.source_bytes().unwrap_or(usize::MAX);
         (self.data, source_bytes, self.frame_bytes)
     }
 }
 
 impl From<JsonData> for SourceDocument {
     fn from(data: JsonData) -> Self {
-        // The two counters of the `Arc` share its allocation.
-        let source_bytes = data
-            .memory_size_within(MAX_DESERIALIZE_DEPTH)
-            .map(|bytes| bytes.saturating_add(2 * size_of::<usize>()));
-        let (patch_bytes, leaves) = planned_patch_bytes(&data, MAX_DESERIALIZE_DEPTH);
+        let heap = data.heap_sizes_within(MAX_DESERIALIZE_DEPTH);
+        let source_bytes = heap.map(shared_data_bytes);
+        let PatchCost {
+            held: patch_bytes,
+            encoded: encoded_patch_overhead,
+            patches: leaves,
+        } = planned_patch_cost(&data, MAX_DESERIALIZE_DEPTH);
         let skeleton_bytes = size_of::<JsonData>() + skeleton_heap_bytes(&data, 0);
         // Patch frames plus skeleton and completion, doubled for the growth
         // slack of the queue that stores them.
@@ -115,10 +165,19 @@ impl From<JsonData> for SourceDocument {
             .saturating_add(frames * 2 * size_of::<Frame>());
         Self {
             data: Arc::new(data),
-            source_bytes,
+            heap,
             frame_bytes,
+            encoded_patch_overhead,
         }
     }
+}
+
+/// Memory of data whose heap is `heap`, held in an `Arc`: the value and the two
+/// counters share one allocation.
+fn shared_data_bytes(heap: HeapSizes) -> usize {
+    size_of::<JsonData>()
+        .saturating_add(heap.held)
+        .saturating_add(2 * size_of::<usize>())
 }
 
 /// Heap of the skeleton of `data`, without building it: only objects and their
@@ -163,7 +222,7 @@ mod tests {
 
         let document = SourceDocument::from(data);
 
-        assert!(document.source_bytes.unwrap() >= elements * size_of::<JsonData>());
+        assert!(document.source_bytes().unwrap() >= elements * size_of::<JsonData>());
     }
 
     #[test]
@@ -186,7 +245,7 @@ mod tests {
 
         let document = SourceDocument::from(data);
 
-        let source_bytes = document.source_bytes.unwrap();
+        let source_bytes = document.source_bytes().unwrap();
         assert!(document.frame_bytes >= source_bytes);
         assert!(document.frame_bytes < source_bytes + (1 << 12));
     }
@@ -212,7 +271,7 @@ mod tests {
 
         let document = SourceDocument::from(data);
 
-        assert!(document.source_bytes.unwrap() < 1 << 20);
+        assert!(document.source_bytes().unwrap() < 1 << 20);
         assert!(document.frame_bytes >= 1_000 * key.len());
     }
 }

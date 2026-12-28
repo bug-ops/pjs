@@ -152,7 +152,7 @@ Not applied: single bounded context. Reconsider only if PJS becomes multi-protoc
 | Queries | 8 | `application/queries/mod.rs`: `GetSessionQuery`, `GetActiveSessionsQuery`, `GetStreamQuery`, `GetSessionHealthQuery`, `GetStreamFramesQuery`, `GetSessionStatsQuery`, `GetSystemStatsQuery`, `SearchSessionsQuery` |
 | Command handler | 1 struct `SessionCommandHandler<R, P, F>` implementing `CommandHandlerGat<C>` for each command, plus `CommandValidator` | `application/handlers/command_handlers.rs` |
 | Query handlers | 3 structs: `SessionQueryHandler`, `StreamQueryHandler`, `SystemQueryHandler` implementing `QueryHandlerGat<Q>` | `application/handlers/query_handlers.rs` |
-| DTOs | `IdDto`/`SessionIdDto`/`StreamIdDto`, `PriorityDto`, schema DTOs | `application/dto/` |
+| DTOs | `IdDto`/`SessionIdDto`/`StreamIdDto`, `PriorityDto`, schema DTOs, `SessionSummary`/`StreamSummary` | `application/dto/` |
 
 ### Handler pattern
 

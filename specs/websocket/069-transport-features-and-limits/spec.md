@@ -68,6 +68,8 @@ verified: 2026-12-07
 | Limit | Value | Where |
 |---|---|---|
 | Request body | 10 MiB | `apply_common_layers` (`DefaultBodyLimit`) |
+| Request bodies held together | 256 MiB -> 503 | `DEFAULT_MAX_REQUEST_BYTES` |
+| One client's part of the request and response budgets | a quarter -> 503 | `with_client_budget_divisor` |
 | Request timeout | 30 s -> 408 | `REQUEST_TIMEOUT` |
 | Response body idle | 60 s | `RESPONSE_BODY_IDLE_TIMEOUT` |
 | In-flight handlers | 512 | `MAX_CONCURRENT_REQUESTS` |
@@ -92,6 +94,7 @@ See [[062-http-serve-connection-limits/spec|062]]: header timeout 10 s, duration
 | Limit | Value | Where |
 |---|---|---|
 | Inbound frame/message cap | 1 MiB default; 256 KiB `low_resource` | `RateLimitConfig::max_frame_size` |
+| Inbound decoding (server) | a text frame above 2 KiB waits for a share of the controller's plan permits weighted by 128 x its length, capped at `MAX_DESERIALIZE_BYTES` out of 4 x that for all permits, so frames of 1 MiB and more are decoded at most four at a time; it is decoded on the blocking pool and planned under the same permit, never a second one; a shutdown ends the wait and closes the connection with 1001. Smaller frames are decoded in place | `INLINE_FRAME_MAX_BYTES`, `offload::frame_decoding_permits` |
 | Inbound messages per second per IP | 30 plus burst allowance 5 by default; every inbound frame counts, Text, Binary, Ping and Pong alike (#745); over budget closes `1008` | `RateLimitConfig::max_messages_per_second`, `burst_allowance` |
 | Connections per IP | 10 default; 50 `high_traffic`; 2 `low_resource` | `RateLimitConfig` |
 | Upgrade requests per window (60 s) | 100 default; 1000 `high_traffic`; 20 `low_resource` | `RateLimitConfig` |

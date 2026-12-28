@@ -7,6 +7,7 @@ use crate::entities::frame::FramePatch;
 use crate::services::{PriorityHeuristicConfig, ValueShape, compute_priority, skeleton};
 use crate::value_objects::{
     JsonData, JsonPath, MAX_DESERIALIZE_DEPTH, PathSegment, Priority, allocation_size,
+    encoded_key_segment_len,
 };
 use std::collections::HashMap;
 
@@ -95,27 +96,67 @@ pub(crate) fn extract_patches(
     (patches, withheld)
 }
 
-/// Upper estimate of the bytes of the patches of a full plan of `data` without
-/// their values, each owning its whole path, and the number of those patches.
+/// Upper estimates of what the patches of a full plan cost beside their values.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct PatchCost {
+    /// Memory of the patches, each owning its whole path.
+    pub(crate) held: usize,
+    /// Bytes their paths and the objects around them take in JSON.
+    pub(crate) encoded: usize,
+    /// Number of patches.
+    pub(crate) patches: usize,
+}
+
+/// One patch of a frame without its path below the root and without its value.
+const ENCODED_PATCH_ENVELOPE: usize = r#"{"path":"$","operation":"set","value":},"#.len();
+
+/// The [`PatchCost`] of a full plan of `data`.
 ///
 /// Visits the same leaves as the plan itself, without building any of it.
-pub(crate) fn planned_patch_bytes(data: &JsonData, max_depth: usize) -> (usize, usize) {
-    fn visit(data: &JsonData, depth: usize, keys: usize, max_depth: usize) -> (usize, usize) {
+pub(crate) fn planned_patch_cost(data: &JsonData, max_depth: usize) -> PatchCost {
+    /// What the keys above a value add to each patch below them.
+    #[derive(Clone, Copy)]
+    struct Above {
+        depth: usize,
+        held: usize,
+        encoded: usize,
+    }
+
+    fn visit(data: &JsonData, above: Above, max_depth: usize, total: &mut PatchCost) {
         match data {
-            JsonData::Object(map) if depth < max_depth && !map.is_empty() => {
-                map.iter().fold((0, 0), |(bytes, leaves), (key, value)| {
-                    let keys = keys.saturating_add(allocation_size(key.len()));
-                    let (below, found) = visit(value, depth + 1, keys, max_depth);
-                    (usize::saturating_add(bytes, below), leaves + found)
-                })
+            JsonData::Object(map) if above.depth < max_depth && !map.is_empty() => {
+                for (key, value) in map {
+                    let below = Above {
+                        depth: above.depth + 1,
+                        held: above.held.saturating_add(allocation_size(key.len())),
+                        encoded: above.encoded.saturating_add(encoded_key_segment_len(key)),
+                    };
+                    visit(value, below, max_depth, total);
+                }
             }
             _ => {
-                let path = allocation_size(depth * size_of::<PathSegment>()).saturating_add(keys);
-                (size_of::<FramePatch>().saturating_add(path), 1)
+                let segments = allocation_size(above.depth * size_of::<PathSegment>());
+                let patch = size_of::<FramePatch>()
+                    .saturating_add(segments)
+                    .saturating_add(above.held);
+                total.held = total.held.saturating_add(patch);
+                total.encoded = total
+                    .encoded
+                    .saturating_add(ENCODED_PATCH_ENVELOPE)
+                    .saturating_add(above.encoded);
+                total.patches += 1;
             }
         }
     }
-    visit(data, 0, 0, max_depth)
+
+    let root = Above {
+        depth: 0,
+        held: 0,
+        encoded: 0,
+    };
+    let mut total = PatchCost::default();
+    visit(data, root, max_depth, &mut total);
+    total
 }
 
 /// State of one traversal: a leaf is priced on the borrowed path buffer, and
@@ -244,5 +285,57 @@ fn graft(kept: &mut JsonData, full: &JsonData, path: &[PathSegment]) {
             .entry(key.clone())
             .or_insert_with(|| JsonData::Object(HashMap::new()));
         graft(parent, child, rest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// Keys that need both levels of escaping, one level, or none.
+    fn key() -> impl Strategy<Value = String> {
+        const CHARS: [char; 14] = [
+            'a', 'Z', ' ', '.', '[', ']', '"', '\\', '\n', '\t', '\u{1}', '\u{7f}', 'é', '🦀',
+        ];
+        proptest::collection::vec(proptest::sample::select(CHARS.as_slice()), 0..8)
+            .prop_map(String::from_iter)
+    }
+
+    fn document() -> impl Strategy<Value = JsonData> {
+        let leaf = prop_oneof![
+            Just(JsonData::Null),
+            any::<i64>().prop_map(JsonData::Integer),
+            key().prop_map(JsonData::String),
+        ];
+        leaf.prop_recursive(4, 32, 4, |inner| {
+            proptest::collection::hash_map(key(), inner, 0..4).prop_map(JsonData::Object)
+        })
+    }
+
+    proptest! {
+        /// The estimate is what the patches take in JSON, plus one separator
+        /// each.
+        #[test]
+        fn prop_encoded_cost_is_the_patch_text_without_values(data in document()) {
+            let (patches, _) = extract_patches(
+                &data,
+                Priority::BACKGROUND,
+                &PriorityHeuristicConfig::default(),
+                MAX_DESERIALIZE_DEPTH,
+            );
+            let text: usize = patches
+                .iter()
+                .map(|(patch, _)| {
+                    serde_json::to_string(patch).unwrap().len()
+                        - serde_json::to_string(patch.value()).unwrap().len()
+                })
+                .sum();
+
+            let cost = planned_patch_cost(&data, MAX_DESERIALIZE_DEPTH);
+
+            prop_assert_eq!(cost.patches, patches.len());
+            prop_assert_eq!(cost.encoded, text + patches.len());
+        }
     }
 }

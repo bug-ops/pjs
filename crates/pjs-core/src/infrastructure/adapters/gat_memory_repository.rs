@@ -283,14 +283,14 @@ impl GatInMemoryStreamRepository {
             .cloned()
     }
 
-    /// [`Self::atomic_session_update`] for a change that drops documents and
-    /// adds none: `f` collects their holders, and the bytes it frees stay
-    /// counted until [`Self::release`] has dropped them.
+    /// [`Self::update_session`] for a change that drops documents and adds
+    /// none: `f` collects their holders, and the bytes it frees stay counted
+    /// until [`Self::release`] has dropped them. `None` for an unknown session.
     async fn update_releasing<T>(
         &self,
         session_id: SessionId,
-        f: impl FnOnce(&mut StreamSession, &mut Vec<Stream>) -> DomainResult<T>,
-    ) -> DomainResult<T> {
+        f: impl FnOnce(&mut StreamSession, &mut Vec<Stream>) -> T,
+    ) -> Option<T> {
         let mut released = self.nothing_released();
         let outcome = self.store.update_with(&session_id, |session| {
             let before = session.retained_bytes();
@@ -298,9 +298,11 @@ impl GatInMemoryStreamRepository {
             released.bytes = before.saturating_sub(session.retained_bytes());
             outcome
         });
-        let value = outcome.unwrap_or_else(|| Err(Self::session_not_found(session_id)))?;
-        self.release(released).await;
-        Ok(value)
+        // With nothing freed the holders are second handles: cheap to drop here.
+        if released.bytes > 0 {
+            self.release(released).await;
+        }
+        outcome
     }
 
     fn nothing_released(&self) -> Released {
@@ -440,6 +442,7 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
             Ok(session.take_events().into_iter().collect())
         })
         .await
+        .unwrap_or_else(|| Err(Self::session_not_found(session_id)))
     }
 
     async fn begin_stream_delivery_atomic(
@@ -474,29 +477,18 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         delivery: StreamDelivery,
     ) -> DomainResult<Result<(Vec<Frame>, Vec<DomainEvent>), CompleteRejected>> {
         let stream_id = delivery.stream_id();
-        let outcome = self.update_session(session_id, |session| {
-            // A second handle on the stream that the commit replaces, so that
-            // its source document is not released under the shard lock.
+        let outcome = self.update_releasing(session_id, |session, holders| {
+            // A second handle on the stream that the commit replaces: the
+            // source document is released, and uncounted, after the lock.
             let replaced = session.stream(stream_id).cloned();
             let frames = session.complete_delivery(delivery)?;
-            Ok((
-                frames,
-                session.take_events().into_iter().collect(),
-                replaced,
-            ))
+            holders.extend(replaced);
+            Ok((frames, session.take_events().into_iter().collect()))
         });
-        match outcome.unwrap_or(Err(CompleteRejected::StreamNotDeliverable)) {
-            Ok((frames, events, replaced)) => {
-                if let Some(replaced) = replaced {
-                    // Not `retained_bytes`: it counts more than releasing costs.
-                    let large = replaced.source_data().is_some_and(offload::is_large);
-                    offload::run_bounded(&self.delivery_permits, large, move || drop(replaced))
-                        .await;
-                }
-                Ok(Ok((frames, events)))
-            }
-            Err(rejected) => Ok(Err(rejected)),
-        }
+        outcome
+            .await
+            .unwrap_or(Err(CompleteRejected::StreamNotDeliverable))
+            .map_or_else(|rejected| Ok(Err(rejected)), |done| Ok(Ok(done)))
     }
 
     async fn abandon_stream_delivery_atomic(
@@ -532,6 +524,7 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
             Ok(session.take_events().into_iter().collect())
         })
         .await
+        .unwrap_or_else(|| Err(Self::session_not_found(session_id)))
     }
 
     async fn evict_ended_sessions(&self, grace: Duration) -> DomainResult<Vec<EvictedSession>> {
@@ -2048,6 +2041,38 @@ mod tests {
                 assert_eq!(total(&repo), stored, "{release:?}, abandoned: {abandoned}");
             }
         }
+    }
+
+    /// A committed delivery drops the source document: its bytes stay counted
+    /// until it is released.
+    #[tokio::test]
+    async fn test_a_delivered_document_counts_until_it_is_released() {
+        let mut repo = GatInMemoryStreamRepository::new();
+        let session = active_session();
+        let id = session.id();
+        repo.save_session(session).await.unwrap();
+        let data = JsonData::array(vec![JsonData::integer(1); 2_000]);
+        let (stream_id, _) = repo
+            .create_stream_atomic(id, data.into(), None)
+            .await
+            .unwrap();
+        repo.start_stream_atomic(id, stream_id).await.unwrap();
+        let delivery = repo
+            .begin_stream_delivery_atomic(id, stream_id, Priority::BACKGROUND, NonZeroUsize::MIN)
+            .await
+            .unwrap();
+        let charged = total(&repo);
+        repo.delivery_permits = Arc::new(Semaphore::new(0));
+
+        let mut committed = std::pin::pin!(repo.complete_stream_delivery_atomic(id, delivery));
+        assert!(futures::poll!(committed.as_mut()).is_pending());
+        assert_eq!(total(&repo), charged);
+
+        repo.delivery_permits.add_permits(1);
+        committed.await.unwrap().unwrap();
+
+        assert!(total(&repo) < charged);
+        assert_total_matches(&repo, id);
     }
 
     #[tokio::test]

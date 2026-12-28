@@ -15,6 +15,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::{
     convert::Infallible,
+    num::NonZeroUsize,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -46,6 +47,7 @@ use crate::{
     infrastructure::{
         adapters::InMemoryFrameStore,
         http::{
+            body_budget::BodyBudget,
             headers,
             middleware::{RateLimitMiddleware, security_middleware},
         },
@@ -250,6 +252,17 @@ where
     });
 }
 
+/// Bytes that the encoded frame, session query and dictionary responses of a
+/// [`PjsAppState`] may hold at once unless [`PjsAppState::with_max_response_bytes`] sets another limit.
+pub const DEFAULT_MAX_RESPONSE_BYTES: NonZeroUsize =
+    NonZeroUsize::new(256 * 1024 * 1024).expect("the default is positive");
+
+/// Bytes that the request bodies a [`PjsAppState`] is receiving, or has not
+/// decoded yet, may hold at once unless [`PjsAppState::with_max_request_bytes`]
+/// sets another limit.
+pub const DEFAULT_MAX_REQUEST_BYTES: NonZeroUsize =
+    NonZeroUsize::new(256 * 1024 * 1024).expect("the default is positive");
+
 /// Axum application state with PJS GAT-based handlers.
 ///
 /// All fields are `pub(crate)` so the route handlers in
@@ -266,6 +279,8 @@ where
     pub(crate) stream_query_handler: Arc<StreamQueryHandler<R, F>>,
     pub(crate) system_handler: Arc<SystemQueryHandler<R>>,
     pub(crate) dictionary_store: Arc<dyn DictionaryStore>,
+    pub(crate) response_budget: BodyBudget,
+    pub(crate) request_budget: BodyBudget,
     #[cfg(feature = "metrics")]
     pub(crate) metrics_throttle: Arc<crate::infrastructure::http::metrics::GaugeRefreshThrottle>,
 }
@@ -283,6 +298,8 @@ where
             stream_query_handler: self.stream_query_handler.clone(),
             system_handler: self.system_handler.clone(),
             dictionary_store: self.dictionary_store.clone(),
+            response_budget: self.response_budget.clone(),
+            request_budget: self.request_budget.clone(),
             #[cfg(feature = "metrics")]
             metrics_throttle: self.metrics_throttle.clone(),
         }
@@ -362,11 +379,119 @@ where
             )),
             system_handler: Arc::new(SystemQueryHandler::with_start_time(repository, started_at)),
             dictionary_store,
+            response_budget: BodyBudget::new(DEFAULT_MAX_RESPONSE_BYTES),
+            request_budget: BodyBudget::new(DEFAULT_MAX_REQUEST_BYTES),
             #[cfg(feature = "metrics")]
             metrics_throttle: Arc::new(
                 crate::infrastructure::http::metrics::GaugeRefreshThrottle::new(),
             ),
         }
+    }
+
+    /// Bounds the bytes that the frame, session query and dictionary responses
+    /// being sent may hold at once, by default [`DEFAULT_MAX_RESPONSE_BYTES`]. Set it before the state is
+    /// cloned or given to a router.
+    ///
+    /// The responses of `generate-frames`, `frames`, `frames/stream`, the
+    /// session list, search, session and dictionary routes keep
+    /// their encoded bytes until the transport has written them, so clients that
+    /// read slowly can use the budget up, one of them only its part of it
+    /// ([`PjsAppState::with_client_budget_divisor`]). A response without room is answered
+    /// with `503 Service Unavailable` and `Retry-After`, also one that is larger
+    /// than the whole budget.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{num::NonZeroUsize, sync::Arc};
+    ///
+    /// use pjson_rs::infrastructure::{
+    ///     adapters::{GatInMemoryStreamRepository, InMemoryEventPublisher},
+    ///     http::PjsAppState,
+    /// };
+    ///
+    /// let state = PjsAppState::new(
+    ///     Arc::new(GatInMemoryStreamRepository::new()),
+    ///     Arc::new(InMemoryEventPublisher::new()),
+    /// )
+    /// .with_max_response_bytes(NonZeroUsize::new(64 * 1024 * 1024).unwrap());
+    /// ```
+    #[must_use]
+    pub fn with_max_response_bytes(mut self, max_bytes: NonZeroUsize) -> Self {
+        self.response_budget.resize(max_bytes);
+        self
+    }
+
+    /// Bounds the bytes that the request bodies being received, or waiting to
+    /// be decoded, may hold at once, by default [`DEFAULT_MAX_REQUEST_BYTES`].
+    /// Set it before the state is cloned or given to a router.
+    ///
+    /// A body is charged as it arrives, up to twice its size, whatever its
+    /// `Content-Length` says. A request without room is answered with
+    /// `503 Service Unavailable` and `Retry-After`, also one larger than the
+    /// whole budget. Senders that stall keep their share until the request
+    /// times out; one client gets only its part of the budget
+    /// ([`PjsAppState::with_client_budget_divisor`]).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{num::NonZeroUsize, sync::Arc};
+    ///
+    /// use pjson_rs::infrastructure::{
+    ///     adapters::{GatInMemoryStreamRepository, InMemoryEventPublisher},
+    ///     http::PjsAppState,
+    /// };
+    ///
+    /// let state = PjsAppState::new(
+    ///     Arc::new(GatInMemoryStreamRepository::new()),
+    ///     Arc::new(InMemoryEventPublisher::new()),
+    /// )
+    /// .with_max_request_bytes(NonZeroUsize::new(64 * 1024 * 1024).unwrap());
+    /// ```
+    #[must_use]
+    pub fn with_max_request_bytes(mut self, max_bytes: NonZeroUsize) -> Self {
+        self.request_budget.resize(max_bytes);
+        self
+    }
+
+    /// Sets the part of the response budget, and of the request budget, that one
+    /// client may hold: a `divisor`th of it, by default a quarter. Set it
+    /// before the state is cloned or given to a router.
+    ///
+    /// A body that is all its client holds is not cut at that part, so the
+    /// largest legitimate one still passes. A request above the part is
+    /// answered with `503 Service Unavailable` and `Retry-After`.
+    ///
+    /// A client is the peer address, IPv6 ones by their /64 prefix; forwarded
+    /// headers are not read. [`serve_with_limits`](super::serve_with_limits) and
+    /// `into_make_service_with_connect_info::<SocketAddr>()` report it; plain
+    /// `axum::serve(listener, router)` does not, and then no client is limited.
+    /// Behind a proxy all clients share its address: set `divisor` to 1, which
+    /// leaves clients unlimited.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{num::NonZeroUsize, sync::Arc};
+    ///
+    /// use pjson_rs::infrastructure::{
+    ///     adapters::{GatInMemoryStreamRepository, InMemoryEventPublisher},
+    ///     http::PjsAppState,
+    /// };
+    ///
+    /// // Behind a reverse proxy.
+    /// let state = PjsAppState::new(
+    ///     Arc::new(GatInMemoryStreamRepository::new()),
+    ///     Arc::new(InMemoryEventPublisher::new()),
+    /// )
+    /// .with_client_budget_divisor(NonZeroUsize::MIN);
+    /// ```
+    #[must_use]
+    pub fn with_client_budget_divisor(mut self, divisor: NonZeroUsize) -> Self {
+        self.request_budget.set_client_divisor(divisor);
+        self.response_budget.set_client_divisor(divisor);
+        self
     }
 }
 
@@ -795,8 +920,9 @@ where
 /// route (`GET .../frames/stream`), the permit is released as soon as the handler
 /// returns its `Response` — i.e. once the streaming body starts, not once it
 /// finishes — so this bounds concurrent *request handling*, not concurrent open
-/// streaming bodies; there is currently no mechanism here that bounds the latter
-/// (see [`RESPONSE_BODY_IDLE_TIMEOUT`]'s doc for why that gap remains open).
+/// streaming bodies. The bytes those bodies hold are bounded by
+/// [`PjsAppState::with_max_response_bytes`]; their number is not
+/// (see [`RESPONSE_BODY_IDLE_TIMEOUT`]'s doc).
 const MAX_CONCURRENT_REQUESTS: usize = 512;
 
 /// Whole-request timeout: bounds the time from receiving a request to the handler
@@ -804,8 +930,8 @@ const MAX_CONCURRENT_REQUESTS: usize = 512;
 /// `408 Request Timeout`.
 ///
 /// [`TimeoutLayer`] times the `Service::call` future only — for the streaming route
-/// that future resolves as soon as `create_streaming_response` builds the chunked
-/// `Response`, before any frame is written, so this never cuts off an
+/// that future resolves as soon as the page is encoded and the chunked
+/// `Response` is built, before any frame is written, so this never cuts off an
 /// already-streaming connection. It exists to bound the (normally sub-second)
 /// query/domain-lookup phase common to every route, and — because it sits outer of
 /// [`MAX_CONCURRENT_REQUESTS`]'s layer in [`apply_common_layers`] — also bounds how
@@ -830,12 +956,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// through it instead of plain `axum::serve` (#523).
 ///
 /// On the current streaming route (`GET .../frames/stream`, #511)
-/// `stream_stream_frames` materializes its frames into a `Vec` (bounded by
-/// `MAX_FRAMES_PAGE_SIZE`) before streaming begins, so no upstream source can
-/// stall. The body can still wait mid-stream: a large frame is encoded on the
-/// blocking pool under the command handler's permits (#1055), and the wait for a
-/// permit counts against this timeout. This layer also covers any other route
-/// whose data source stalls while producing (e.g. a slow upstream).
+/// `stream_stream_frames` encodes its page (bounded by `MAX_FRAMES_PAGE_SIZE`)
+/// before streaming begins, so no upstream source can stall. This layer covers
+/// any other route whose data source stalls while producing (e.g. a slow
+/// upstream).
 const RESPONSE_BODY_IDLE_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// Apply the cross-cutting middleware stack shared by all router variants.
@@ -1034,6 +1158,9 @@ pub struct FrameQueryParams {
 // X-Forwarded-For/X-Real-IP behind a known reverse proxy.
 
 /// PJS-specific errors for HTTP endpoints
+///
+/// The `error` text of a response is cut to 512 bytes (with `...` appended),
+/// because several variants quote what the client sent.
 #[derive(Debug, thiserror::Error)]
 pub enum PjsError {
     /// Wraps an application-layer error returned by a CQRS handler.
@@ -1128,6 +1255,16 @@ fn domain_error_status(error: &DomainError) -> StatusCode {
     }
 }
 
+const MAX_ERROR_TEXT_BYTES: usize = 512;
+
+fn cut_error_text(mut text: String) -> String {
+    if text.len() > MAX_ERROR_TEXT_BYTES {
+        text.truncate(text.floor_char_boundary(MAX_ERROR_TEXT_BYTES));
+        text.push_str("...");
+    }
+    text
+}
+
 /// Admits one log line per [`SESSION_SWEEP_INTERVAL`] for refusals that a
 /// client can provoke at any rate.
 struct LogThrottle(Mutex<LogWindow>);
@@ -1205,7 +1342,7 @@ impl IntoResponse for PjsError {
         };
 
         let body = Json(serde_json::json!({
-            "error": error_message
+            "error": cut_error_text(error_message)
         }));
 
         let mut response = (status, body).into_response();

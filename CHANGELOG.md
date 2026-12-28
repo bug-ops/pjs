@@ -18,11 +18,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** one client (peer address) may hold a quarter of the request and response budgets, or a single body, before it is answered with `503`; `PjsAppState::with_client_budget_divisor` changes or removes the limit, as needed behind a proxy (#1069)
+- **Breaking:** session creation, `POST .../streams` and `generate-frames` answer `503` with `Retry-After` when the request bodies being received or not decoded yet reach 256 MiB (`PjsAppState::with_max_request_bytes`) (#1069)
+- **Breaking:** `generate-frames`, `frames`, `frames/stream`, the session list, search, `GET /pjs/sessions/{session_id}` and its `dictionary` answer `503` with `Retry-After` when the response bytes being sent reach 256 MiB (`PjsAppState::with_max_response_bytes`) (#1069)
+- **Breaking:** `GET .../frames/stream` encodes its page before it sends the first byte (#1069)
+- **Breaking:** `create_stream` refuses a document whose patch frames would take more than 64 MiB besides the values; `SourceDocument::encoded_patch_overhead` reports that size (#1069)
+- The WebSocket server decodes messages above 2 KiB under the permits it plans documents with (#1069)
 - **Breaking:** `StreamSession::create_stream` and `create_stream_with_config` refuse a document nested deeper than 64 arrays and objects with `InvalidInput`; `retained_bytes()` of such a document, or of a `Stream` built from it, is `usize::MAX` (#1067)
 - **Breaking:** `StreamRepositoryGat` requires `session_state` and `session_stream_ids` (#1067)
 - Dictionary training runs at most one task per session (#1067)
 - A source document refused by `create_stream` is released off the async worker and outside the repository lock (#1067)
 - `GET .../frames/stream` and `BatchFrameStream::into_stream` encode large stored frames on the blocking pool and yield between ready frames (#1067)
+- **Breaking:** session list, search, get-session and get-stream responses return `SessionSummary`/`StreamSummary` without stream documents, configuration or events; get-session adds `stream_ids` (#1069)
+- **Breaking:** `JsonData` deserialization is limited to 128 MiB of decoded memory (`MAX_DESERIALIZE_BYTES`), `StreamSession::create_stream` and `create_stream_with_config` refuse a document above it, and large `POST .../streams` bodies are decoded fewer at a time (#1069)
 - **Breaking:** `StreamRepositoryGat` requires `aggregate_stats`, and `SystemStatsResponse` gains `scan_limit_reached` (#1033)
 - **Breaking:** an unknown stream is `ApplicationError::NotFound` in every handler (#1033)
 - **Breaking:** `POST /pjs/sessions` and `generate-frames` answer a rejected body with the JSON error envelope; mistyped JSON is `400` instead of `422` (#1033)
@@ -49,6 +57,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- HTTP error responses cut the `error` text to 512 bytes instead of quoting a rejected request in full (#1069)
+- A document replaced by a completed delivery counts against the repository byte limit until it is released (#1069)
 - Formal gate rejects a non-kernel axiom in the model or statements, including a macro-generated one behind `csimp` (#1067)
 - CI runs `create_stream_memory_acceptance` on Linux (#1067)
 - WebSocket budget tests no longer depend on runner speed (#1067)
@@ -57,6 +67,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pjs-js-client`: `WasmBackend` accepts a new stream once `startStream` settles, without `stopStream()` (#1061)
 - `pjs-js-client`: `instanceof PJSError` works across the CommonJS and ESM bundles (#1061)
 - The formal gate rejects macro-generated `implemented_by`/`extern` on model and statement declarations (#1061)
+- Patch frames of documents near the 64-level nesting limit decode again (#1069)
 - `find_session` is no longer slower than before v0.9.0 (#1033)
 - Large documents no longer block a Tokio worker while measured or planned on the HTTP path, and decoded documents waiting to be stored are bounded by the CPU count (#1033)
 - The in-memory byte bound no longer counts document data twice (#1033)

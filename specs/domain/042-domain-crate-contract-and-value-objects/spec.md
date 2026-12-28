@@ -104,7 +104,10 @@ Status: done.
 - rejects NaN/infinite floats (`visit_f64`);
 - maps `u64` above `i64::MAX` to `LargeUnsigned`, so `u64::MAX` round-trips exactly (#830);
 - limits nesting to `MAX_DESERIALIZE_DEPTH` = 64 (error `"JSON nesting depth exceeds maximum of 64"`);
-- caps pre-allocation from `size_hint` at 1 MiB worth of elements (`cautious_capacity`).
+- ignores the `size_hint` of arrays, which grow from empty to 4 items and then by doubling, and caps the pre-allocation of objects from `size_hint` at 1 MiB worth of entries (`cautious_capacity`);
+- limits the heap of one value to `MAX_DESERIALIZE_BYTES` = 128 MiB, counted as `memory_size` counts it (error `"JSON value needs more than 134217728 bytes of memory"`). Containers are charged before they allocate, keys and strings right after; a repeated object key is charged every time. Otherwise the charge depends only on the content, not on the format or on how the serialized value was built: strings and keys at their length, arrays at the capacity above, objects at the table for their entry count. It equals the heap of the result and is what `SourceDocument::deserialized_bytes` reports in advance. The bound is per `deserialize` call, and it is not a ceiling on the heap: the old allocation of a growing container is not counted, so one call may briefly use up to half as much again.
+
+A frame payload ([[044-domain-entities-events-priority-heuristic/spec|044]] FR-044-002) is read by the same visitor but with no memory limit and a nesting limit of 67, three levels for the patch envelope around a document value, so that every frame built from a document of at most 64 levels decodes.
 Status: done. A non-finite `Float` cannot be built by any path (#960).
 
 ### FR-042-010 `JsonData` Eq/Hash/Display/size
@@ -164,7 +167,7 @@ Status: done (behaviour; proptest in `tests/json_path_grammar_acceptance.rs`); L
 
 - NFR-TYPE-042-001: invalid primitive states are unrepresentable for priority (non-zero) and id kinds (phantom marker); path keys are validated at construction.
 - NFR-PERF-042-001: `Id<T>` is layout-identical to `Uuid` (test `id_zero_cost_test.rs`); `Priority` is one byte (`NonZeroU8`, so `Option<Priority>` is one byte).
-- NFR-SEC-042-001: `JsonData` deserialisation is bounded in depth (64) and in pre-allocation.
+- NFR-SEC-042-001: `JsonData` deserialisation is bounded in depth (64), in pre-allocation and in the charged memory of the decoded value (128 MiB).
 - NFR-COMPAT-042-001: `cargo build -p pjs-wasm --target wasm32-unknown-unknown` is exercised by CI wasm-build jobs ([[078-ci-pipeline/spec|078]]); the domain crate's own tests run natively in the main matrix.
 
 ## Data Model
@@ -186,6 +189,7 @@ See FR text. Type inventory: `Priority`, `Id<T>`, `IdMarker`, `SessionMarker`, `
 | `append_key("a.b").to_string()` | `$["a.b"]` |
 | `JsonData::float(NAN)` | `InvalidInput` |
 | JSON nested deeper than 64 | deserialisation error |
+| JSON that decodes to more than 128 MiB of heap | deserialisation error |
 | `set_path` through a non-object | returns `false` |
 
 ## Success Criteria

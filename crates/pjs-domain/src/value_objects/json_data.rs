@@ -8,8 +8,7 @@ use serde::de::{
     Deserialize, DeserializeSeed, Deserializer, Error as DeError, MapAccess, SeqAccess, Visitor,
 };
 use serde::ser::{Serialize, SerializeMap, SerializeSeq, Serializer};
-use std::collections::HashMap;
-use std::fmt;
+use std::{cell::Cell, collections::HashMap, fmt};
 
 /// Domain-specific representation of JSON-like data
 /// This replaces serde_json::Value to maintain Clean Architecture principles
@@ -408,59 +407,99 @@ impl JsonData {
     /// ```
     pub fn memory_size(&self) -> usize {
         // No value nests `usize::MAX` deep, so the walk always completes.
-        self.memory_size_within(usize::MAX).unwrap_or(usize::MAX)
+        self.heap_sizes_within(usize::MAX)
+            .map_or(usize::MAX, |heap| {
+                size_of::<Self>().saturating_add(heap.held)
+            })
     }
 
-    /// [`Self::memory_size`] of a value whose arrays and objects nest at most
-    /// `levels` deep, `None` for a deeper one. Recurses at most `levels + 1`
-    /// levels, however deep the value is.
-    pub(crate) fn memory_size_within(&self, levels: usize) -> Option<usize> {
-        Some(size_of::<Self>().saturating_add(self.heap_size_within(levels)?))
-    }
-
-    /// [`Self::heap_size_within`] of an item of a container. Answering for a
-    /// scalar without a call keeps the walk of a large array flat.
-    #[inline(always)]
-    fn child_heap_size(&self, levels: usize) -> Option<usize> {
+    /// Both heap estimates below a value whose arrays and objects nest at most
+    /// `levels` deep, taken in one walk; `None` for a deeper one. Recurses at
+    /// most `levels + 1` levels, however deep the value is.
+    pub(crate) fn heap_sizes_within(&self, levels: usize) -> Option<HeapSizes> {
         match self {
-            Self::Null
-            | Self::Bool(_)
-            | Self::Integer(_)
-            | Self::LargeUnsigned(_)
-            | Self::Float(_) => Some(0),
-            Self::String(_) | Self::Array(_) | Self::Object(_) => self.heap_size_within(levels),
-        }
-    }
-
-    fn heap_size_within(&self, levels: usize) -> Option<usize> {
-        match self {
-            Self::String(text) => Some(allocation_size(text.capacity())),
+            Self::String(text) => Some(HeapSizes::of_text(text)),
             Self::Array(items) => {
                 let below = levels.checked_sub(1)?;
-                items.iter().try_fold(
-                    allocation_size(items.capacity().saturating_mul(size_of::<Self>())),
-                    |total, item| Some(total.saturating_add(item.child_heap_size(below)?)),
-                )
+                let bytes =
+                    |capacity: usize| allocation_size(capacity.saturating_mul(size_of::<Self>()));
+                let own = HeapSizes {
+                    held: bytes(items.capacity()),
+                    deserialized: bytes(array_capacity(items.len())),
+                };
+                items.iter().try_fold(own, |total, item| {
+                    Some(total.plus(item.child_heap_sizes(below)?))
+                })
             }
             Self::Object(map) => {
                 let below = levels.checked_sub(1)?;
-                map.iter().try_fold(
-                    allocation_size(table_size(map.capacity(), size_of::<(String, Self)>())),
-                    |total, (key, value)| {
-                        Some(
-                            total
-                                .saturating_add(allocation_size(key.capacity()))
-                                .saturating_add(value.child_heap_size(below)?),
-                        )
-                    },
-                )
+                let bytes =
+                    |capacity| allocation_size(table_size(capacity, size_of::<(String, Self)>()));
+                let own = HeapSizes {
+                    held: bytes(map.capacity()),
+                    // The table for `len` entries is the one the visitor grows to.
+                    deserialized: bytes(map.len()),
+                };
+                map.iter().try_fold(own, |total, (key, value)| {
+                    let entry = HeapSizes::of_text(key).plus(value.child_heap_sizes(below)?);
+                    Some(total.plus(entry))
+                })
             }
             Self::Null
             | Self::Bool(_)
             | Self::Integer(_)
             | Self::LargeUnsigned(_)
-            | Self::Float(_) => Some(0),
+            | Self::Float(_) => Some(HeapSizes::default()),
         }
+    }
+
+    /// [`Self::heap_sizes_within`] of an item of a container. Answering for a
+    /// scalar without a call keeps the walk of a large array flat.
+    #[inline(always)]
+    fn child_heap_sizes(&self, levels: usize) -> Option<HeapSizes> {
+        match self {
+            Self::Null
+            | Self::Bool(_)
+            | Self::Integer(_)
+            | Self::LargeUnsigned(_)
+            | Self::Float(_) => Some(HeapSizes::default()),
+            Self::String(_) | Self::Array(_) | Self::Object(_) => self.heap_sizes_within(levels),
+        }
+    }
+}
+
+/// Upper estimates of the heap below a [`JsonData`].
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct HeapSizes {
+    /// With the capacities the value has now.
+    pub(crate) held: usize,
+    /// What [`Deserialize`] charges for the value when it is read back,
+    /// whatever built it and whatever format carries it.
+    pub(crate) deserialized: usize,
+}
+
+impl HeapSizes {
+    fn of_text(text: &String) -> Self {
+        Self {
+            held: allocation_size(text.capacity()),
+            deserialized: allocation_size(text.len()),
+        }
+    }
+
+    fn plus(self, other: Self) -> Self {
+        Self {
+            held: self.held.saturating_add(other.held),
+            deserialized: self.deserialized.saturating_add(other.deserialized),
+        }
+    }
+}
+
+/// Capacity of a deserialized array of `len` items: the visitor grows it from
+/// empty through these sizes, so it does not depend on the input's format.
+fn array_capacity(len: usize) -> usize {
+    match len {
+        0 => 0,
+        len => len.next_power_of_two().max(4),
     }
 }
 
@@ -700,6 +739,12 @@ impl Serialize for JsonData {
 /// format (not just `serde_json`) and constructs each [`JsonData`] variant
 /// in a single pass over the input.
 ///
+/// # Errors
+///
+/// Besides malformed input and non-finite floats, a value nested deeper than
+/// [`MAX_DESERIALIZE_DEPTH`] or needing more memory than
+/// [`MAX_DESERIALIZE_BYTES`] is rejected.
+///
 /// # Examples
 ///
 /// ```
@@ -714,7 +759,36 @@ impl<'de> Deserialize<'de> for JsonData {
     where
         D: Deserializer<'de>,
     {
-        deserializer.deserialize_any(JsonDataVisitor { depth: 0 })
+        JsonDataVisitor {
+            depth: 0,
+            max_depth: MAX_DESERIALIZE_DEPTH,
+            budget: &DecodeBudget::new(MAX_DESERIALIZE_BYTES),
+        }
+        .deserialize(deserializer)
+    }
+}
+
+/// Levels a patch frame's payload nests a value below: the payload object, its
+/// patch list and the patch.
+const PATCH_ENVELOPE_DEPTH: usize = 3;
+
+impl JsonData {
+    /// Deserializes a frame payload, which is built from an accepted document
+    /// and must therefore always decode.
+    ///
+    /// It nests [`PATCH_ENVELOPE_DEPTH`] levels deeper than a document, and its
+    /// memory has no limit: patches repeat their paths, so no multiple of the
+    /// document's size covers it.
+    pub(crate) fn deserialize_payload<'de, D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        JsonDataVisitor {
+            depth: 0,
+            max_depth: MAX_DESERIALIZE_DEPTH + PATCH_ENVELOPE_DEPTH,
+            budget: &DecodeBudget::new(usize::MAX),
+        }
+        .deserialize(deserializer)
     }
 }
 
@@ -737,33 +811,66 @@ impl<'de> Deserialize<'de> for JsonData {
 /// `test_jiter_config_default_max_depth_matches_domain_guard`) and `pjs-wasm`'s
 /// `security::tests::test_default_max_depth_matches_domain_guard`.
 ///
-/// Together with this crate's internal per-collection preallocation cap,
-/// this bounds worst-case retained allocation for one `JsonData::deserialize`
-/// call to, order of magnitude, `MAX_DESERIALIZE_DEPTH` times that cap —
-/// every nesting level can retain up to one level's preallocation while its
-/// children are still being read, and `HashMap`'s bucket-table overhead
-/// pushes the object case somewhat above that product. This bound is per
-/// `deserialize` call, not per process: a server accepting concurrent
-/// requests must still bound concurrency or request-body size on top of it.
+/// The bound is per `deserialize` call, like [`MAX_DESERIALIZE_BYTES`], which
+/// limits the memory of the value.
 pub const MAX_DESERIALIZE_DEPTH: usize = 64;
 
-/// Carries the current nesting depth into a nested [`JsonData`] value.
+/// Most heap bytes one [`JsonData`] may take when it is deserialized, counted
+/// as [`JsonData::memory_size`] counts them.
 ///
-/// `Deserialize::deserialize` takes no state, so a nested `next_element()`
-/// would restart the visitor at depth 0. `DeserializeSeed` is serde's
-/// supported way to thread state through a recursive descent.
-struct JsonDataSeed {
-    depth: usize,
+/// A decoded value can take over 100 times the memory of its text, so a limit
+/// on the input length alone does not bound it. Containers are charged before
+/// they allocate, keys and owned strings right after. A repeated object key is
+/// charged every time; otherwise the charge depends only on the content, not on
+/// the format or on how the serialized value was built, and
+/// [`SourceDocument::deserialized_bytes`](crate::entities::SourceDocument::deserialized_bytes)
+/// tells it in advance.
+///
+/// The limit is not a ceiling on the heap: while a container grows, its old
+/// allocation exists beside the new one and is not counted, so one call may
+/// briefly use up to half as much again.
+///
+/// The bound is per `deserialize` call, not per process: a server accepting
+/// concurrent requests must still bound how many documents it decodes at once.
+///
+/// The payload of a decoded [`Frame`](crate::entities::Frame) is not limited.
+pub const MAX_DESERIALIZE_BYTES: usize = 128 * 1024 * 1024;
+
+/// Heap bytes the value being deserialized may still take.
+struct DecodeBudget {
+    limit: usize,
+    left: Cell<usize>,
 }
 
-impl<'de> DeserializeSeed<'de> for JsonDataSeed {
-    type Value = JsonData;
+impl DecodeBudget {
+    fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            left: Cell::new(limit),
+        }
+    }
 
-    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        deserializer.deserialize_any(JsonDataVisitor { depth: self.depth })
+    fn charge<E: DeError>(&self, bytes: usize) -> Result<(), E> {
+        let left = self.left.get().checked_sub(bytes).ok_or_else(|| {
+            E::custom(format_args!(
+                "JSON value needs more than {} bytes of memory",
+                self.limit
+            ))
+        })?;
+        self.left.set(left);
+        Ok(())
+    }
+
+    /// Charges what growing an array from `capacity` to `grown` items allocates.
+    fn charge_array<E: DeError>(&self, capacity: usize, grown: usize) -> Result<(), E> {
+        let bytes = |items: usize| allocation_size(items.saturating_mul(size_of::<JsonData>()));
+        self.charge(bytes(grown) - bytes(capacity))
+    }
+
+    /// Charges what growing an object from `capacity` to `grown` entries allocates.
+    fn charge_object<E: DeError>(&self, capacity: usize, grown: usize) -> Result<(), E> {
+        let bytes = |entries| allocation_size(table_size(entries, size_of::<(String, JsonData)>()));
+        self.charge(bytes(grown) - bytes(capacity))
     }
 }
 
@@ -801,25 +908,46 @@ fn cautious_capacity<Element>(hint: Option<usize>) -> usize {
     }
 }
 
-struct JsonDataVisitor {
+/// Carries the nesting depth and the memory budget through a recursive descent.
+///
+/// `Deserialize::deserialize` takes no state, so a nested `next_element()`
+/// would restart at depth 0 with a fresh budget. As a [`DeserializeSeed`],
+/// serde's way to thread state, the visitor hands both to every nested value.
+#[derive(Clone, Copy)]
+struct JsonDataVisitor<'b> {
     depth: usize,
+    max_depth: usize,
+    budget: &'b DecodeBudget,
 }
 
-impl JsonDataVisitor {
+impl JsonDataVisitor<'_> {
     /// Descends one container level, or rejects once the depth bound is hit.
-    fn enter<E: DeError>(&self) -> Result<JsonDataSeed, E> {
-        if self.depth >= MAX_DESERIALIZE_DEPTH {
+    fn enter<E: DeError>(self) -> Result<Self, E> {
+        if self.depth >= self.max_depth {
             return Err(E::custom(format_args!(
-                "JSON nesting depth exceeds maximum of {MAX_DESERIALIZE_DEPTH}"
+                "JSON nesting depth exceeds maximum of {}",
+                self.max_depth
             )));
         }
-        Ok(JsonDataSeed {
+        Ok(Self {
             depth: self.depth + 1,
+            ..self
         })
     }
 }
 
-impl<'de> Visitor<'de> for JsonDataVisitor {
+impl<'de> DeserializeSeed<'de> for JsonDataVisitor<'_> {
+    type Value = JsonData;
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for JsonDataVisitor<'_> {
     type Value = JsonData;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -869,11 +997,20 @@ impl<'de> Visitor<'de> for JsonDataVisitor {
             .map_err(E::custom)
     }
 
-    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E> {
+    fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+    where
+        E: DeError,
+    {
+        self.budget.charge(allocation_size(v.len()))?;
         Ok(JsonData::String(v.to_owned()))
     }
 
-    fn visit_string<E>(self, v: String) -> Result<Self::Value, E> {
+    fn visit_string<E>(self, mut v: String) -> Result<Self::Value, E>
+    where
+        E: DeError,
+    {
+        v.shrink_to_fit();
+        self.budget.charge(allocation_size(v.capacity()))?;
         Ok(JsonData::String(v))
     }
 
@@ -881,28 +1018,46 @@ impl<'de> Visitor<'de> for JsonDataVisitor {
     where
         A: SeqAccess<'de>,
     {
-        let seed = self.enter()?;
-        let mut vec = Vec::with_capacity(cautious_capacity::<JsonData>(seq.size_hint()));
-        while let Some(elem) = seq.next_element_seed(JsonDataSeed { depth: seed.depth })? {
-            vec.push(elem);
+        let nested = self.enter()?;
+        // The length hint is ignored: formats differ in giving one, and the
+        // charge must not.
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element_seed(nested)? {
+            if items.len() == items.capacity() {
+                // Grown here, not by `push`, so that it is charged first.
+                let grown = array_capacity(items.len() + 1);
+                self.budget.charge_array(items.capacity(), grown)?;
+                items.reserve_exact(grown - items.len());
+            }
+            items.push(item);
         }
-        Ok(JsonData::Array(vec))
+        Ok(JsonData::Array(items))
     }
 
     fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
     where
         A: MapAccess<'de>,
     {
-        let seed = self.enter()?;
-        let mut obj =
-            HashMap::with_capacity(cautious_capacity::<(String, JsonData)>(map.size_hint()));
+        let nested = self.enter()?;
+        let expected = cautious_capacity::<(String, JsonData)>(map.size_hint());
+        self.budget.charge_object(0, expected)?;
+        let mut entries = HashMap::with_capacity(expected);
         // next_entry() cannot carry a seed for the value, so key and value are
         // read separately. Keys are String, not JsonData, so they do not recurse.
-        while let Some(key) = map.next_key::<String>()? {
-            let value = map.next_value_seed(JsonDataSeed { depth: seed.depth })?;
-            obj.insert(key, value);
+        while let Some(mut key) = map.next_key::<String>()? {
+            key.shrink_to_fit();
+            self.budget.charge(allocation_size(key.capacity()))?;
+            let value = map.next_value_seed(nested)?;
+            if entries.len() == entries.capacity() {
+                // Grown here, not by `insert`, so that it is charged first; one
+                // entry past the capacity takes the next table size.
+                let capacity = entries.capacity();
+                self.budget.charge_object(capacity, capacity + 1)?;
+                entries.reserve(1);
+            }
+            entries.insert(key, value);
         }
-        Ok(JsonData::Object(obj))
+        Ok(JsonData::Object(entries))
     }
 }
 
@@ -1418,5 +1573,124 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("nesting depth"), "{err}");
+    }
+
+    fn heap_sizes(data: &JsonData) -> HeapSizes {
+        data.heap_sizes_within(usize::MAX).unwrap()
+    }
+
+    /// Deserializes within `limit` bytes and returns what was charged.
+    fn decode_within<'de, D: Deserializer<'de>>(
+        limit: usize,
+        deserializer: D,
+    ) -> (Result<JsonData, D::Error>, usize) {
+        let budget = DecodeBudget::new(limit);
+        let data = JsonDataVisitor {
+            depth: 0,
+            max_depth: MAX_DESERIALIZE_DEPTH,
+            budget: &budget,
+        }
+        .deserialize(deserializer);
+        (data, limit - budget.left.get())
+    }
+
+    /// The charge is what the source predicts and what the result takes, the
+    /// same through JSON, through MessagePack and its length hints, and through
+    /// a `serde_json::Value`; one byte less is refused.
+    fn assert_charged_as_predicted(source: &JsonData) {
+        let text = serde_json::to_string(source).unwrap();
+        let packed = rmp_serde::to_vec(source).unwrap();
+        let tree = serde_json::to_value(source).unwrap();
+        let expected = heap_sizes(source).deserialized;
+        let json = |limit| decode_within(limit, &mut serde_json::Deserializer::from_str(&text));
+        let msgpack = |limit| decode_within(limit, &mut rmp_serde::Deserializer::new(&packed[..]));
+        let value = |limit| decode_within(limit, tree.clone());
+
+        for (data, charged) in [
+            (json(usize::MAX).0, json(expected).1),
+            (
+                msgpack(usize::MAX).0.map_err(DeError::custom),
+                msgpack(expected).1,
+            ),
+            (value(usize::MAX).0, value(expected).1),
+        ] {
+            assert_eq!(heap_sizes(&data.unwrap()).held, expected);
+            assert_eq!(charged, expected);
+        }
+
+        if expected > 0 {
+            let error = json(expected - 1).0.unwrap_err().to_string();
+            assert!(error.contains("bytes of memory"), "{error}");
+            assert!(msgpack(expected - 1).0.is_err());
+            assert!(value(expected - 1).0.is_err());
+        }
+    }
+
+    #[test]
+    fn test_deserialize_charge_matches_memory_across_growth() {
+        // The last length is above the preallocation cap of objects, so a
+        // hinted one also grows.
+        for length in [0, 1, 3, 4, 5, 7, 8, 14, 15, 28, 29, 57, 1_000, 20_000] {
+            assert_charged_as_predicted(&JsonData::array(vec![JsonData::Null; length]));
+            assert_charged_as_predicted(&JsonData::object(
+                (0..length)
+                    .map(|i| (i.to_string(), JsonData::string("text")))
+                    .collect(),
+            ));
+        }
+    }
+
+    #[test]
+    fn test_deserialize_charge_ignores_spare_capacity_of_the_source() {
+        let mut text = String::with_capacity(1_000);
+        text.push_str("text");
+        let mut items = Vec::with_capacity(100);
+        items.push(JsonData::String(text));
+        let mut entries = HashMap::with_capacity(100);
+        entries.insert("key".to_string(), JsonData::Array(items));
+
+        assert_charged_as_predicted(&JsonData::Object(entries));
+    }
+
+    fn arbitrary_data() -> impl proptest::strategy::Strategy<Value = JsonData> {
+        use proptest::prelude::*;
+
+        let leaf = prop_oneof![
+            Just(JsonData::Null),
+            any::<i64>().prop_map(JsonData::integer),
+            ".{0,40}".prop_map(JsonData::string),
+        ];
+        leaf.prop_recursive(6, 400, 40, |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..40).prop_map(JsonData::array),
+                prop::collection::hash_map(".{0,6}", inner, 0..40).prop_map(JsonData::object),
+            ]
+        })
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn prop_deserialize_charge_matches_memory(source in arbitrary_data()) {
+            assert_charged_as_predicted(&source);
+        }
+    }
+
+    #[test]
+    fn test_deserialize_charges_repeated_keys_every_time() {
+        let text = r#"{"a":"first value","a":"other value"}"#;
+        let (data, charged) =
+            decode_within(usize::MAX, &mut serde_json::Deserializer::from_str(text));
+        assert!(charged > heap_sizes(&data.unwrap()).held);
+    }
+
+    /// About 1.2 MiB of text that decodes to more than [`MAX_DESERIALIZE_BYTES`].
+    #[test]
+    fn test_deserialize_rejects_value_above_memory_limit() {
+        let chain = format!("{}1{}", "[".repeat(60), "]".repeat(60));
+        let text = format!("[{}]", vec![chain; 10_000].join(","));
+        let error = serde_json::from_str::<JsonData>(&text)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("bytes of memory"), "{error}");
     }
 }

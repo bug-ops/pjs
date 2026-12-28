@@ -9,7 +9,7 @@ use crate::domain::{
     },
     config::limits::{
         MAX_CONCURRENT_STREAMS_PER_SESSION, MAX_FINISHED_STREAMS_PER_SESSION,
-        MAX_SESSION_RETAINED_BYTES, MAX_SESSION_TIMEOUT_SECONDS,
+        MAX_SESSION_RETAINED_BYTES, MAX_SESSION_TIMEOUT_SECONDS, MAX_STREAM_PATCH_OVERHEAD_BYTES,
     },
     entities::{
         Frame, SourceDocument, Stream, StreamMap,
@@ -21,6 +21,7 @@ use crate::domain::{
     value_objects::{JsonData, SessionId, StreamId},
 };
 use jiff::Timestamp;
+use pjson_rs_domain::MAX_DESERIALIZE_BYTES;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
@@ -347,8 +348,7 @@ fn decode_finish_order(
 struct StreamSessionRef<'a> {
     #[serde(with = "pjson_rs_domain::serde_support::session_id")]
     id: SessionId,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    owner: Option<&'a Principal>,
+    owner: &'a Principal,
     state: &'a SessionState,
     config: &'a SessionConfig,
     stats: &'a SessionStats,
@@ -369,33 +369,15 @@ struct StreamSessionRef<'a> {
 
 impl Serialize for StreamSession {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.encoding_view(Some(&self.profile.owner))
-            .serialize(serializer)
+        self.encoding_view().serialize(serializer)
     }
 }
 
-/// Encode a session for clients: the owner, which names a credential, and the
-/// delivery claims are left out.
-pub(crate) fn serialize_without_owner<S: serde::Serializer>(
-    session: &StreamSession,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    session.encoding_view(None).serialize(serializer)
-}
-
-/// [`serialize_without_owner`] for a list of sessions.
-pub(crate) fn serialize_all_without_owner<S: serde::Serializer>(
-    sessions: &[StreamSession],
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    serializer.collect_seq(sessions.iter().map(|session| session.encoding_view(None)))
-}
-
 impl StreamSession {
-    fn encoding_view<'a>(&'a self, owner: Option<&'a Principal>) -> StreamSessionRef<'a> {
+    fn encoding_view(&self) -> StreamSessionRef<'_> {
         StreamSessionRef {
             id: self.id,
-            owner,
+            owner: &self.profile.owner,
             state: self.state(),
             config: &self.profile.config,
             stats: &self.stats,
@@ -411,8 +393,8 @@ impl StreamSession {
                 .collect(),
             pending_events: &self.pending_events,
             client: &self.profile.client,
-            next_delivery_epoch: owner.and(NonZeroU64::new(self.next_delivery_epoch)),
-            delivery_claims: owner.map_or_else(Vec::new, |_| self.encode_claims()),
+            next_delivery_epoch: NonZeroU64::new(self.next_delivery_epoch),
+            delivery_claims: self.encode_claims(),
         }
     }
 
@@ -918,10 +900,13 @@ impl StreamSession {
     ///
     /// Returns [`DomainError::InvalidSessionState`] unless the session is
     /// active, [`DomainError::InvalidInput`] for a document that alone exceeds
-    /// the session bound or nests arrays and objects deeper than
-    /// [`MAX_DESERIALIZE_DEPTH`], which a persisted session could not be read
-    /// back with, and [`DomainError::TooManyStreams`] when the active streams
-    /// leave no room, by count or by size. A refusal changes nothing.
+    /// the session bound, nests arrays and objects deeper than
+    /// [`MAX_DESERIALIZE_DEPTH`] or is above [`MAX_DESERIALIZE_BYTES`] once
+    /// deserialized (a persisted session could not be read back with either),
+    /// or whose patches would repeat more than
+    /// [`MAX_STREAM_PATCH_OVERHEAD_BYTES`] of paths, and
+    /// [`DomainError::TooManyStreams`] when the active streams leave no room,
+    /// by count or by size. A refusal changes nothing.
     ///
     /// [`MAX_DESERIALIZE_DEPTH`]: crate::domain::value_objects::MAX_DESERIALIZE_DEPTH
     pub fn create_stream(&mut self, source_data: JsonData) -> DomainResult<StreamId> {
@@ -972,6 +957,23 @@ impl StreamSession {
             return Err(DomainError::InvalidInput(format!(
                 "Document needs {bytes} bytes, above the {MAX_SESSION_RETAINED_BYTES} \
                  a session may retain"
+            )));
+        }
+        // A session holding it could not be read back from a store.
+        let decoded = document.deserialized_bytes();
+        if decoded > MAX_DESERIALIZE_BYTES {
+            return Err(DomainError::InvalidInput(format!(
+                "Document takes {decoded} bytes to deserialize, above the limit of \
+                 {MAX_DESERIALIZE_BYTES}"
+            )));
+        }
+
+        // Patches repeat their paths, which the retained size does not reflect.
+        let overhead = document.encoded_patch_overhead();
+        if overhead > MAX_STREAM_PATCH_OVERHEAD_BYTES {
+            return Err(DomainError::InvalidInput(format!(
+                "Patch paths of the document take {overhead} bytes, above the limit of \
+                 {MAX_STREAM_PATCH_OVERHEAD_BYTES}"
             )));
         }
 
@@ -1320,6 +1322,50 @@ mod tests {
         );
     }
 
+    /// Reads the persisted forms of `session` back.
+    fn assert_reloads(session: &StreamSession) {
+        let json = serde_json::to_vec(session).unwrap();
+        serde_json::from_slice::<StreamSession>(&json).expect("the JSON form reloads");
+        let packed = rmp_serde::to_vec_named(session).unwrap();
+        rmp_serde::from_slice::<StreamSession>(&packed).expect("the MessagePack form reloads");
+    }
+
+    /// Close to the decoding memory limit, so any difference in what two
+    /// formats charge for it would show.
+    #[test]
+    fn test_decoded_document_reloads_from_every_format() {
+        let text = format!(
+            r#"{{"a":[{}0],"s":"{}"}}"#,
+            "0,".repeat((1 << 21) - 1),
+            "x".repeat(5_900_000)
+        );
+        let document: JsonData = serde_json::from_str(&text).unwrap();
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+
+        session.create_stream(document).unwrap();
+
+        assert_reloads(&session);
+    }
+
+    /// Built without spare capacity, such a document is small enough for the
+    /// session bound but could not be decoded again.
+    #[test]
+    fn test_document_that_could_not_reload_is_refused() {
+        let numbers = |count| JsonData::array(vec![JsonData::integer(0); count]);
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        session.take_events();
+
+        let refused = session.create_stream(numbers(2_200_000));
+
+        assert_matches!(refused, Err(DomainError::InvalidInput(_)));
+        assert_eq!(session.retained_bytes(), 0);
+        assert!(session.take_events().is_empty());
+        session.create_stream(numbers(1 << 21)).unwrap();
+        assert_reloads(&session);
+    }
+
     #[test]
     fn test_refused_stream_leaves_the_session_unchanged() {
         let mut session = StreamSession::new(SessionConfig::default());
@@ -1379,6 +1425,36 @@ mod tests {
         assert_matches!(configured, Err(DomainError::InvalidInput(_)));
         assert_eq!(session.stats().total_streams, 0);
         assert!(session.take_events().is_empty());
+    }
+
+    /// `leaves` values below one key, so that the key is part of every patch.
+    fn under_a_long_key(key_len: usize, leaves: usize) -> JsonData {
+        let leaves = (0..leaves).map(|i| (format!("{i:04}"), JsonData::Null));
+        let inner = JsonData::Object(leaves.collect());
+        JsonData::Object(HashMap::from([("k".repeat(key_len), inner)]))
+    }
+
+    #[test]
+    fn test_patch_paths_are_bounded_per_stream() {
+        let leaves = 1_024;
+        // Besides the long key every patch takes its envelope (40 bytes), the
+        // dot before that key and `.0000`.
+        let key_len = MAX_STREAM_PATCH_OVERHEAD_BYTES / leaves - 46;
+        let fits = SourceDocument::from(under_a_long_key(key_len, leaves));
+        assert_eq!(
+            fits.encoded_patch_overhead(),
+            MAX_STREAM_PATCH_OVERHEAD_BYTES
+        );
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        session.take_events();
+
+        let refused = session.create_stream(under_a_long_key(key_len + 1, leaves));
+
+        assert_matches!(refused, Err(DomainError::InvalidInput(_)));
+        assert_eq!(session.stats().total_streams, 0);
+        assert!(session.take_events().is_empty());
+        session.create_stream_with_config(fits, None).unwrap();
     }
 
     #[test]

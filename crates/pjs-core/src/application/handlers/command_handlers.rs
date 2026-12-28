@@ -27,7 +27,7 @@ use std::collections::HashSet;
 use std::convert::Infallible;
 #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
 use std::mem::DropGuard;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -481,9 +481,10 @@ where
     /// `read` decodes into the command.
     ///
     /// A large request is decoded and measured in one job on the blocking pool
-    /// under one of the handler's document permits, and the permit is held until
-    /// the stream is stored: the number of decoded documents waiting at once
-    /// does not grow with the number of callers, which a transport that decodes
+    /// under a share of the handler's document permits that grows with the
+    /// memory it may decode to, held until the stream is stored: neither the
+    /// number of decoded documents waiting at once nor their memory grows with
+    /// the number of callers, which a transport that decodes
     /// first and then handles a [`CreateStreamCommand`] cannot promise. Dropping
     /// the future while it waits for a permit discards the request; afterwards
     /// the creation finishes on its own.
@@ -503,13 +504,13 @@ where
         E: Send + 'static,
         D: FnOnce() -> Result<CreateStreamCommand, E> + Send + 'static,
     {
-        let large = encoded_len > offload::INLINE_DOCUMENT_MAX_COST;
-        self.create_stream_read_by(large, read).await
+        self.create_stream_read_by(offload::decoding_permits(encoded_len), read)
+            .await
     }
 
     async fn create_stream_read_by<E, D>(
         &self,
-        large: bool,
+        permits: Option<NonZeroU32>,
         read: D,
     ) -> ApplicationResult<Result<StreamId, E>>
     where
@@ -518,7 +519,7 @@ where
     {
         // Waited for by the caller's own future, so a dropped caller leaves
         // nothing queued behind it.
-        let permit = offload::permit_for(&self.document_permits, large).await;
+        let permit = offload::permits_for(&self.document_permits, permits).await;
         // A dropped caller must not orphan the frames of a stream retired to
         // make room.
         self.run_detached(|handler| async move {
@@ -661,9 +662,9 @@ where
     type Response = StreamId;
 
     async fn handle(&self, command: CreateStreamCommand) -> ApplicationResult<Self::Response> {
-        let large = offload::is_large(&command.source_data);
+        let permits = offload::is_large(&command.source_data).then_some(NonZeroU32::MIN);
         let Ok(stream_id) = self
-            .create_stream_read_by(large, move || Ok::<_, Infallible>(command))
+            .create_stream_read_by(permits, move || Ok::<_, Infallible>(command))
             .await?;
         Ok(stream_id)
     }
