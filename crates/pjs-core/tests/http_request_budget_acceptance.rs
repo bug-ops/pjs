@@ -12,7 +12,7 @@
 )]
 
 use std::{
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     num::NonZeroUsize,
     sync::Arc,
     time::Duration,
@@ -58,6 +58,8 @@ enum Clients {
 
 struct Server {
     addr: SocketAddr,
+    /// The same server on ::1.
+    other_addr: SocketAddr,
     /// `/pjs/sessions/{id}/streams`
     streams: String,
 }
@@ -87,17 +89,28 @@ async fn server(budget: usize, clients: Clients) -> Server {
         session["session_id"].as_str().unwrap()
     );
 
-    // Both address families, so that one test can be two clients.
-    let listener = TcpListener::bind("[::]:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    tokio::spawn(serve_with_limits(
-        listener,
-        router,
-        ConnectionLimits::default(),
-        ShutdownConfig::default(),
-    ));
-    Server { addr, streams }
+    // One listener per address family, because `[::]` takes no IPv4 on Windows.
+    let [addr, other_addr] = [
+        IpAddr::from(Ipv4Addr::LOCALHOST),
+        IpAddr::from(Ipv6Addr::LOCALHOST),
+    ]
+    .map(|ip| {
+        let listener = std::net::TcpListener::bind((ip, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(serve_with_limits(
+            TcpListener::from_std(listener).unwrap(),
+            router.clone(),
+            ConnectionLimits::default(),
+            ShutdownConfig::default(),
+        ));
+        addr
+    });
+    Server {
+        addr,
+        other_addr,
+        streams,
+    }
 }
 
 /// A stream creation of about `len` bytes.
@@ -232,7 +245,8 @@ impl Server {
     /// The same server, reached from ::1.
     fn at_another_address(&self) -> Self {
         Self {
-            addr: SocketAddr::from((Ipv6Addr::LOCALHOST, self.addr.port())),
+            addr: self.other_addr,
+            other_addr: self.addr,
             streams: self.streams.clone(),
         }
     }

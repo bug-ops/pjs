@@ -12,7 +12,7 @@
 )]
 
 use std::{
-    net::{Ipv4Addr, Ipv6Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     num::NonZeroUsize,
     sync::Arc,
     time::Duration,
@@ -78,25 +78,34 @@ enum Clients {
 #[derive(Clone, Copy)]
 struct Client(SocketAddr);
 
-/// Serves `router` with little room in the socket buffers, to clients on
-/// 127.0.0.1 and ::1.
-fn serve(router: Router) -> Client {
-    let socket = TcpSocket::new_v6().unwrap();
-    socket.set_send_buffer_size(SOCKET_BUFFER).unwrap();
-    socket.bind("[::]:0".parse().unwrap()).unwrap();
-    let listener = socket.listen(1024).unwrap();
-    let port = listener.local_addr().unwrap().port();
-    tokio::spawn(serve_with_limits(
-        listener,
-        router,
-        ConnectionLimits::default(),
-        ShutdownConfig::default(),
-    ));
-    Client(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+/// Serves `router` with little room in the socket buffers, to a client on
+/// 127.0.0.1 and one on ::1.
+fn serve(router: Router) -> [Client; 2] {
+    // One listener per address family, because `[::]` takes no IPv4 on Windows.
+    [
+        (TcpSocket::new_v4(), IpAddr::from(Ipv4Addr::LOCALHOST)),
+        (TcpSocket::new_v6(), IpAddr::from(Ipv6Addr::LOCALHOST)),
+    ]
+    .map(|(socket, ip)| {
+        let socket = socket.unwrap();
+        socket.set_send_buffer_size(SOCKET_BUFFER).unwrap();
+        socket.bind(SocketAddr::new(ip, 0)).unwrap();
+        let listener = socket.listen(1024).unwrap();
+        let client = Client(listener.local_addr().unwrap());
+        tokio::spawn(serve_with_limits(
+            listener,
+            router.clone(),
+            ConnectionLimits::default(),
+            ShutdownConfig::default(),
+        ));
+        client
+    })
 }
 
 struct Server {
     client: Client,
+    /// A client of the same server at another address.
+    other: Client,
     router: Router,
     store: Arc<InMemoryFrameStore>,
     /// `/pjs/sessions/{id}`
@@ -155,8 +164,10 @@ async fn server(clients: Clients) -> Server {
     assert_eq!(length, Some(generated.len()));
     assert!(generated.len() > TEXT_LEN);
 
+    let [client, other] = serve(router.clone());
     Server {
-        client: serve(router.clone()),
+        client,
+        other,
         router,
         store,
         session,
@@ -437,7 +448,7 @@ async fn session_list_server(budget: usize) -> (Client, [String; 3]) {
         format!("/pjs/sessions/search?limit={LISTED}"),
         session,
     ];
-    (serve(router), uris)
+    (serve(router)[0], uris)
 }
 
 #[tokio::test]
@@ -528,8 +539,7 @@ async fn one_client_cannot_use_up_the_budget_for_another() {
 
     // A quarter of the budget holds one page of this size.
     assert_eq!(unread.len(), 1);
-    let other = Client(SocketAddr::from((Ipv6Addr::LOCALHOST, client.0.port())));
-    let (status, _, body) = other.get(&path).await;
+    let (status, _, body) = server.other.get(&path).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.len() > TEXT_LEN);
 }
@@ -564,7 +574,7 @@ async fn the_session_dictionary_is_charged_to_the_budget() {
             .unwrap();
 
         let path = format!("/pjs/sessions/{session}/dictionary");
-        let (status, headers, body) = serve(router).get(&path).await;
+        let (status, headers, body) = serve(router)[0].get(&path).await;
 
         assert_eq!(status, expected, "{headers}");
         if status == StatusCode::OK {
