@@ -88,6 +88,14 @@ impl StreamRepositoryGat for MockRepository {
         Ok(self.sessions.lock().get(&session_id).cloned())
     }
 
+    async fn read_session<T: Send>(
+        &self,
+        session_id: SessionId,
+        read: impl FnOnce(&StreamSession) -> T + Send,
+    ) -> pjson_rs::domain::DomainResult<Option<T>> {
+        Ok(self.sessions.lock().get(&session_id).map(read))
+    }
+
     async fn save_session(&self, session: StreamSession) -> pjson_rs::domain::DomainResult<()> {
         self.sessions.lock().insert(session.id(), session);
         Ok(())

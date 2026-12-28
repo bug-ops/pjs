@@ -55,6 +55,19 @@ gat_port! {
         /// returned.
         async fn session_stream_ids(&self, session_id: SessionId) -> Vec<StreamId>;
 
+        /// Apply `read` to the stored session and return what it produces, or
+        /// `None` for an unknown session. Must not copy the session, so that a
+        /// query costs only what `read` copies.
+        ///
+        /// An implementation may run `read` under a lock: it must be short,
+        /// must not block and must not call back into the repository. The
+        /// answer is a snapshot that may be stale as soon as it is returned.
+        async fn read_session<T: Send>(
+            &self,
+            session_id: SessionId,
+            read: impl FnOnce(&StreamSession) -> T + Send
+        ) -> Option<T>;
+
         /// Save session (insert or update).
         ///
         /// This is a blind overwrite of the entire stored session, not a

@@ -25,11 +25,16 @@ use parking_lot::Mutex;
 #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
 use std::collections::HashSet;
 use std::convert::Infallible;
-#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+#[cfg(any(
+    feature = "http-server",
+    all(feature = "compression", not(target_arch = "wasm32"))
+))]
 use std::mem::DropGuard;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(feature = "http-server")]
+use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tracing::Instrument;
 
@@ -123,7 +128,8 @@ where
     }
 
     /// Run `encode` on the frames of a response, off the async worker when they
-    /// are large. `encode` owns the frames, so they are released there too.
+    /// are large. `encode` owns the frames, so they are released there too, and
+    /// a caller that gives up before it started releases them off the worker.
     #[cfg(feature = "http-server")]
     pub(crate) async fn encode_frames<T: Send + 'static>(
         &self,
@@ -131,7 +137,7 @@ where
         encode: impl FnOnce(Vec<Frame>) -> T + Send + 'static,
     ) -> T {
         let large = offload::are_frames_large(&frames);
-        offload::run_bounded(&self.document_permits, large, move || encode(frames)).await
+        run_consuming(&self.document_permits, large, frames, encode).await
     }
 
     /// Train the session dictionary on `frames` in a task of its own, so that
@@ -840,6 +846,32 @@ impl CommandValidator {
     }
 }
 
+/// [`offload::run_bounded`] for a job that consumes `input`: a large one is
+/// released on the blocking pool also when this future is dropped while it
+/// waits for a permit, as by a client that disconnects.
+#[cfg(feature = "http-server")]
+async fn run_consuming<I, T>(
+    permits: &Arc<Semaphore>,
+    large: bool,
+    input: I,
+    work: impl FnOnce(I) -> T + Send + 'static,
+) -> T
+where
+    I: Send + 'static,
+    T: Send + 'static,
+{
+    let input = DropGuard::new(input, move |input| {
+        if large && let Ok(runtime) = Handle::try_current() {
+            runtime.spawn_blocking(move || drop(input));
+        }
+    });
+    let permit = offload::permit_for(permits, large).await;
+    // The job must not own the guard: tokio 1.53 drops a job refused at shutdown
+    // under the blocking pool lock, which `spawn_blocking` takes again.
+    let input = DropGuard::dismiss(input);
+    offload::run_permitted(permit, move || work(input)).await.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1020,6 +1052,31 @@ mod tests {
             self.deleted
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())
+        }
+    }
+
+    #[cfg(feature = "http-server")]
+    #[tokio::test]
+    async fn an_abandoned_wait_releases_a_large_input_off_the_worker() {
+        struct Probe(std::sync::mpsc::Sender<std::thread::ThreadId>);
+        impl Drop for Probe {
+            fn drop(&mut self) {
+                let _ = self.0.send(std::thread::current().id());
+            }
+        }
+        let worker = std::thread::current().id();
+        let no_permits = Arc::new(Semaphore::new(0));
+
+        for (large, released_on_worker) in [(true, false), (false, true)] {
+            let (sender, released) = std::sync::mpsc::channel();
+            let probe = Probe(sender);
+            {
+                let mut run = std::pin::pin!(run_consuming(&no_permits, large, probe, drop));
+                // A large input waits for a permit and is abandoned there.
+                assert_eq!(futures::poll!(run.as_mut()).is_pending(), large);
+            }
+            let thread = released.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(thread == worker, released_on_worker, "large: {large}");
         }
     }
 

@@ -103,7 +103,7 @@ See [[062-http-serve-connection-limits/spec|062]]: header timeout 10 s, duration
 | Outgoing queue (server and client) | 1000 messages, 16 MiB | `OUTGOING_QUEUE_CAPACITY`, `MAX_QUEUED_OUTGOING_BYTES`, `MESSAGE_QUEUE_CAPACITY`, `MAX_QUEUED_MESSAGE_BYTES` |
 | Live sessions per connection (server) | 64 default; `429` above | `DEFAULT_MAX_SESSIONS_PER_CONNECTION`, `with_max_sessions_per_connection` |
 | Client connect timeout | 30 s | `ConnectTimeout` |
-| WebSocket tickets | capacity 1024; 8 per authenticated principal; TTL at most 30 s; offer of at most 8 entries / 4 KiB | `ticket.rs` |
+| WebSocket tickets | capacity 1024; 8 per authenticated principal; TTL at most 30 s; offer of at most 8 entries / 4 KiB; 5 s per store call | `ticket.rs`, `ticket_store.rs` |
 | Upgrade secret | 1..=16 KiB | `SecretToken` |
 | Client sessions | 1024 default (`NonZeroUsize`); 16 MiB per session | `WebSocketClientConfig` |
 | Session sweep | every 60 s, max age 3600 s (backstop; streams end earlier via the deadline) | `SESSION_CLEANUP_INTERVAL`, `SESSION_MAX_AGE` |

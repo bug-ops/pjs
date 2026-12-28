@@ -1,9 +1,5 @@
 //! WebSocket security integration tests
 #![cfg(feature = "websocket-server")]
-#![expect(
-    clippy::expect_used,
-    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
-)]
 
 use core::assert_matches;
 use pjson_rs::{
@@ -296,6 +292,10 @@ mod origin_allow_list {
     };
 
     /// Spawn a WebSocket router with a caller-provided transport.
+    #[expect(
+        clippy::expect_used,
+        reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+    )]
     async fn spawn_ws_test_server_with(
         transport: AxumWebSocketTransport,
     ) -> (SocketAddr, Arc<AxumWebSocketTransport>) {
@@ -322,6 +322,10 @@ mod origin_allow_list {
         format!("ws://{addr}/ws")
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+    )]
     fn request_with_origin(
         addr: SocketAddr,
         origin: &str,

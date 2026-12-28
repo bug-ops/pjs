@@ -6,10 +6,6 @@
 //! with the `mimalloc` feature, which registers another one.
 
 #![cfg(all(feature = "http-server", not(feature = "mimalloc")))]
-#![expect(
-    clippy::unwrap_used,
-    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
-)]
 
 use std::num::NonZeroUsize;
 
@@ -57,6 +53,10 @@ fn oversized_body() -> Bytes {
 
 /// Runs `requests` at once and returns their responses with the most bytes
 /// allocated on top of the starting heap.
+#[expect(
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 async fn run_at_once(requests: usize, body: &Bytes) -> (Vec<Response>, usize) {
     let (app, uri) = router_with_one_stream_session();
     let baseline = start_peak();

@@ -54,6 +54,8 @@ pub use client::{
 mod fuzzing_gate {}
 
 #[cfg(feature = "websocket-server")]
+pub use crate::domain::ports::ticket_store::{TicketTtl, TicketTtlOutOfRange};
+#[cfg(feature = "websocket-server")]
 pub use controller::{AdaptiveStreamController, ClientMetrics, ConnectionId, CreateSessionError};
 pub use protocol::{
     Framing, MAX_PATCH_PATH_DEPTH, MaxFrameSize, PJS_SUBPROTOCOL_V1, StreamOptions, WirePatch,
@@ -67,8 +69,7 @@ pub use server::{AxumWebSocketTransport, DropReason, SendOutcome, create_websock
 #[cfg(feature = "websocket-server")]
 pub use ticket::{
     IssuedTicket, QuotaExceedsCapacity, RejectAll, RejectService, TicketIssueError, TicketQuota,
-    TicketTtl, TicketTtlOutOfRange, WsTicket, WsTicketLayer, WsTicketService, WsTicketStore,
-    create_ws_ticket_router,
+    WsTicket, WsTicketLayer, WsTicketService, WsTicketStore, create_ws_ticket_router,
 };
 #[cfg(feature = "websocket-client")]
 pub use tls::{CustomRoots, KeyExchange, TrustRoots, TrustRootsError};

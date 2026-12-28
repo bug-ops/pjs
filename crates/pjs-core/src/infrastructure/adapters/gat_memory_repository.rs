@@ -349,6 +349,14 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
             .unwrap_or_default())
     }
 
+    async fn read_session<T: Send>(
+        &self,
+        session_id: SessionId,
+        read: impl FnOnce(&StreamSession) -> T + Send,
+    ) -> DomainResult<Option<T>> {
+        Ok(self.store.read_with(&session_id, read))
+    }
+
     async fn save_session(&self, session: StreamSession) -> DomainResult<()> {
         let bytes = session.retained_bytes();
         self.ensure_fits(bytes)?;
