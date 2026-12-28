@@ -19,7 +19,7 @@ use std::time::Duration;
 use axum::{Router, http::StatusCode};
 use batch25_support::{call, started_stream};
 use pjson_rs::domain::{
-    DomainError, DomainEvent, DomainResult, StreamSession,
+    DomainError, DomainEvent, DomainResult, SessionState, StreamSession,
     aggregates::delivery::{
         CompleteRejected, DELIVERY_LEASE, DELIVERY_WALL_LIMIT, DeliveryEpoch, StreamDelivery,
     },
@@ -52,6 +52,12 @@ impl StreamRepositoryGat for ScriptedRepository {
     }
     async fn session_owner(&self, id: SessionId) -> DomainResult<Option<Principal>> {
         self.inner.session_owner(id).await
+    }
+    async fn session_state(&self, id: SessionId) -> DomainResult<Option<SessionState>> {
+        self.inner.session_state(id).await
+    }
+    async fn session_stream_ids(&self, id: SessionId) -> DomainResult<Vec<StreamId>> {
+        self.inner.session_stream_ids(id).await
     }
     async fn save_session(&self, session: StreamSession) -> DomainResult<()> {
         self.inner.save_session(session).await

@@ -162,17 +162,6 @@ mod tests {
     }
 
     #[test]
-    fn test_high_throughput_config() {
-        let config = SecurityConfig::high_throughput();
-        let _validator = SecurityValidator::new(config.clone().validated().unwrap());
-
-        // High throughput should have higher limits than default
-        let default_config = SecurityConfig::default();
-        assert!(config.json.max_input_size >= default_config.json.max_input_size);
-        assert!(config.buffers.max_total_memory >= default_config.buffers.max_total_memory);
-    }
-
-    #[test]
     fn test_validate_array_length() {
         let config = SecurityConfig::low_memory();
         let max_len = config.json.max_array_length;

@@ -13,7 +13,7 @@
 use crate::domain::{
     aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
     entities::{Frame, SourceDocument, stream::StreamConfig},
-    events::DomainEvent,
+    events::{DomainEvent, SessionState},
     principal::Principal,
     value_objects::{Priority, SessionId, StreamId},
 };
@@ -40,6 +40,20 @@ gat_port! {
         /// The owner of `session_id`, or `None` for an unknown session. Must not
         /// copy the session.
         async fn session_owner(&self, session_id: SessionId) -> Option<Principal>;
+
+        /// The state of `session_id` as [`StreamSession::state`] reports it, or
+        /// `None` for an unknown session. Must not copy the session.
+        ///
+        /// The answer is a snapshot that may be stale as soon as it is
+        /// returned.
+        async fn session_state(&self, session_id: SessionId) -> Option<SessionState>;
+
+        /// The ids of the streams `session_id` holds, none for an unknown
+        /// session. Must not copy the session.
+        ///
+        /// The answer is a snapshot that may be stale as soon as it is
+        /// returned.
+        async fn session_stream_ids(&self, session_id: SessionId) -> Vec<StreamId>;
 
         /// Save session (insert or update).
         ///
@@ -72,7 +86,8 @@ gat_port! {
         /// mutation of the *same* session (e.g. a `complete_stream_delivery_atomic`
         /// call for a different stream) cannot race and silently drop this call's
         /// update to `SessionStats` (see issue #457). The caller builds the
-        /// [`SourceDocument`], so no lock is held while it is traversed.
+        /// [`SourceDocument`], so no lock is held while it is traversed, and
+        /// a refused one must not be released under a lock either.
         /// The returned events are
         /// *all* events pending on the session at the moment this call drains
         /// them, not only the ones this call produced: under concurrent callers

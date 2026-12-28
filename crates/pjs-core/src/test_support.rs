@@ -10,7 +10,7 @@ use crate::domain::{
     DomainError, DomainResult,
     aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
     entities::{Frame, SourceDocument, stream::StreamConfig},
-    events::DomainEvent,
+    events::{DomainEvent, SessionState},
     ports::{
         EventPublisherGat, EvictedSession, OwnerFilter, SessionPagination, SessionQueryCriteria,
         SessionQueryResult, SessionSortField, SortOrder, StreamRepositoryGat, SystemTotals,
@@ -27,22 +27,32 @@ use std::collections::HashMap;
 /// this mock don't need per-key concurrency.
 pub(crate) struct MockRepository {
     sessions: parking_lot::Mutex<HashMap<SessionId, StreamSession>>,
+    full_reads: std::sync::atomic::AtomicUsize,
 }
 
 impl MockRepository {
     pub(crate) fn new() -> Self {
         Self {
             sessions: parking_lot::Mutex::new(HashMap::new()),
+            full_reads: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 
     pub(crate) fn add_session(&self, session: StreamSession) {
         self.sessions.lock().insert(session.id(), session);
     }
+
+    /// How often a caller asked for a whole session.
+    #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+    pub(crate) fn full_reads(&self) -> usize {
+        self.full_reads.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl StreamRepositoryGat for MockRepository {
     async fn find_session(&self, session_id: SessionId) -> DomainResult<Option<StreamSession>> {
+        self.full_reads
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(self.sessions.lock().get(&session_id).cloned())
     }
 
@@ -52,6 +62,23 @@ impl StreamRepositoryGat for MockRepository {
             .lock()
             .get(&session_id)
             .map(|session| session.owner().clone()))
+    }
+
+    async fn session_state(&self, session_id: SessionId) -> DomainResult<Option<SessionState>> {
+        Ok(self
+            .sessions
+            .lock()
+            .get(&session_id)
+            .map(|session| session.state().clone()))
+    }
+
+    async fn session_stream_ids(&self, session_id: SessionId) -> DomainResult<Vec<StreamId>> {
+        Ok(self
+            .sessions
+            .lock()
+            .get(&session_id)
+            .map(|session| session.streams().iter().map(|(id, _)| id).collect())
+            .unwrap_or_default())
     }
 
     async fn save_session(&self, session: StreamSession) -> DomainResult<()> {

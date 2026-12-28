@@ -42,7 +42,7 @@ use crate::domain::{
     aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
     config::limits::{DEFAULT_MAX_RETAINED_BYTES, DEFAULT_MAX_SESSIONS},
     entities::{Frame, SourceDocument, Stream, stream::StreamConfig},
-    events::DomainEvent,
+    events::{DomainEvent, SessionState},
     ports::{
         EvictedSession, OwnerFilter, SessionPagination, SessionQueryCriteria, SessionQueryResult,
         SessionSortField, SortOrder, StreamRepositoryGat, SystemTotals,
@@ -332,6 +332,21 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
             .read_with(&session_id, |session| session.owner().clone()))
     }
 
+    async fn session_state(&self, session_id: SessionId) -> DomainResult<Option<SessionState>> {
+        Ok(self
+            .store
+            .read_with(&session_id, |session| session.state().clone()))
+    }
+
+    async fn session_stream_ids(&self, session_id: SessionId) -> DomainResult<Vec<StreamId>> {
+        Ok(self
+            .store
+            .read_with(&session_id, |session| {
+                session.streams().iter().map(|(id, _)| id).collect()
+            })
+            .unwrap_or_default())
+    }
+
     async fn save_session(&self, session: StreamSession) -> DomainResult<()> {
         let bytes = session.retained_bytes();
         self.ensure_fits(bytes)?;
@@ -368,10 +383,12 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         config: Option<StreamConfig>,
     ) -> DomainResult<(StreamId, Vec<DomainEvent>)> {
         let charge = document.retained_bytes();
-        self.update_reserving(session_id, |session| {
+        // Keeps a refused document alive past the shard lock.
+        let held = document.clone();
+        let created = self.update_reserving(session_id, |session| {
             // Decided under the shard lock, before anything is reserved or
             // retired; only the growth past the retired streams is reserved.
-            let reserved = session.plan_new_stream(charge).and_then(|retired| {
+            let reserved = session.plan_new_stream(&document).and_then(|retired| {
                 self.ensure_fits(charge)?;
                 let growth = charge.saturating_sub(retired.bytes);
                 self.reserve(growth)?;
@@ -386,8 +403,14 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
                 }
                 Err(refused) => (0, Err(refused)),
             }
-        })
-        .unwrap_or_else(|| Err(Self::session_not_found(session_id)))
+        });
+        let created = created.unwrap_or_else(|| Err(Self::session_not_found(session_id)));
+        if created.is_err() {
+            // The charge overestimates the release cost: errs towards the blocking pool.
+            let large = charge > offload::INLINE_DOCUMENT_MAX_COST;
+            offload::run_bounded(&self.delivery_permits, large, move || drop(held)).await;
+        }
+        created
     }
 
     /// Atomically start a stream, holding the `DashMap` shard lock for
@@ -1827,6 +1850,85 @@ mod tests {
             .await;
 
             assert_eq!(committed.is_ok(), inline, "{case}-byte document");
+        }
+    }
+
+    #[tokio::test]
+    async fn test_narrow_reads_follow_the_stored_session() {
+        let repo = GatInMemoryStreamRepository::new();
+        let session = active_session();
+        let id = session.id();
+        assert_eq!(repo.session_state(id).await.unwrap(), None);
+        assert_eq!(repo.session_stream_ids(id).await.unwrap(), []);
+        repo.save_session(session).await.unwrap();
+        let first = new_stream(&repo, id).await.unwrap();
+        let second = new_stream(&repo, id).await.unwrap();
+
+        let mut stream_ids = repo.session_stream_ids(id).await.unwrap();
+        stream_ids.sort_by_key(ToString::to_string);
+        let mut created = [first, second];
+        created.sort_by_key(ToString::to_string);
+        assert_eq!(stream_ids, created);
+        assert_eq!(
+            repo.session_state(id).await.unwrap(),
+            Some(SessionState::Active)
+        );
+
+        repo.close_session_atomic(id).await.unwrap();
+        assert_eq!(
+            repo.session_state(id).await.unwrap(),
+            Some(SessionState::Completed)
+        );
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Refusal {
+        UnknownSession,
+        ClosedSession,
+        NoRoom,
+    }
+
+    /// Regression test for #1056: a refused document is released after the
+    /// shard lock, on the blocking pool, so without a permit only the refusal
+    /// of a small one returns.
+    #[tokio::test]
+    async fn test_only_a_large_refused_document_waits_for_a_permit() {
+        for refusal in [
+            Refusal::UnknownSession,
+            Refusal::ClosedSession,
+            Refusal::NoRoom,
+        ] {
+            for (items, inline) in [(10, true), (2_000, false)] {
+                let data = JsonData::array(vec![JsonData::integer(1); items]);
+                let document = SourceDocument::from(data);
+                let bound = NonZeroUsize::new(document.retained_bytes()).unwrap();
+                let mut repo =
+                    GatInMemoryStreamRepository::with_limits(DEFAULT_MAX_SESSIONS, bound);
+                let session = active_session();
+                let mut target = session.id();
+                repo.save_session(session).await.unwrap();
+                match refusal {
+                    Refusal::UnknownSession => target = SessionId::new(),
+                    Refusal::ClosedSession => {
+                        repo.close_session_atomic(target).await.unwrap();
+                    }
+                    Refusal::NoRoom => {
+                        repo.create_stream_atomic(target, document.clone(), None)
+                            .await
+                            .unwrap();
+                    }
+                }
+                repo.delivery_permits = Arc::new(Semaphore::new(0));
+
+                let mut created = std::pin::pin!(repo.create_stream_atomic(target, document, None));
+                let first = futures::poll!(created.as_mut());
+
+                assert_eq!(first.is_ready(), inline, "{refusal:?}, {items} items");
+                if !inline {
+                    repo.delivery_permits.add_permits(1);
+                    assert!(created.await.is_err(), "{refusal:?}");
+                }
+            }
         }
     }
 

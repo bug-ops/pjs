@@ -516,15 +516,16 @@ async fn test_wire_non_owner_frame_ack_is_ignored() {
 /// Verify that inbound application frames are subject to per-connection rate
 /// limiting once the token bucket is exhausted.
 ///
-/// The server is configured with a tiny token budget (1 message + 0 burst)
-/// so the second text frame must trigger a policy-violation close.
+/// The server is configured with a budget of one message and no refill, so the
+/// second text frame must trigger a policy-violation close however late it is
+/// read.
 #[tokio::test]
 async fn test_wire_inbound_messages_rate_limited() {
     let config = RateLimitConfig {
         max_requests_per_window: 100,
         max_connections_per_ip: 10,
         max_frame_size: 1024 * 1024,
-        max_messages_per_second: 1,
+        max_messages_per_second: 0,
         burst_allowance: 1,
         ..Default::default()
     };

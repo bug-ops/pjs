@@ -117,8 +117,8 @@ def dump_yaml(obj: dict, indent: int = 0) -> list[str]:
 
 
 # --- Lean sources ------------------------------------------------------------------------------
-# The textual scan misses what macros generate: Verify.lean checks implemented_by and extern of the
-# model and statements in the built environment.
+# The textual scan misses what macros generate: Verify.lean checks implemented_by, extern and the
+# axioms of the model and statements in the built environment.
 
 
 def strip_lean(src: str) -> str:
@@ -664,7 +664,7 @@ def audit(p: Project, args: argparse.Namespace) -> int:
     if args.build != "ok":
         p.problems.append("lake build failed:\n" + tail(args.build_log))
     elif args.lean == "failed":
-        p.problems.append("Verify.lean rejected the build (a theorem that does not prove its traced statement, an unknown name, a failed kernel replay, or a compiler override in the model or statements):\n" + tail(args.lean_log))
+        p.problems.append("Verify.lean rejected the build (a theorem that does not prove its traced statement, an unknown name, a failed kernel replay, or a compiler override or a non-kernel axiom in the model or statements):\n" + tail(args.lean_log))
     elif args.lean == "ok":
         axioms_by_name = parse_axioms(Path(args.lean_log).read_text(encoding="utf-8", errors="replace"))
 

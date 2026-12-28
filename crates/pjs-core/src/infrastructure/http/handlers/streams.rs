@@ -10,7 +10,7 @@ use axum::{
 use futures::stream;
 use serde::de::IgnoredAny;
 
-use std::num::NonZeroUsize;
+use std::{num::NonZeroUsize, sync::Arc};
 
 use crate::{
     application::ApplicationError,
@@ -36,7 +36,7 @@ use crate::{
         headers,
         streaming::{
             BatchFrameStream, StreamFormat, create_streaming_response,
-            create_streaming_response_with_content_type,
+            create_streaming_response_with_content_type, format_batch_owned,
         },
     },
 };
@@ -317,6 +317,9 @@ where
 /// parameter: the session is established by the `StreamInit` message sent after
 /// the upgrade. `retry:`/`Last-Event-ID` handling is out of scope for this route.
 ///
+/// A large frame is encoded on the blocking pool, under the same permits as
+/// [`get_stream_frames`].
+///
 /// The response carries `X-Total-Count`, mirroring [`FramesResponse::total_count`],
 /// since a frame-delimited stream has no envelope to carry it in-body.
 pub(crate) async fn stream_stream_frames<R, P, F>(
@@ -366,11 +369,18 @@ where
 
     let batch = BatchFrameStream::new(stream::iter(response.frames), format, 1);
     let content_type = batch.content_type();
-    let mut http_response = match format {
-        StreamFormat::Json => {
-            create_streaming_response_with_content_type(batch.into_stream(), content_type)
+    let command_handler = Arc::clone(&state.command_handler);
+    let body = batch.into_stream_with(move |frames, format| {
+        let command_handler = Arc::clone(&command_handler);
+        async move {
+            command_handler
+                .encode_frames(frames, move |frames| format_batch_owned(&frames, format))
+                .await
         }
-        _ => create_streaming_response(batch.into_stream(), format),
+    });
+    let mut http_response = match format {
+        StreamFormat::Json => create_streaming_response_with_content_type(body, content_type),
+        _ => create_streaming_response(body, format),
     }
     .map_err(|e| {
         tracing::error!(error = %e, "failed to build streaming response");
@@ -383,4 +393,98 @@ where
     );
 
     Ok(http_response)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        application::offload,
+        domain::value_objects::JsonData,
+        infrastructure::{
+            adapters::{GatInMemoryStreamRepository, InMemoryEventPublisher},
+            http::axum_adapter::create_pjs_router,
+        },
+    };
+    use axum::{Router, body::to_bytes, http::header};
+    use serde_json::{Value, json};
+    use std::{sync::mpsc, time::Duration};
+    use tower::ServiceExt;
+
+    const TEXT_LEN: usize = 64 * 1024;
+
+    async fn send(router: &Router, method: &str, uri: &str, body: Value) -> Response {
+        let request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request builds");
+        let response = router.clone().oneshot(request).await.expect("responds");
+        assert_eq!(response.status(), StatusCode::OK, "{method} {uri}");
+        response
+    }
+
+    async fn post(router: &Router, uri: &str, body: Value) -> Value {
+        let response = send(router, "POST", uri, body).await;
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body reads");
+        serde_json::from_slice(&bytes).expect("JSON body")
+    }
+
+    /// The route encodes under the permits of the command handler, not under
+    /// those of [`BatchFrameStream::into_stream`] (#1055).
+    #[tokio::test]
+    async fn frames_stream_waits_for_the_permits_of_the_command_handler() {
+        let state = PjsAppState::new(
+            Arc::new(GatInMemoryStreamRepository::new()),
+            Arc::new(InMemoryEventPublisher::new()),
+        );
+        let router = create_pjs_router().with_state(state.clone());
+
+        let session = post(&router, "/pjs/sessions", json!({})).await;
+        let streams = format!(
+            "/pjs/sessions/{}/streams",
+            session["session_id"].as_str().expect("session_id")
+        );
+        let data = json!({ "data": { "text": "x".repeat(TEXT_LEN) } });
+        let stream = post(&router, &streams, data).await;
+        let uri = format!(
+            "{streams}/{}",
+            stream["stream_id"].as_str().expect("stream_id")
+        );
+        post(&router, &format!("{uri}/start"), json!({})).await;
+        post(&router, &format!("{uri}/generate-frames"), json!({})).await;
+
+        let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
+        let releases: Vec<_> = (0..offload::default_permits().available_permits())
+            .map(|_| {
+                let (release, held) = mpsc::channel::<()>();
+                let (handler, started) = (Arc::clone(&state.command_handler), started.clone());
+                tokio::spawn(async move {
+                    let data = JsonData::string("x".repeat(TEXT_LEN));
+                    let large = vec![Frame::skeleton(StreamId::new(), 1, data)];
+                    handler
+                        .encode_frames(large, move |_| {
+                            started.send(()).expect("the test listens");
+                            assert!(held.recv().is_err(), "released by dropping the sender");
+                        })
+                        .await;
+                });
+                release
+            })
+            .collect();
+        for _ in &releases {
+            running.recv().await.expect("a permit is taken");
+        }
+
+        let response = send(&router, "GET", &format!("{uri}/frames/stream"), Value::Null).await;
+        let mut body = std::pin::pin!(to_bytes(response.into_body(), usize::MAX));
+        let waiting = tokio::time::timeout(Duration::from_millis(500), &mut body).await;
+        assert!(waiting.is_err(), "the large frame must wait for a permit");
+
+        drop(releases);
+        assert!(body.await.expect("body reads").len() > TEXT_LEN);
+    }
 }

@@ -1,5 +1,7 @@
 //! Command handlers implementing business use cases
 
+#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+use crate::domain::events::SessionState;
 use crate::{
     application::{
         ApplicationError, ApplicationResult, commands::*, handlers::CommandHandlerGat,
@@ -18,7 +20,13 @@ use crate::{
         value_objects::{Priority, SessionId, StreamId},
     },
 };
+#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+use parking_lot::Mutex;
+#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+use std::collections::HashSet;
 use std::convert::Infallible;
+#[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+use std::mem::DropGuard;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,6 +54,10 @@ where
     /// Bounds the batches training dictionaries in the background.
     #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
     training_permits: Arc<Semaphore>,
+    /// The sessions training now: one batch each, so that no session takes
+    /// every permit.
+    #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+    training_sessions: Arc<Mutex<HashSet<SessionId>>>,
 }
 
 impl<R, P, F> std::fmt::Debug for SessionCommandHandler<R, P, F>
@@ -75,6 +87,8 @@ where
             document_permits: self.document_permits.clone(),
             #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
             training_permits: self.training_permits.clone(),
+            #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+            training_sessions: self.training_sessions.clone(),
         }
     }
 }
@@ -103,6 +117,8 @@ where
             document_permits: offload::default_permits(),
             #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
             training_permits: offload::default_permits(),
+            #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
+            training_sessions: Arc::default(),
         }
     }
 
@@ -121,13 +137,21 @@ where
     /// Train the session dictionary on `frames` in a task of its own, so that
     /// the response of a committed delivery does not wait for it.
     ///
-    /// With every training permit taken the batch is skipped, which bounds
-    /// both the tasks and the frames they hold.
+    /// The batch is skipped while this session is training another one, or
+    /// with every training permit taken, which bounds both the tasks and the
+    /// frames they hold.
     #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
     fn spawn_training(&self, session_id: SessionId, frames: &[Frame]) {
         if !self.dictionary_store.wants_samples(session_id) {
             return;
         }
+        if !self.training_sessions.lock().insert(session_id) {
+            tracing::debug!(%session_id, "dictionary training skipped: already training");
+            return;
+        }
+        let claim = DropGuard::new(Arc::clone(&self.training_sessions), move |sessions| {
+            sessions.lock().remove(&session_id);
+        });
         let Ok(permit) = Arc::clone(&self.training_permits).try_acquire_owned() else {
             tracing::debug!(%session_id, "dictionary training skipped: no free permit");
             return;
@@ -140,6 +164,8 @@ where
             let large = offload::are_frames_large(&frames);
             offload::run_bounded(&handler.document_permits, large, move || drop(frames)).await;
             handler.evict_dictionary_if_ended(session_id).await;
+            // Before the permit, so that a free permit implies a free session.
+            drop(claim);
             drop(permit);
         };
         tokio::spawn(training.in_current_span());
@@ -149,8 +175,8 @@ where
     /// already evicted: evict what the training has stored since.
     #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
     async fn evict_dictionary_if_ended(&self, session_id: SessionId) {
-        match self.repository.find_session(session_id).await {
-            Ok(Some(session)) if session.is_active() => {}
+        match self.repository.session_state(session_id).await {
+            Ok(Some(SessionState::Active)) => {}
             Ok(_) => self.evict_dictionary(session_id).await,
             Err(error) => {
                 tracing::warn!(%session_id, %error, "failed to look up a trained session");
@@ -216,13 +242,12 @@ where
     /// Best-effort removal of the frames of every stream a closed session
     /// still retains.
     async fn delete_session_frames(&self, session_id: SessionId) {
-        match self.repository.find_session(session_id).await {
-            Ok(Some(session)) => {
-                for (stream_id, _) in session.streams().iter() {
+        match self.repository.session_stream_ids(session_id).await {
+            Ok(stream_ids) => {
+                for stream_id in stream_ids {
                     self.delete_frames(stream_id).await;
                 }
             }
-            Ok(None) => {}
             Err(error) => {
                 tracing::warn!(%session_id, %error, "failed to list frames of a closed session");
             }
@@ -521,6 +546,32 @@ where
             config,
         } = stream;
 
+        let created = self
+            .create_stream_evicting(session_id, &document, config)
+            .await;
+        let (stream_id, events) = match created {
+            Ok(created) => created,
+            Err(error) => {
+                // Last handle on the refused document: release it under its own permit.
+                offload::run_permitted(permit, move || drop(document)).await;
+                return Err(error);
+            }
+        };
+        drop((document, permit));
+
+        self.dispatch_events(events).await?;
+
+        Ok(stream_id)
+    }
+
+    /// Create the stream, once more after evicting ended sessions when the
+    /// repository has no room.
+    async fn create_stream_evicting(
+        &self,
+        session_id: SessionId,
+        document: &SourceDocument,
+        config: Option<StreamConfig>,
+    ) -> ApplicationResult<(StreamId, Vec<DomainEvent>)> {
         // Atomic per-session read-modify-write (#457): a plain load +
         // mutate + save cycle can race under a concurrent mutation of
         // the same session (e.g. a completion) and silently drop one
@@ -533,16 +584,10 @@ where
             self.evict_ended_sessions(Duration::ZERO).await?;
             created = self
                 .repository
-                .create_stream_atomic(session_id, document, config)
+                .create_stream_atomic(session_id, document.clone(), config)
                 .await;
         }
-        // The document is stored or dropped by now.
-        drop(permit);
-        let (stream_id, events) = created.map_err(lookup_error(session_id, None))?;
-
-        self.dispatch_events(events).await?;
-
-        Ok(stream_id)
+        created.map_err(lookup_error(session_id, None))
     }
 
     async fn evict_and_purge(&self, grace: Duration) -> ApplicationResult<usize> {
@@ -975,6 +1020,45 @@ mod tests {
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
+    }
+
+    /// Regression test for #1056: with the only blocking thread busy, a large
+    /// refused document cannot be released, and the refusal waits for it.
+    #[test]
+    fn test_a_large_refused_document_is_released_on_the_blocking_pool() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let handler = handler_over(
+                Arc::new(MockRepository::new()),
+                Arc::new(InMemoryFrameStore::new()),
+            );
+            let (open, gate) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || gate.recv());
+
+            for (items, inline) in [(10, true), (2_000, false)] {
+                let data = JsonData::array(vec![JsonData::integer(1); items]);
+                let large = offload::is_large(&data);
+                let permit = offload::permit_for(&handler.document_permits, large).await;
+                let stream = MeasuredStream {
+                    session_id: SessionId::new(),
+                    document: data.into(),
+                    config: None,
+                };
+                let mut refused = std::pin::pin!(handler.store_stream(stream, permit));
+
+                let first = futures::poll!(refused.as_mut());
+
+                assert_eq!(first.is_ready(), inline, "{items} items");
+                if !inline {
+                    open.send(()).unwrap();
+                    assert_matches!(refused.await, Err(ApplicationError::NotFound(_)));
+                }
+            }
+            busy.await.unwrap().unwrap();
+        });
     }
 
     #[tokio::test]
@@ -1804,6 +1888,15 @@ mod tests {
             started: AtomicUsize,
             finished: AtomicUsize,
             evicted: AtomicUsize,
+            /// The session of every training step, in the order they started.
+            trained: parking_lot::Mutex<Vec<SessionId>>,
+        }
+
+        impl GatedStore {
+            fn steps_of(&self, session_id: SessionId) -> usize {
+                let trained = self.trained.lock();
+                trained.iter().filter(|&&id| id == session_id).count()
+            }
         }
 
         impl DictionaryStore for GatedStore {
@@ -1814,8 +1907,13 @@ mod tests {
                 Box::pin(async { Ok(None) })
             }
 
-            fn train_if_ready<'a>(&'a self, _: SessionId, _: Vec<u8>) -> DictionaryFuture<'a, ()> {
-                Box::pin(async {
+            fn train_if_ready<'a>(
+                &'a self,
+                session_id: SessionId,
+                _: Vec<u8>,
+            ) -> DictionaryFuture<'a, ()> {
+                Box::pin(async move {
+                    self.trained.lock().push(session_id);
                     self.started.fetch_add(1, Ordering::SeqCst);
                     self.release.acquire().await.unwrap().forget();
                     self.finished.fetch_add(1, Ordering::SeqCst);
@@ -1842,6 +1940,7 @@ mod tests {
                 started: AtomicUsize::new(0),
                 finished: AtomicUsize::new(0),
                 evicted: AtomicUsize::new(0),
+                trained: parking_lot::Mutex::new(Vec::new()),
             });
             let handler = SessionCommandHandler::new(
                 Arc::new(MockRepository::new()),
@@ -1852,16 +1951,26 @@ mod tests {
             (handler, store)
         }
 
-        /// Generates the frames of a new stream; the training stays gated.
+        /// Generates the frames of a new stream of a new session; the training
+        /// stays gated.
         async fn generate(handler: &GatedHandler) -> (SessionId, usize) {
-            let session_id = handler
+            let session_id = new_session(handler).await;
+            (session_id, generate_in(handler, session_id).await)
+        }
+
+        async fn new_session(handler: &GatedHandler) -> SessionId {
+            handler
                 .handle(CreateSessionCommand {
                     owner: Default::default(),
                     config: SessionConfig::default(),
                     client: ClientInfo::default(),
                 })
                 .await
-                .unwrap();
+                .unwrap()
+        }
+
+        /// Generates the frames of a new stream of `session_id` and counts them.
+        async fn generate_in(handler: &GatedHandler, session_id: SessionId) -> usize {
             let stream_id = handler
                 .handle(CreateStreamCommand {
                     session_id: session_id.into(),
@@ -1887,7 +1996,7 @@ mod tests {
                 .await
                 .expect("the response does not wait for training")
                 .unwrap();
-            (session_id, frames.len())
+            frames.len()
         }
 
         async fn eventually(condition: impl Fn() -> bool) {
@@ -1914,6 +2023,47 @@ mod tests {
             eventually(|| handler.training_permits.available_permits() == idle).await;
             assert_eq!(store.finished.load(Ordering::SeqCst), frames);
             assert_eq!(store.evicted.load(Ordering::SeqCst), 0);
+        }
+
+        /// Regression test for #1062.
+        #[tokio::test]
+        async fn test_one_session_holds_one_training_permit() {
+            let (mut handler, store) = gated_handler();
+            handler.training_permits = Arc::new(Semaphore::new(2));
+            let busy = new_session(&handler).await;
+            let other = new_session(&handler).await;
+
+            let busy_frames = generate_in(&handler, busy).await;
+            generate_in(&handler, busy).await;
+            let other_frames = generate_in(&handler, other).await;
+            eventually(|| store.started.load(Ordering::SeqCst) == 2).await;
+
+            assert_eq!((store.steps_of(busy), store.steps_of(other)), (1, 1));
+
+            // The session trains again once its task is done.
+            store.release.add_permits(busy_frames + other_frames);
+            eventually(|| handler.training_permits.available_permits() == 2).await;
+            generate_in(&handler, busy).await;
+            eventually(|| store.steps_of(busy) == busy_frames + 1).await;
+        }
+
+        /// Regression test for #1060.
+        #[tokio::test]
+        async fn test_training_and_close_copy_no_session() {
+            let (handler, store) = gated_handler();
+            let idle = handler.training_permits.available_permits();
+            let (session_id, frames) = generate(&handler).await;
+            store.release.add_permits(frames);
+            eventually(|| handler.training_permits.available_permits() == idle).await;
+
+            handler
+                .handle(CloseSessionCommand {
+                    session_id: session_id.into(),
+                })
+                .await
+                .unwrap();
+
+            assert_eq!(handler.repository.full_reads(), 0);
         }
 
         #[derive(Debug, Clone, Copy)]

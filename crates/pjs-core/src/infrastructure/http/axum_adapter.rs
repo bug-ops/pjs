@@ -829,15 +829,13 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// `max_connection_duration` limit, for any caller that serves this crate's routers
 /// through it instead of plain `axum::serve` (#523).
 ///
-/// On the current streaming route (`GET .../frames/stream`, #511) this layer is
-/// close to a no-op even for the producer-stall case it does cover:
-/// `stream_stream_frames` fully materializes its frames into a `Vec` (bounded by
-/// `MAX_FRAMES_PAGE_SIZE`) before streaming begins, and `BatchFrameStream` then
-/// iterates that already-in-memory `Vec` — there is no upstream source that can
-/// actually stall mid-stream on this route today. This layer still has value for
-/// any future or other route whose data source can genuinely stall while producing
-/// (e.g. a backpressured or slow upstream), and is retained as a defensible general
-/// mitigation rather than removed.
+/// On the current streaming route (`GET .../frames/stream`, #511)
+/// `stream_stream_frames` materializes its frames into a `Vec` (bounded by
+/// `MAX_FRAMES_PAGE_SIZE`) before streaming begins, so no upstream source can
+/// stall. The body can still wait mid-stream: a large frame is encoded on the
+/// blocking pool under the command handler's permits (#1055), and the wait for a
+/// permit counts against this timeout. This layer also covers any other route
+/// whose data source stalls while producing (e.g. a slow upstream).
 const RESPONSE_BODY_IDLE_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// Apply the cross-cutting middleware stack shared by all router variants.

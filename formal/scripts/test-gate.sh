@@ -269,6 +269,14 @@ rejects "Pjs.Model.Planted.ctorIdx uses implemented_by without an exception"
 # The compiler adds its override to every inductive but those with exactly one constructor.
 plant 'inductive Pjs.Model.Planted'
 accepts "an inductive without constructors"
+# A generated axiom swaps what the oracle runs through csimp, and no traced theorem reaches it.
+plant 'def Pjs.Model.planted : Nat := 0' \
+  'def Pjs.Model.plantedImpl : Nat := 1' \
+  'macro "plant_axiom " n:ident : command => `(axiom $n : @Pjs.Model.planted = @Pjs.Model.plantedImpl)' \
+  'plant_axiom Pjs.Model.plantedEq' \
+  'macro "plant_csimp " n:ident : command => `(attribute [csimp] $n)' \
+  'plant_csimp Pjs.Model.plantedEq'
+rejects "Pjs.Model.plantedEq depends on Pjs.Model.plantedEq"
 verify_args=()
 
 echo "test-gate: passed"

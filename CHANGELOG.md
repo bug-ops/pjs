@@ -11,12 +11,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `SourceDocument::check_depth` in `pjson-rs-domain` (#1067)
 - CI tool versions and formal gates run locally through mise (`.config/mise`) (#1053)
 - `pjs-rest-server` demo binary and a public API semver check in CI (#1033)
 - Instruction-count gate covers priority analysis, patch planning, frame serialization and client patching (#1033)
 
 ### Changed
 
+- **Breaking:** `StreamSession::create_stream` and `create_stream_with_config` refuse a document nested deeper than 64 arrays and objects with `InvalidInput`; `retained_bytes()` of such a document, or of a `Stream` built from it, is `usize::MAX` (#1067)
+- **Breaking:** `StreamRepositoryGat` requires `session_state` and `session_stream_ids` (#1067)
+- Dictionary training runs at most one task per session (#1067)
+- A source document refused by `create_stream` is released off the async worker and outside the repository lock (#1067)
+- `GET .../frames/stream` and `BatchFrameStream::into_stream` encode large stored frames on the blocking pool and yield between ready frames (#1067)
 - **Breaking:** `StreamRepositoryGat` requires `aggregate_stats`, and `SystemStatsResponse` gains `scan_limit_reached` (#1033)
 - **Breaking:** an unknown stream is `ApplicationError::NotFound` in every handler (#1033)
 - **Breaking:** `POST /pjs/sessions` and `generate-frames` answer a rejected body with the JSON error envelope; mistyped JSON is `400` instead of `422` (#1033)
@@ -43,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Formal gate rejects a non-kernel axiom in the model or statements, including a macro-generated one behind `csimp` (#1067)
+- CI runs `create_stream_memory_acceptance` on Linux (#1067)
+- WebSocket budget tests no longer depend on runner speed (#1067)
 - `GET .../frames` encodes large responses off the async worker (#1061)
 - Session and stream cancel, close and eviction release large source documents off the worker, after the repository lock (#1061)
 - `pjs-js-client`: `WasmBackend` accepts a new stream once `startStream` settles, without `stopStream()` (#1061)

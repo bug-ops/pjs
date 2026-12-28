@@ -18,7 +18,8 @@ Usage: lean --run Verify.lean REQUEST, with LEAN_PATH unset. REQUEST holds one `
   scan ROOT      check the axioms of every declaration of the trusted modules under ROOT, and then
                  also of every constant of the export
   overrides ROOT reject implemented_by and extern on every declaration of the trusted modules
-                 under ROOT: the compiled oracle would not run what the proofs are about
+                 under ROOT: the compiled oracle would not run what the proofs are about; and
+                 check the axioms of these declarations, since csimp on an axiom does the same
   allow-override NAME   except this declaration
 Prints `{"name": …, "axioms": […]}` for each theorem and witness. Exit codes: 0 passed, 1 failed.
 -/
@@ -130,20 +131,27 @@ def checkStatement (base : Environment) (env : Kernel.Environment) (exported : L
   unless statement.levelParams.isEmpty && proof.levelParams.isEmpty && proof.type == .const prop [] do
     throw <| .userError s!"the type of {theoremName} is not {prop}"
 
-/-- For the constants of the export this is best effort: the build job chose what to export, and
-replay (so the scan) skips unsafe and partial ones. -/
-def scan (base : Environment) (env : Kernel.Environment) (added : List Name) (r : Request) :
-    IO Unit := do
-  if r.scan.isEmpty then return
-  let mut declarations := added.toArray.filter (env.find? · |>.isSome)
+def declarationsUnder (base : Environment) (roots : Array Name) : Array Name := Id.run do
+  let mut declarations := #[]
   for module in base.header.moduleNames, data in base.header.moduleData do
-    if r.scan.contains module.getRoot then declarations := declarations ++ data.constNames
+    if roots.contains module.getRoot then declarations := declarations ++ data.constNames
+  return declarations
+
+def requireKernelAxioms (env : Kernel.Environment) (declarations : Array Name) : IO Unit := do
   -- One shared walk visits each constant once; only a violation is traced to its declaration.
   if (← axiomsOf env declarations).all kernelAxioms.contains then return
   for decl in declarations do
     for ax in ← axiomsOf env #[decl] do
       unless kernelAxioms.contains ax do
         throw <| .userError s!"{privateToUserName decl} depends on {ax}"
+
+/-- For the constants of the export this is best effort: the build job chose what to export, and
+replay (so the scan) skips unsafe and partial ones. -/
+def scan (base : Environment) (env : Kernel.Environment) (added : List Name) (r : Request) :
+    IO Unit := do
+  if r.scan.isEmpty then return
+  requireKernelAxioms env
+    (added.toArray.filter (env.find? · |>.isSome) ++ declarationsUnder base r.scan)
 
 /-- The one override the compiler adds by itself: `T.ctorIdx` of an inductive `T` reads the tag of
 the object, unless `T` has exactly one constructor. Definition and implementation are both compared,
@@ -173,13 +181,14 @@ def overrideOf (env : Environment) (name : Name) : Option String :=
     | none => none
 
 def checkOverrides (base : Environment) (r : Request) : IO Unit := do
-  for module in base.header.moduleNames, data in base.header.moduleData do
-    unless r.overrides.contains module.getRoot do continue
-    for name in data.constNames do
-      let some attr := overrideOf base name | continue
-      let user := privateToUserName name
-      unless r.allowedOverrides.contains user do
-        throw <| .userError s!"{user} uses {attr} without an exception in trace.yaml"
+  let declarations := declarationsUnder base r.overrides
+  for name in declarations do
+    let some attr := overrideOf base name | continue
+    let user := privateToUserName name
+    unless r.allowedOverrides.contains user do
+      throw <| .userError s!"{user} uses {attr} without an exception in trace.yaml"
+  -- No traced theorem need reach an axiom that csimp swaps into the compiled oracle (#1059).
+  requireKernelAxioms base.toKernelEnv declarations
 
 def main (args : List String) : IO Unit := do
   let [file] := args | throw <| .userError "usage: lean --run Verify.lean REQUEST"

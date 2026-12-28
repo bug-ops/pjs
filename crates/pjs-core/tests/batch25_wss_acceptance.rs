@@ -8,14 +8,17 @@
     reason = "test helpers outside #[test] functions are not covered by clippy.toml"
 )]
 
+#[path = "common/log_buffer.rs"]
+mod log_buffer;
+
 use std::{
-    io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
 use futures::StreamExt;
+use log_buffer::capture_logs;
 use pjson_rs::infrastructure::{
     ConnectTimeout, CustomRoots, KeyExchange, PjsWebSocketClient, SecretToken, TrustRoots,
     UpgradeCredential,
@@ -37,6 +40,7 @@ use tokio_tungstenite::tungstenite::{
     handshake::server::{ErrorResponse, Request, Response},
     http::{HeaderValue, StatusCode, header::SEC_WEBSOCKET_PROTOCOL},
 };
+use tracing::Level;
 
 struct Ca {
     pem: String,
@@ -150,36 +154,6 @@ async fn spawn_server_at(
     format!("wss://{host}:{port}/ws")
 }
 
-#[derive(Clone, Default)]
-struct LogCapture(Arc<Mutex<Vec<u8>>>);
-
-impl io::Write for LogCapture {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().expect("log lock").extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl LogCapture {
-    fn contents(&self) -> String {
-        String::from_utf8(self.0.lock().expect("log lock").clone()).expect("utf8 log")
-    }
-
-    fn install(&self) -> tracing::subscriber::DefaultGuard {
-        let sink = self.clone();
-        tracing::subscriber::set_default(
-            tracing_subscriber::fmt()
-                .with_writer(move || sink.clone())
-                .with_ansi(false)
-                .finish(),
-        )
-    }
-}
-
 fn trusting(url: &str, ca: &Ca) -> PjsWebSocketClient {
     let roots = CustomRoots::from_pem(ca.pem.as_bytes()).expect("roots");
     PjsWebSocketClient::new(url)
@@ -205,8 +179,7 @@ fn assert_handshake_failure(error: &pjson_rs::Error) {
 
 #[tokio::test]
 async fn test_wss_with_private_ca_connects_using_the_hybrid_group() {
-    let log = LogCapture::default();
-    let _guard = log.install();
+    let (log, _guard) = capture_logs(Level::INFO);
     let ca = ca();
     let url = spawn_server(&ca).await;
 
@@ -216,7 +189,7 @@ async fn test_wss_with_private_ca_connects_using_the_hybrid_group() {
         .await
         .expect("the server closes the connection")
         .expect("connects");
-    assert!(!log.contents().contains("WARN"), "{}", log.contents());
+    assert!(!log.text().contains("WARN"), "{}", log.text());
 }
 
 #[tokio::test]
@@ -236,8 +209,7 @@ async fn test_ml_dsa_certificate_chains_connect_under_custom_roots() {
 
 #[tokio::test]
 async fn test_prefer_mode_still_connects_to_a_classical_only_server() {
-    let log = LogCapture::default();
-    let _guard = log.install();
+    let (log, _guard) = capture_logs(Level::INFO);
     let ca = ca();
     let url = spawn_server_with(&ca, vec![aws_lc_rs::kx_group::X25519]).await;
 
@@ -247,7 +219,7 @@ async fn test_prefer_mode_still_connects_to_a_classical_only_server() {
         .await
         .expect("the server closes the connection")
         .expect("connects with a classical group");
-    let output = log.contents();
+    let output = log.text();
     assert!(
         output.contains("WARN") && output.contains("classical key exchange"),
         "{output}"
@@ -260,8 +232,7 @@ async fn log_of_failed_upgrade(
     kx_groups: Vec<&'static dyn SupportedKxGroup>,
     upgrade: Upgrade,
 ) -> String {
-    let log = LogCapture::default();
-    let _guard = log.install();
+    let (log, _guard) = capture_logs(Level::INFO);
     let ca = ca();
     let url = spawn_server_at(&ca, kx_groups, upgrade, Ipv4Addr::LOCALHOST.into()).await;
     let mut config = WebSocketClientConfig::default();
@@ -276,7 +247,7 @@ async fn log_of_failed_upgrade(
         .await
         .expect("the attempt ends")
         .expect_err("the upgrade does not complete");
-    log.contents()
+    log.text()
 }
 
 #[tokio::test]
