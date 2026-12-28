@@ -7,29 +7,14 @@ runs:
 
     - uses: ./.github/actions/setup-rust
 
-    # Downloads the digest-checked Aeneas release and the nightly its Charon needs.
-    - name: Fetch Charon and Aeneas
+    # Mathlib is downloaded on every run: at about 7 GB it must stay out of actions/cache. Nothing
+    # here is a verdict: that is ci-success, which needs formal-extract-verify.
+    - name: Extract, build the L3 package and export its proofs
       shell: bash
-      run: bash formal/Extracted/scripts/fetch-tools.sh
-
-    - name: Extract and compare with Generated/
-      shell: bash
-      run: bash formal/Extracted/scripts/extract.sh --emit-dir "$RUNNER_TEMP/formal-extract-events"
-
-    # Mathlib is downloaded on every run: at about 7 GB it must stay out of actions/cache.
-    - name: Fetch the Mathlib cache
-      shell: bash
-      run: bash formal/Extracted/scripts/fetch-mathlib.sh
-
-    - name: Build the L3 package
-      shell: bash
-      working-directory: formal/Extracted
-      run: lake build
-
-    # Nothing here is a verdict: that is ci-success, which needs formal-extract-verify.
-    - name: Export the proofs
-      shell: bash
-      run: bash formal/Extracted/scripts/check-axioms.sh build --export-out "$RUNNER_TEMP/proofs.ndjson"
+      env:
+        EXTRACT_EVENTS_DIR: ${{ runner.temp }}/formal-extract-events
+        PROOFS_EXPORT: ${{ runner.temp }}/proofs.ndjson
+      run: mise run formal:extract
 
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

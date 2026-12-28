@@ -19,8 +19,7 @@ runs:
 
     - name: Build the Lean oracle
       shell: bash
-      working-directory: formal
-      run: lake build oracle
+      run: mise run formal:oracle
 
     - uses: ./.github/actions/setup-rust
 
@@ -29,10 +28,9 @@ runs:
         shared-key: "formal-diff"
         cache-on-failure: true
 
+    # The task sets RUSTFLAGS and FORMAL_ORACLE.
     - name: Differential tests
       env:
-        RUSTFLAGS: "-D warnings"
-        FORMAL_ORACLE: ${{ github.workspace }}/formal/.lake/build/bin/oracle
         PROPTEST_CASES: ${{ inputs.cases }}
       shell: bash
-      run: cargo test --locked -p pjs-formal-tests --test oracle_diff -- --ignored
+      run: mise run formal:diff

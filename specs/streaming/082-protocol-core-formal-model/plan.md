@@ -39,7 +39,7 @@ flowchart LR
 | Priority | Parameter `prio : Path -> Priority`; the oracle receives a table of `compute_priority` for every node | The heuristic is not modelled | `ValueShape` parameter in the model |
 | Index bound | Model parameter `idxMax` | Covers 64-bit and wasm32 | Fixed 64-bit bound |
 | Rust applier | `JsonReconstructor` | Public; `apply_patch` and `json_tree` are crate-private; `FramePatch` to `WirePatch::Set` conversion is lossless for finite numbers | Making internals public, a harness applier |
-| CI Lean install | Release archive v4.36.0 checked by SHA-256 | No unpinned installer | `leanprover/lean-action` (pipes the elan script from `master`) |
+| CI Lean install | Release archive v4.36.0 checked by SHA-256 (since #971 the digest is in `.config/mise/mise.lock`) | No unpinned installer | `leanprover/lean-action` (pipes the elan script from `master`) |
 | Toolchain | Lean v4.36.0, no Mathlib | Core `List.mergeSort`, `Pairwise`, `Perm` suffice | Mathlib |
 
 ## 2. Project Structure
@@ -164,7 +164,7 @@ Recorded during implementation; where they differ from sections 2, 5, 7 and 12, 
 | CI layout (approved by the user, 2026-12-14) | new workflow `formal.yml` holds `formal-build` and `formal-diff` (sections 2, 5) | both jobs are in `ci.yml` under a `formal` changes filter and in `CI Success`; `formal.yml` is the nightly run only |
 | `formal-diff` triggers | PRs and nightly (section 7) | `ci.yml`: pull requests and merge queue matching the filter, not push to `main`, 2048 cases; `formal.yml`: nightly, 20000 cases; `formal-build` also runs on push to `main`; both run on manual dispatch, neither on the weekly `ci.yml` schedule |
 | Filter paths | `formal/**` and traced modules (section 5) | also the harness crate, other sources the oracle comparison depends on, manifests, lock file, toolchain, `.cargo`, the workflows, the setup actions and the four traced specs |
-| Shared steps | not planned | composite actions `.github/actions/setup-lean` and `.github/actions/formal-diff` |
+| Shared steps | not planned | composite actions `.github/actions/setup-lean` and `.github/actions/formal-diff`; since #971 Lean is installed by mise and the same tasks run locally ([[078-ci-pipeline/spec|spec 078]] FR-020) |
 
 ## Formal Requirements
 

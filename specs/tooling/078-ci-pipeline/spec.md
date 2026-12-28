@@ -26,6 +26,12 @@ code:
   - .github/actions/formal-extract-test/action.yml
   - .github/actions/formal-extract-verify/action.yml
   - .github/actions/setup-fast-yaml/action.yml
+  - .github/actions/setup-lean/action.yml
+  - .github/actions/setup-mise/action.yml
+  - .github/actions/tool-pins/action.yml
+  - .config/mise/config.toml
+  - .config/mise/mise.lock
+  - .config/mise/check-pins.sh
   - .github/dependabot.yml
   - .github/codecov.yml
   - .github/labeler.yml
@@ -61,6 +67,7 @@ Status: done.
 
 ### FR-002 Change detection
 Job `changes` (dorny/paths-filter) shall output `rust` (core, domain, wasm, demo, bench, fuzz, root Cargo files, toolchain, `.cargo`, the workflow), `wasm` (wasm, domain, core, root Cargo files, toolchain, workflow), `js` (`crates/pjs-js-client/**`, workflow), `formal_extract` (sources only: `json_tree.rs`, `error.rs`, `json_path.rs`, `formal/Extracted/**`, `formal/Pjs/Model.lean`, `formal/Pjs/Model/**`, `formal/lean-toolchain`, `ci.yml`, `formal.yml` and the `formal-extract`, `setup-lean` and `setup-rust` actions; no `Cargo.lock` or manifests, whose drift the nightly run covers) and `formal` (`formal/**`, the harness crate, the sources and specs the oracle comparison depends on, manifests, toolchain, `.cargo`, the workflows and setup actions). Downstream jobs run when their output is true, or on push, schedule or manual dispatch; the formal jobs follow FR-019.
+Every output except `bench` also includes `.config/mise/**` and the `setup-mise` action, and `rust` and `wasm` include `tool-pins` (FR-020).
 Status: done.
 
 ### FR-003 Rust quality gate
@@ -120,7 +127,7 @@ Status: done.
 
 ### FR-012 Toolchain and compile flags
 `rust-toolchain.toml` shall select the stable channel `1.101.0` with `rustfmt`, `clippy` and targets `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`, `x86_64-pc-windows-msvc`; no dated nightly is the default any more (#813). Formatting is plain `cargo fmt` (no `+nightly`). `.cargo/config.toml` sets `-C target-cpu=native` for x86_64 and aarch64 hosts (CI `RUSTFLAGS` env overrides it) and `build.warnings = "deny"` (#795). `ci.yml` keeps the global `RUSTFLAGS: "-D warnings"` (steps that set their own `RUSTFLAGS` repeat `-D warnings`); `release.yml` uses `CARGO_BUILD_WARNINGS: deny`.
-`rust-toolchain.toml` is the single source of truth for the default toolchain: every job in `ci.yml` and `release.yml` installs it through the local composite action `.github/actions/setup-rust`, which reads `channel` from the file, or takes the `toolchain` input, with per-job `components` and `targets` inputs. The action installs only a toolchain whose channel manifest digest is pinned in its `MANIFEST_PINS` (an exact version or a dated nightly), so that no check of a toolchain depends on classical TLS alone (#978): it downloads the manifest, compares the SHA-256, downloads the archives into a local mirror and runs the preinstalled `rustup toolchain install` with `RUSTUP_DIST_SERVER=file://` of that mirror, replacing a toolchain of the same name. It then exports `RUSTUP_TOOLCHAIN` (which overrides `rust-toolchain.toml`) and `RUSTUP_AUTO_INSTALL=0` for the rest of the job. Nightly is used only by the `miri` and `fuzz` jobs (`fuzz-explore` included), which pass one dated nightly through the `toolchain` input from the single workflow-level `NIGHTLY_TOOLCHAIN` env value in `ci.yml` (currently `nightly-2026-12-24`). The `msrv` job uses the same action with `1.100.0` and `1.89.0`. Dependabot scans the action via `directories: ["/", "/.github/actions/*"]`. Bumping a toolchain is an edit of `channel` (or `NIGHTLY_TOOLCHAIN`, and `rust-version` where an MSRV moves) plus its pin, one PR with the full check suite (#651). A mismatch of an existing pin is investigated, not re-pinned.
+`rust-toolchain.toml` is the single source of truth for the default toolchain: every job in `ci.yml` and `release.yml` installs it through the local composite action `.github/actions/setup-rust`, which reads `channel` from the file, or takes the `toolchain` input, with per-job `components` and `targets` inputs. The action installs only a toolchain whose channel manifest digest is pinned in its `MANIFEST_PINS` (an exact version or a dated nightly), so that no check of a toolchain depends on classical TLS alone (#978): it downloads the manifest, compares the SHA-256, downloads the archives into a local mirror and runs the preinstalled `rustup toolchain install` with `RUSTUP_DIST_SERVER=file://` of that mirror, replacing a toolchain of the same name. It then exports `RUSTUP_TOOLCHAIN` (which overrides `rust-toolchain.toml`) and `RUSTUP_AUTO_INSTALL=0` for the rest of the job. Nightly is used only by the `miri` and `fuzz` jobs (`fuzz-explore` included), which pass one dated nightly through the `toolchain` input from the single workflow-level `NIGHTLY_TOOLCHAIN` env value in `ci.yml` (currently `nightly-2026-12-24`); `.config/mise/config.toml` repeats it for local tasks and `check-pins.sh` fails when the two differ. The `msrv` job uses the same action with `1.100.0` and `1.89.0`. Dependabot scans the action via `directories: ["/", "/.github/actions/*"]`. Bumping a toolchain is an edit of `channel` (or `NIGHTLY_TOOLCHAIN`, and `rust-version` where an MSRV moves) plus its pin, one PR with the full check suite (#651). A mismatch of an existing pin is investigated, not re-pinned.
 Status: done.
 
 ### FR-013 Action pinning
@@ -144,15 +151,26 @@ The Lean proof gate is split by trust, so project proof code never runs in a job
 
 - `formal-build` (untrusted: it elaborates project proof code, so nothing it reports is a verdict): `check-gate.sh build` runs `lake build` and `formal/scripts/Export.lean`, which writes the proofs as one `leanexport` NDJSON file (artifact `formal-proofs`, 1 day).
 - `formal-test`: `lake build`, `formal/scripts/test-gate.sh` (the gate rejects cheating proof modules), `test-gates.sh approval`, `test-gates.sh mathlib` and `test-gates.sh rustup` (the Mathlib and nightly manifest pins reject tampering).
-- `formal-verify` (verdict job, fresh runner, no cache, `needs: formal-build`, also runs after a failed build, where the missing export ends in a `proof_failed` event): checks that the path filter covers the trace, runs `formal/scripts/check-isolation.py` (the verify jobs run on `ubuntu-*`, use no `actions/cache` and no output of a build job), then `check-gate.sh verify` on the downloaded export, then `check-approval.sh` against the base of the event.
-- `formal-extract` (untrusted): as before, up to `lake build` of L3, then exports the L3 proofs.
+- `formal-verify` (verdict job, fresh runner, no cache, `needs: formal-build`, also runs after a failed build, where the missing export ends in a `proof_failed` event): checks that the path filter covers the trace, runs `formal/scripts/check-isolation.py` (the verify jobs run on `ubuntu-*`, restore no cache, `jdx/mise-action` only with `cache: false`, read no output of a build job and spell out no `mise` command, which could hide a `lake` call), then `check-gate.sh verify` on the downloaded export, then `check-approval.sh` against the base of the event.
+- `formal-extract` (untrusted): `mise run formal:extract`, which fetches Charon and Aeneas, fails on drift, fetches Mathlib, builds L3 and exports its proofs.
 - `formal-extract-test`: the L3 regression tests (`test-gates.sh axioms`). It repeats the L3 setup, including the Mathlib download (about 7 GB, no `actions/cache`).
 - `formal-extract-verify` (verdict job, fresh runner, no cache, `needs: formal-extract`, `fetch-depth: 0`, `base` input): `check-axioms.sh verify` on the export plus the approval check of both levels.
 
 The three L3 jobs get Mathlib only through `formal/Extracted/scripts/fetch-mathlib.sh`: it downloads the cache files (`lake exe cache get-`) into a new empty directory, compares the SHA-256 of their `sha256sum` list with `mathlib_cache_sha256` of `tools.toml`, and unpacks them only on a match (#947). The pin is renewed only together with a new Mathlib revision. `check-isolation.py` rejects any `lake` command spelled out in a verify job.
 
 The verify jobs build only the statement modules from a sealed copy (`seal.sh`; no `Proofs/`), parse the export with the Lean `leanexport` parser and replay only the constants absent from their own environment with the kernel; the type, axiom and scan rules run on that result. `formal.yml` runs `formal-diff`, `formal-extract`, `formal-extract-test` and `formal-extract-verify` nightly and on manual dispatch.
+`formal-diff` calls `mise run formal:oracle` and `formal:diff`; the verify jobs and test suites call the scripts directly. Lean, Python and `fy` come from `setup-lean` and `setup-fast-yaml` (FR-020).
 Status: implemented locally (`test-gate.sh` 17 cases, `test-gates.sh axioms`, `approval`, `mathlib` and `rustup`, `check-isolation.py`). The Linux run of the new job graph is pending; a throwaway pull request whose `formal-verify` must fail is still to be run once.
+
+### FR-020 Tool versions and local tasks
+`.config/mise/config.toml` shall declare the Lean, `fy`, Python, Node, cargo-nextest, cargo-deny, cargo-hack, cargo-llvm-cov, cargo-semver-checks, wasm-pack, sccache and cargo-fuzz versions (CI runs the cargo-deny bundled with `cargo-deny-action`, not the mise one), and `mise.lock` shall record their SHA-256 for linux-x64, linux-arm64, macos-arm64 and windows-x64 (not for `cargo:cargo-fuzz`, which is built from source). Rust stays on rustup (FR-012), and Charon and Aeneas stay pinned in `formal/Extracted/tools.toml` (#971).
+
+- The composite action `setup-mise` is the only place of the mise binary pin (version and SHA-256 per OS). It installs the tools named in `install_args` with `MISE_SAFE=1` `--locked` and no cache, and the action puts their install directories on `PATH`. The workflows set `MISE_TASK_RUN_AUTO_INSTALL=false`.
+- Steps that install a tool themselves (`sccache-action`, `taiki-e/install-action` for cargo-fuzz and in `release.yml`, `setup-node` in `release.yml`) read the version through the composite action `tool-pins`. The Node matrix of FR-007 is a compatibility matrix and `gungraun-runner` follows `Cargo.lock` (FR-018); neither is a mise pin.
+- The mise Lean version shall equal `formal/lean-toolchain` and `formal/Extracted/lean-toolchain`; `check-pins.sh` checks this in `setup-lean` and in the local tasks.
+- `mise run formal:*` runs the formal gates locally and `mise run ci` the main Rust checks (not coverage, fuzz clippy, the feature matrix or semver). The MSRV toolchains of the `msrv` task repeat FR-015. `formal:extract` runs on Linux x86_64 and macOS arm64 only; a local `formal:verify` contains nothing, because the proofs were built on the same machine.
+
+Status: tasks verified on macOS arm64; Linux, the hosted jobs and `release.yml` are not yet run.
 
 ## Non-Functional Requirements
 
@@ -192,7 +210,7 @@ Job graph: `changes` -> {`quality`, `feature-matrix`, `fuzz`, `build`, `doctest`
 - Root `CLAUDE.md` says "Coverage threshold is enforced in CI"; `codecov.yml` is informational and uploads never fail.
 - No benchmark job (see [[075-bench-suite/spec]]); the quiet-machine A/B procedure is documented in `crates/pjs-bench/README.md` (#619); `CLAUDE.md` and `.claude/rules` mention a `jemalloc` feature, but no `Cargo.toml` defines it (the matrix covers `system` and `mimalloc`).
 - Demo integration tests are not exercised in PR CI ([[077-demo-servers/spec]]); the comment near `coverage` ("zero tests") is stale.
-- CI tool pins (`CARGO_FUZZ_VERSION`, `CARGO_HACK_VERSION`, `CARGO_LLVM_COV_VERSION`, `CARGO_NEXTEST_VERSION`, `SCCACHE_VERSION`, `WASM_PACK_VERSION`) live in the workflow `env:` block; Dependabot cannot track them, so refresh them with the Actions bump (#744). Node inputs are not tracked by Dependabot either: review the Node matrix each April and October (#743; Node 26 once `actions/setup-node` supports it).
+- Dependabot does not track the mise tools or the mise binary pin: bump them by hand with `mise lock` (#971). Node inputs are not tracked either: review the Node matrix each April and October (#743).
 - `ci.yml` mentions `main, develop`; there is no `develop` branch convention elsewhere in the repo docs. [NEEDS CLARIFICATION]
 
 ## See Also

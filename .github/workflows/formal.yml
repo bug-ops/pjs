@@ -10,6 +10,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # Fail when a task needs a tool its job did not list in install_args
+  MISE_TASK_RUN_AUTO_INSTALL: "false"
+
 concurrency:
   group: ${{ github.workflow }}
   cancel-in-progress: false

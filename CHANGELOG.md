@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CI tool versions and formal gates run locally through mise (`.config/mise`) (#1053)
 - `pjs-rest-server` demo binary and a public API semver check in CI (#1033)
 - Instruction-count gate covers priority analysis, patch planning, frame serialization and client patching (#1033)
 
