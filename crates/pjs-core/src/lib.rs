@@ -64,7 +64,7 @@ pub use application::{
 pub use config::{
     ConfigError, PjsConfig, SecurityConfig, Validate, Validated, ValidatedCompressionConfig,
     ValidatedSecurityConfig,
-    security::{BufferLimits, JsonLimits, NetworkLimits},
+    security::{BufferLimits, JsonLimits},
 };
 
 // Compression exports

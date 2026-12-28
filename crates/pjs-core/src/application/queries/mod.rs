@@ -127,7 +127,7 @@ pub struct SessionFilters {
     /// Match sessions whose state equals this value exactly (case-sensitive, no
     /// substring matching — e.g. `SessionState::Active`, not `"active"` or `"activ"`).
     /// Accepted spellings are exactly [`SessionState`]'s serialized variant names:
-    /// `Initializing`, `Active`, `Closing`, `Completed`, `Failed`, `Expired`.
+    /// `Initializing`, `Active`, `Closing`, `Completed`, `Expired`.
     pub state: Option<SessionState>,
     /// Match sessions created at or after this timestamp.
     pub created_after: Option<Timestamp>,

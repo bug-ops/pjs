@@ -63,10 +63,10 @@ fn sorted(mut ids: Vec<SessionId>) -> Vec<SessionId> {
 
 #[test]
 fn session_query_criteria_exposes_the_typed_states() {
-    let built = criteria(vec![SessionState::Active, SessionState::Failed]);
+    let built = criteria(vec![SessionState::Active, SessionState::Expired]);
     assert_eq!(
         built.states(),
-        Some(&[SessionState::Active, SessionState::Failed][..])
+        Some(&[SessionState::Active, SessionState::Expired][..])
     );
     assert_eq!(SessionQueryCriteria::new(OwnerFilter::Any).states(), None);
 }
@@ -99,7 +99,7 @@ async fn find_sessions_by_criteria_matches_exactly_the_listed_states() {
         sorted(vec![initializing, completed])
     );
     assert_eq!(
-        matching(&repo, criteria(vec![SessionState::Failed])).await,
+        matching(&repo, criteria(vec![SessionState::Expired])).await,
         Vec::new()
     );
     assert_eq!(

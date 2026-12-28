@@ -15,7 +15,7 @@ status: moc
 > [!abstract]
 > Map of Content for all PJS specifications. Specs 001-037 were originally written as issue-driven specs and were re-verified against the code on 2026-11-15; specs 038-079 document existing functionality as built (living specs). Status values: `implemented`, `partial`, `draft`, `obsolete`.
 
-Counts across 82 spec folders: 60 implemented, 16 partial, 0 draft, 6 obsolete.
+Counts across 82 spec folders: 61 implemented, 15 partial, 0 draft, 6 obsolete.
 
 ## Project Foundation
 
@@ -79,7 +79,7 @@ Counts across 82 spec folders: 60 implemented, 16 partial, 0 draft, 6 obsolete.
 | 048 | [[048-schema-compression-strategies/spec\|Schema Compression Strategies (Layer A)]] | implemented |  | #333 |
 | 049 | [[049-secure-byte-compression/spec\|Secure Byte Compression (Layer B)]] | partial |  | #114 |
 | 050 | [[050-compression-bomb-and-rate-limiting/spec\|Compression-Bomb Protection and Per-IP Rate Limiting]] | implemented |  | #346 |
-| 051 | [[051-security-limits-and-validated-config/spec\|Security Limits and Validated Configuration]] | partial |  | #613 |
+| 051 | [[051-security-limits-and-validated-config/spec\|Security Limits and Validated Configuration]] | implemented |  | #613 |
 | 082 | [[082-protocol-core-formal-model/spec\|Protocol Core Formal Model]] ([[082-protocol-core-formal-model/plan\|plan]], [[082-protocol-core-formal-model/tasks\|tasks]]: T001-T033 done, 15 statements approved and proved (L2); Phase 4a/4b: FR-082-004 (L3) approved and proved, `set_refines` with kernel axioms only (#951, #950); [[082-protocol-core-formal-model/phase1-gate-report\|Phase 1 gate report]]) | implemented | P3 |  |
 
 ## Transport
@@ -151,7 +151,6 @@ Specs whose work is not complete (`draft` or `partial`); see each Verification c
 | 039 | [[039-partial-json-jiter-parser/spec\|Partial JSON Parser (`partial-parse` feature)]] | partial |
 | 045 | [[045-priority-stream-planning/spec\|Priority Stream Planning (skeleton + patches)]] | partial |
 | 049 | [[049-secure-byte-compression/spec\|Secure Byte Compression (Layer B)]] | partial |
-| 051 | [[051-security-limits-and-validated-config/spec\|Security Limits and Validated Configuration]] | partial |
 | 054 | [[054-domain-services/spec\|Domain Services]] | partial |
 | 061 | [[061-http-middleware-stack/spec\|HTTP middleware stack: layers, rate limiting, auth, security headers]] | partial |
 | 065 | [[065-http-prometheus-metrics/spec\|Prometheus `/metrics` endpoint]] | partial |

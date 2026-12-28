@@ -41,7 +41,7 @@ use crate::domain::{
     DomainError, DomainResult,
     aggregates::{CompleteRejected, DeliveryEpoch, StreamDelivery, StreamSession},
     config::limits::{DEFAULT_MAX_RETAINED_BYTES, DEFAULT_MAX_SESSIONS},
-    entities::{Frame, SourceDocument, stream::StreamConfig},
+    entities::{Frame, SourceDocument, Stream, stream::StreamConfig},
     events::DomainEvent,
     ports::{
         EvictedSession, OwnerFilter, SessionPagination, SessionQueryCriteria, SessionQueryResult,
@@ -75,11 +75,28 @@ pub struct GatInMemoryStreamRepository {
     max_sessions: NonZeroUsize,
     /// Makes the bound check and the insert of a new session one step.
     insertion: Arc<Mutex<()>>,
-    /// Sum of the retained bytes of the stored sessions, plus reservations.
+    /// Sum of the retained bytes of the stored sessions, plus reservations
+    /// and [`Released`] documents not yet dropped.
     retained: Arc<AtomicUsize>,
     max_retained_bytes: NonZeroUsize,
-    /// Bounds the deliveries prepared on the blocking pool.
+    /// Bounds the deliveries prepared and the documents released on the
+    /// blocking pool.
     delivery_permits: Arc<Semaphore>,
+}
+
+/// Documents a mutation took out of the stored sessions, still counted in the
+/// retained total: dropping this releases them and only then their bytes.
+struct Released {
+    holders: Vec<Stream>,
+    bytes: usize,
+    retained: Arc<AtomicUsize>,
+}
+
+impl Drop for Released {
+    fn drop(&mut self) {
+        self.holders.clear();
+        self.retained.fetch_sub(self.bytes, Ordering::SeqCst);
+    }
 }
 
 /// What a session is ordered by, for one [`SessionSortField`].
@@ -192,9 +209,9 @@ impl GatInMemoryStreamRepository {
     }
 
     /// Run `f` on a stored session under its shard lock and keep the retained
-    /// total current; every change of a stored session goes through here. `f`
-    /// also returns what it reserved, which is settled against what it added.
-    /// `None` for an unknown session.
+    /// total current; every change of a stored session goes through here or
+    /// [`Self::update_releasing`]. `f` also returns what it reserved, which is
+    /// settled against what it added. `None` for an unknown session.
     fn update_reserving<T>(
         &self,
         session_id: SessionId,
@@ -254,6 +271,53 @@ impl GatInMemoryStreamRepository {
 
     fn session_not_found(session_id: SessionId) -> DomainError {
         DomainError::SessionNotFound(format!("Session {session_id} not found"))
+    }
+
+    /// Second handles on the streams of `session` that still hold a document,
+    /// taken under the shard lock so that a mutation does not release it there.
+    fn document_holders(session: &StreamSession) -> impl Iterator<Item = Stream> {
+        session
+            .streams()
+            .values()
+            .filter(|stream| stream.source_data().is_some())
+            .cloned()
+    }
+
+    /// [`Self::atomic_session_update`] for a change that drops documents and
+    /// adds none: `f` collects their holders, and the bytes it frees stay
+    /// counted until [`Self::release`] has dropped them.
+    async fn update_releasing<T>(
+        &self,
+        session_id: SessionId,
+        f: impl FnOnce(&mut StreamSession, &mut Vec<Stream>) -> DomainResult<T>,
+    ) -> DomainResult<T> {
+        let mut released = self.nothing_released();
+        let outcome = self.store.update_with(&session_id, |session| {
+            let before = session.retained_bytes();
+            let outcome = f(session, &mut released.holders);
+            released.bytes = before.saturating_sub(session.retained_bytes());
+            outcome
+        });
+        let value = outcome.unwrap_or_else(|| Err(Self::session_not_found(session_id)))?;
+        self.release(released).await;
+        Ok(value)
+    }
+
+    fn nothing_released(&self) -> Released {
+        Released {
+            holders: Vec::new(),
+            bytes: 0,
+            retained: self.retained.clone(),
+        }
+    }
+
+    /// Drop `released` after the shard lock is gone, on the blocking pool when
+    /// its documents are large together. Dropping this future releases it too.
+    async fn release(&self, released: Released) {
+        // Not `retained_bytes`: it counts more than releasing costs.
+        let documents = released.holders.iter().filter_map(Stream::source_data);
+        let large = offload::are_documents_large(documents);
+        offload::run_bounded(&self.delivery_permits, large, move || drop(released)).await;
     }
 }
 
@@ -347,10 +411,12 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
         session_id: SessionId,
         stream_id: StreamId,
     ) -> DomainResult<Vec<DomainEvent>> {
-        self.atomic_session_update(session_id, |session| {
+        self.update_releasing(session_id, |session, holders| {
+            holders.extend(session.stream(stream_id).cloned());
             session.cancel_stream(stream_id)?;
             Ok(session.take_events().into_iter().collect())
         })
+        .await
     }
 
     async fn begin_stream_delivery_atomic(
@@ -437,26 +503,31 @@ impl StreamRepositoryGat for GatInMemoryStreamRepository {
     /// `session_id` for the full read-modify-write so concurrent commands
     /// on the same session cannot lose an update (#457).
     async fn close_session_atomic(&self, session_id: SessionId) -> DomainResult<Vec<DomainEvent>> {
-        self.atomic_session_update(session_id, |session| {
+        self.update_releasing(session_id, |session, holders| {
+            holders.extend(Self::document_holders(session));
             session.close()?;
             Ok(session.take_events().into_iter().collect())
         })
+        .await
     }
 
     async fn evict_ended_sessions(&self, grace: Duration) -> DomainResult<Vec<EvictedSession>> {
         let now = Instant::now();
         let mut evicted = Vec::new();
+        let mut released = self.nothing_released();
         self.store.retain(|&session_id, session| {
             if !session.is_evictable(grace, now) {
                 return true;
             }
-            self.account(session.retained_bytes(), 0);
+            released.bytes += session.retained_bytes();
+            released.holders.extend(Self::document_holders(session));
             evicted.push(EvictedSession {
                 session_id,
                 stream_ids: session.streams().iter().map(|(id, _)| id).collect(),
             });
             false
         });
+        self.release(released).await;
         Ok(evicted)
     }
 
@@ -1757,5 +1828,141 @@ mod tests {
 
             assert_eq!(committed.is_ok(), inline, "{case}-byte document");
         }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Release {
+        Cancel,
+        Close,
+        Evict,
+    }
+
+    /// A repository without a release permit, holding one session with
+    /// `streams` documents of `values` values, ready for `release`.
+    async fn awaiting_release(
+        release: Release,
+        values: usize,
+        streams: usize,
+    ) -> (GatInMemoryStreamRepository, SessionId, StreamId) {
+        let mut repo = GatInMemoryStreamRepository::new();
+        repo.delivery_permits = Arc::new(Semaphore::new(0));
+        let clock = Arc::new(ManualTimeProvider::new(Timestamp::UNIX_EPOCH));
+        let mut session =
+            StreamSession::with_time_provider(SessionConfig::default(), clock.clone());
+        session.activate().unwrap();
+        let id = session.id();
+        repo.save_session(session).await.unwrap();
+        let mut last = None;
+        for _ in 0..streams {
+            let data = JsonData::array(vec![JsonData::integer(1); values]);
+            let (stream_id, _) = repo
+                .create_stream_atomic(id, data.into(), None)
+                .await
+                .unwrap();
+            last = Some(stream_id);
+        }
+        if matches!(release, Release::Evict) {
+            clock.advance(SignedDuration::from_hours(48));
+        }
+        (repo, id, last.unwrap())
+    }
+
+    async fn run_release(
+        repo: &GatInMemoryStreamRepository,
+        release: Release,
+        session_id: SessionId,
+        stream_id: StreamId,
+    ) {
+        match release {
+            Release::Cancel => {
+                repo.cancel_stream_atomic(session_id, stream_id)
+                    .await
+                    .unwrap();
+            }
+            Release::Close => {
+                repo.close_session_atomic(session_id).await.unwrap();
+            }
+            Release::Evict => {
+                repo.evict_ended_sessions(Duration::ZERO).await.unwrap();
+            }
+        }
+    }
+
+    /// Cancel, close and eviction release large documents on the blocking pool,
+    /// after the shard lock is gone: without a permit they stay pending with the
+    /// mutation already visible.
+    #[tokio::test]
+    async fn test_only_large_documents_wait_for_a_permit_on_release() {
+        for release in [Release::Cancel, Release::Close, Release::Evict] {
+            // Two documents of 600 values are large only together.
+            let cases: &[(usize, usize, bool)] = match release {
+                Release::Cancel => &[(10, 1, true), (2_000, 1, false)],
+                Release::Close | Release::Evict => {
+                    &[(600, 1, true), (600, 2, false), (2_000, 1, false)]
+                }
+            };
+            for &(values, streams, inline) in cases {
+                let (repo, id, stream_id) = awaiting_release(release, values, streams).await;
+
+                let mut released = std::pin::pin!(run_release(&repo, release, id, stream_id));
+                let done = futures::poll!(released.as_mut()).is_ready();
+
+                assert_eq!(done, inline, "{release:?}: {streams} x {values} values");
+                let stored = repo.find_session(id).await.unwrap();
+                match release {
+                    Release::Cancel => assert_eq!(stored.unwrap().stats().active_streams, 0),
+                    Release::Close => assert!(!stored.unwrap().is_active()),
+                    Release::Evict => assert!(stored.is_none()),
+                }
+            }
+        }
+    }
+
+    /// Bytes stay counted while their document waits to be released, and are
+    /// returned whether the release runs or its future is dropped.
+    #[tokio::test]
+    async fn test_documents_count_until_they_are_released() {
+        for release in [Release::Cancel, Release::Close, Release::Evict] {
+            for abandoned in [false, true] {
+                let (repo, id, stream_id) = awaiting_release(release, 2_000, 1).await;
+                let charged = total(&repo);
+
+                let mut released = Box::pin(run_release(&repo, release, id, stream_id));
+                assert!(futures::poll!(released.as_mut()).is_pending());
+                assert_eq!(total(&repo), charged, "{release:?} waiting");
+
+                if abandoned {
+                    drop(released);
+                } else {
+                    repo.delivery_permits.add_permits(1);
+                    released.await;
+                }
+
+                let stored = repo
+                    .store
+                    .read_with(&id, StreamSession::retained_bytes)
+                    .unwrap_or(0);
+                assert!(stored < charged);
+                assert_eq!(total(&repo), stored, "{release:?}, abandoned: {abandoned}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn test_eviction_returns_the_bytes_of_every_session() {
+        let repo = GatInMemoryStreamRepository::new();
+        for _ in 0..2 {
+            let session = active_session();
+            let id = session.id();
+            repo.save_session(session).await.unwrap();
+            new_stream(&repo, id).await.unwrap();
+            repo.close_session_atomic(id).await.unwrap();
+        }
+        assert!(total(&repo) > 0);
+
+        let evicted = repo.evict_ended_sessions(Duration::ZERO).await.unwrap();
+
+        assert_eq!(evicted.len(), 2);
+        assert_eq!(total(&repo), 0);
     }
 }

@@ -222,4 +222,53 @@ accepts "a sorry in a module outside the package"
 grep -q "sorry_count 0" "$work/out.log" || die "sorry_count counted an unreachable module: $(cat "$work/out.log")"
 rm -rf "$pr/Extracted"
 
+# A compiler override that a macro generates leaves no command for the textual scan to see.
+# plant LINE...: appends the lines to a model module of the trusted copy.
+plant() {
+  fresh
+  cp "$work/honest.ndjson" "$export_file"
+  printf '%s\n' '' "$@" >>"$pr/Pjs/Model/Json.lean"
+}
+
+# override ATTRIBUTE: a macro puts ATTRIBUTE on a model definition.
+override() {
+  plant 'def Pjs.Model.planted : Nat := 0' \
+    'def Pjs.Model.plantedImpl : Nat := 1' \
+    "macro \"plant_override\" : command => \`(attribute [$1] Pjs.Model.planted)" \
+    'plant_override'
+}
+
+verify_args=(--allow-unapproved)
+override 'implemented_by Pjs.Model.plantedImpl'
+rejects "Pjs.Model.planted uses implemented_by without an exception"
+override 'extern "lean_nat_succ"'
+rejects "Pjs.Model.planted uses extern without an exception"
+override 'implemented_by Pjs.Model.plantedImpl'
+sed 's/implemented_by: \[\]/implemented_by: [Pjs.Model.planted]/' "$formal/trace.yaml" >"$pr/trace.yaml"
+accepts "a generated override that trace.yaml excepts"
+# The names of the compiler's own ctorIdx override excuse neither another definition nor another
+# implementation, and nothing whose parent is no inductive.
+# ctor_idx TYPE DEFINITION IMPLEMENTATION PARENT...: plants such a pair under TYPE after PARENT.
+ctor_idx() {
+  local type=$1 definition=$2 implementation=$3
+  shift 3
+  plant "$@" \
+    "def $type.ctorIdx (x : $type) : Nat := $definition" \
+    "unsafe def $type.ctorIdx._impl (x : $type) : Nat := $implementation" \
+    'macro "plant_override" : command =>' \
+    "  \`(attribute [implemented_by $type.ctorIdx._impl] $type.ctorIdx)" \
+    'plant_override'
+}
+inductive_lines=('set_option genCtorIdx false in' 'inductive Pjs.Model.Planted | one | two')
+ctor_idx Pjs.Model.Planted 'Pjs.Model.Planted.casesOn x (nat_lit 0) (nat_lit 1)' '1' "${inductive_lines[@]}"
+rejects "Pjs.Model.Planted.ctorIdx uses implemented_by without an exception"
+ctor_idx Pjs.Model.Planted 'nat_lit 0' 'getObjTagNat x' "${inductive_lines[@]}"
+rejects "Pjs.Model.Planted.ctorIdx uses implemented_by without an exception"
+ctor_idx Pjs.Model.Planted 'nat_lit 0' 'getObjTagNat x' 'def Pjs.Model.Planted : Type := Nat'
+rejects "Pjs.Model.Planted.ctorIdx uses implemented_by without an exception"
+# The compiler adds its override to every inductive but those with exactly one constructor.
+plant 'inductive Pjs.Model.Planted'
+accepts "an inductive without constructors"
+verify_args=()
+
 echo "test-gate: passed"

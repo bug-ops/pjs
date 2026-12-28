@@ -58,7 +58,7 @@ The loader shall throw explicit errors when no `require` can be obtained, `main`
 Status: done.
 
 ### FR-003 WasmBackend transport
-`WasmBackend extends Transport` shall: `connect()` load the module and return `sessionId: 'wasm-local'` with features `['wasm','local-streaming','priority-streaming']` (idempotent when connected; failure becomes `PJSError(InitializationError)`); `startStream(endpoint, {jsonData?, data?, minPriority?})` require a connected backend, a document (`jsonData`, else serialized `data`), and no active stream, then build a `PriorityStream`, `setMinPriority(minPriority ?? config.priorityThreshold)`, wire callbacks and call `start(jsonData)`; `stopStream()` and `disconnect()` detach the held stream and `free()` it, or, while `start()` still borrows it, leave freeing to `startStream` after `start()` returns. A stop requested from a listener before completion delivers no further frame and `startStream` rejects with `PJSError(StreamError)` `Stream stopped` (`disconnect`: `ConnectionError` `Client disconnected`), without an `error` event (what a listener throws after the stop, or an `error` listener throws on a rejected input, is the `originalError` of the rejection); a stop from the Complete frame listener leaves `startStream` to resolve (#1023). A finished stream stays held until `stopStream()`.
+`WasmBackend extends Transport` shall: `connect()` load the module and return `sessionId: 'wasm-local'` with features `['wasm','local-streaming','priority-streaming']` (idempotent when connected; failure becomes `PJSError(InitializationError)`); `startStream(endpoint, {jsonData?, data?, minPriority?})` require a connected backend, a document (`jsonData`, else serialized `data`), and no active stream, then build a `PriorityStream`, `setMinPriority(minPriority ?? config.priorityThreshold)`, wire callbacks and call `start(jsonData)`; `startStream` detaches and `free()`s its stream when it settles, whether it resolves or rejects, so the next call is accepted without `stopStream()` (#1041); `stopStream()` and `disconnect()` only detach the run in progress, and `start()` borrows the stream, so freeing stays with that run's `startStream`. A stop requested from a listener before completion delivers no further frame and `startStream` rejects with `PJSError(StreamError)` `Stream stopped` (`disconnect`: `ConnectionError` `Client disconnected`), without an `error` event (what a listener throws after the stop, or an `error` listener throws on a rejected input, is the `originalError` of the rejection); a stop from the Complete frame listener leaves `startStream` to resolve (#1023).
 Code: `wasm-backend.ts`.
 Status: done.
 
@@ -107,7 +107,7 @@ Status: done.
 
 ## Success Criteria
 
-1. `npm test` in `crates/pjs-js-client` with `crates/pjs-wasm/pkg` built runs `wasm-backend.test.ts` (6 describe groups: Initialization, Streaming, Error Handling, Memory Management, Frame Conversion, Debug Mode) and `wasm-parser.test.ts` against the real module.
+1. `npm test` in `crates/pjs-js-client` with `crates/pjs-wasm/pkg` built runs `wasm-backend.test.ts` and `wasm-parser.test.ts` against the real module.
 2. The mocked-module suite `tests/parser/wasm-parser.test.ts` passes without the package.
 
 ## Agent Boundaries
@@ -118,8 +118,7 @@ Status: done.
 
 ## Open Questions
 
-- `PJSClient.stream()` works over WASM, also repeatedly: it releases the previous finished stream and yields one microtask before a new stream registers its handlers, so a call from a frame callback does not free the running stream.
-- `currentStream` is cleared only by `stopStream`/`disconnect`; after a normal completion the next `startStream` fails with "A stream is already active" until `stopStream()` is called.
+- `PJSClient.stream()` works over WASM, also repeatedly: it yields one microtask before a new stream registers its handlers, so a call from a frame callback is not rejected as concurrent and receives none of the running one's frames.
 - `mapFrameType` has no `error` case although Rust `FrameData.type` can be `"error"`.
 - `WasmParser.parser: any` and `Frame.payload: any` weaken typing.
 - Node loader evaluates the glue with `new Function`; it trusts the installed `pjs-wasm` package.

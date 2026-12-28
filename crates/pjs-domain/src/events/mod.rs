@@ -16,8 +16,6 @@ pub enum SessionState {
     Closing,
     /// Session completed successfully
     Completed,
-    /// Session failed with error
-    Failed,
     /// Session outlived its expiry before being closed
     Expired,
 }
@@ -30,7 +28,6 @@ impl SessionState {
             SessionState::Active => "Active",
             SessionState::Closing => "Closing",
             SessionState::Completed => "Completed",
-            SessionState::Failed => "Failed",
             SessionState::Expired => "Expired",
         }
     }

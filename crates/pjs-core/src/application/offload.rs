@@ -46,6 +46,15 @@ pub(crate) fn is_large(data: &JsonData) -> bool {
     exceeds_limit(data, Some(0), &mut 0)
 }
 
+/// Whether releasing all of `documents` costs more than
+/// [`INLINE_DOCUMENT_MAX_COST`].
+pub(crate) fn are_documents_large<'a>(documents: impl IntoIterator<Item = &'a JsonData>) -> bool {
+    let mut cost = 0_usize;
+    documents
+        .into_iter()
+        .any(|data| exceeds_limit(data, None, &mut cost))
+}
+
 /// Whether encoding or releasing `frames` costs more than
 /// [`INLINE_DOCUMENT_MAX_COST`].
 ///

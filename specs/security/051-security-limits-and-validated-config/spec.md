@@ -10,7 +10,7 @@ tags:
   - config
   - type-safety
 created: 2026-11-15
-status: partial
+status: implemented
 issue: "#613"
 related:
   - "[[050-compression-bomb-and-rate-limiting/spec]]"
@@ -23,7 +23,7 @@ code:
   - crates/pjs-core/src/config.rs
   - crates/pjs-core/src/parser/zero_copy.rs
   - crates/pjs-core/src/parser/buffer_pool.rs
-verified: 2026-12-07
+verified: 2026-12-27
 ---
 
 # Spec 051: Security Limits and Validated Configuration
@@ -31,7 +31,7 @@ verified: 2026-12-07
 [[constitution]] | [[MOC-specs]]
 
 > [!info] Scope
-> `pjson_rs::security::SecurityValidator`, `pjson_rs::config::{SecurityConfig, JsonLimits, BufferLimits, NetworkLimits, MaxDepth, MAX_SAFE_JSON_DEPTH, Validate, Validated, ValidatedSecurityConfig, ValidatedCompressionConfig, ConfigError}`. Startup validation of the whole `PjsConfig` is [[018-config-validation-startup/spec|spec 018]]. Rate limiting and bomb limits: [[050-compression-bomb-and-rate-limiting/spec|spec 050]]. Status is `partial`: the validated-config typing and depth guards are enforced, but most of the numeric limits are defined and never enforced (#613) and the validator accepts degenerate values (#614).
+> `pjson_rs::security::SecurityValidator`, `pjson_rs::config::{SecurityConfig, JsonLimits, BufferLimits, MaxDepth, MAX_SAFE_JSON_DEPTH, Validate, Validated, ValidatedSecurityConfig, ValidatedCompressionConfig, ConfigError}`. Startup validation of the whole `PjsConfig` is [[018-config-validation-startup/spec|spec 018]]. Rate limiting and bomb limits: [[050-compression-bomb-and-rate-limiting/spec|spec 050]]. Status is `implemented`: the validated-config typing, the depth guards and every remaining numeric limit are enforced (#613, #614, #1035).
 
 ## Overview
 
@@ -50,7 +50,7 @@ verified: 2026-12-07
 ## Functional Requirements
 
 ### FR-001 Config tree and defaults
-`SecurityConfig { json: JsonLimits, buffers: BufferLimits, network: NetworkLimits }` (`Serialize + Deserialize + Default`). Defaults: `json` input 100 MiB, depth 64, 10_000 keys, 1_000_000 array elements, 10 MiB string; `buffers` 256 MiB buffer, 512 MiB total, TTL 300 s, 50 per bucket; `network` 30 s timeout, 50 MiB HTTP payload. Presets: `high_throughput` (depth 128), `low_memory` (depth 32), `development`. The unread fields `buffers.max_pool_size`, `network.{max_concurrent_connections, max_requests_per_second, rate_limiting, compression_bomb}` and `sessions.{session_timeout_secs, max_session_data_size}` were removed (#821); `network.max_websocket_frame_size` and the `sessions` section, which nothing enforced, in #1026. A configuration that still carries those keys loads.
+`SecurityConfig { json: JsonLimits, buffers: BufferLimits }` (`Serialize + Deserialize + Default`). Defaults: `json` input 100 MiB, depth 64, 10_000 keys, 1_000_000 array elements, 10 MiB string; `buffers` 256 MiB buffer, 512 MiB total, TTL 300 s, 50 per bucket. Presets: `high_throughput` (depth 128), `low_memory` (depth 32), `development`. The unread fields `buffers.max_pool_size`, `network.{max_concurrent_connections, max_requests_per_second, rate_limiting, compression_bomb}` and `sessions.{session_timeout_secs, max_session_data_size}` were removed (#821); `network.max_websocket_frame_size` and the `sessions` section, which nothing enforced, in #1026; the `network` section (`connection_timeout_secs`, `max_http_payload_size`), which nothing enforced either, in #1035. A configuration that still carries those keys loads.
 Status: done.
 
 ### FR-002 Depth ceiling type
@@ -58,7 +58,7 @@ Status: done.
 Status: done (#456, #568).
 
 ### FR-003 Validation
-`SecurityConfig::validate` shall fail if `json.max_depth > 512`, if any limit, count or timeout field is zero, or if `buffers.max_buffer_size > buffers.max_total_memory`. It returns the first error as `ConfigError::{MustBePositive{section, field}, InconsistentBounds{section, message}}`.
+`SecurityConfig::validate` shall fail if `json.max_depth > 512`, if any limit, count or TTL field is zero, or if `buffers.max_buffer_size > buffers.max_total_memory`. It returns the first error as `ConfigError::{MustBePositive{section, field}, InconsistentBounds{section, message}}`.
 Status: done (#614).
 
 ### FR-004 Proof type
@@ -78,10 +78,10 @@ Status: done.
 
 ### FR-009 Enforcement points
 Production code shall call: `SecurityValidator::validate_input_size`, `validate_json_depth`, `validate_string_length`, `validate_object_keys` and `validate_array_length` from `ZeroCopyParser` (input size once, the others at each string, object and array, #613), and `validate_buffer_size` from `BufferPool`; `BufferPool` also enforces `max_total_memory`.
-Status: partial. The remaining unread config fields are listed in Open Questions 1.
+Status: done. No unread limit remains (#1035).
 
 ### FR-010 Config accessors
-`NetworkLimits::connection_timeout`, `BufferLimits::buffer_ttl` shall return `Duration` from the `*_secs` fields.
+`SecurityConfig::buffer_ttl` shall return `Duration` from `buffers.buffer_ttl_secs`.
 Status: done.
 
 ### FR-011 Serialized-size estimation
@@ -120,8 +120,8 @@ Types listed in the Scope callout; `ConfigError { MustBePositive{section, field}
 
 ## Open Questions
 
-1. Not read anywhere in production: `max_http_payload_size`. The unused `validate_session_id`, `validate_websocket_frame_size` and `validate_json_depth_bytes` were removed (#998), and the fields and error variants only they used in #1026. The WebSocket frame size is enforced by `RateLimitConfig::max_frame_size`. `SessionLimits::max_streams_per_session` was removed in #778 and the other unread fields in #821.
-2. Resolved (#614): `validate` rejects zero for every limit, count and timeout and checks the cross-field bounds of FR-003.
+1. Resolved by #1035: every limit is read in production. The HTTP body cap and timeouts are the adapter's own settings ([[061-http-middleware-stack/spec|spec 061]], [[062-http-serve-connection-limits/spec|spec 062]]). The unused `validate_session_id`, `validate_websocket_frame_size` and `validate_json_depth_bytes` were removed (#998), and the fields and error variants only they used in #1026. The WebSocket frame size is enforced by `RateLimitConfig::max_frame_size`. `SessionLimits::max_streams_per_session` was removed in #778 and the other unread fields in #821.
+2. Resolved (#614): `validate` rejects zero for every limit, count and TTL and checks the cross-field bounds of FR-003.
 3. Resolved by #599: violations are typed `Error::LimitExceeded` / `Error::InvalidSessionId`.
 4. `SecurityConfig` and its sub-structs have public fields and `Deserialize`, so invalid values are representable until `validated()` is called; only the wrapper types make them unreachable by consumers.
 5. `Validated<T>::into_inner` gives up the proof and the inner value is then mutable; re-validation is the caller's job.

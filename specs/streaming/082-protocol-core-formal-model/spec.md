@@ -233,7 +233,8 @@ Known limits of the formal gate:
 - Build-time code in proof modules (syntax extensions, `run_cmd`, `#eval`; #942) no longer decides a verdict: proof modules are built only in the untrusted `formal-build` / `formal-extract` jobs and the verify jobs replay their export with the kernel ([[078-ci-pipeline/changes/archive/2026-12-15-formal-gate-isolation|delta]]). What remains, stated plainly:
   - A pull request can change `ci.yml` and the gate scripts themselves; requiring the gate workflow from `main` through a ruleset is tracked in #953.
   - The vendored scripts in `formal/scripts/` diverge from the `lean-verify` plugin and a refresh would revert fixes (#954).
-  - `implemented_by` and `extern` attributes are found only by a source text scan (#955).
+  - `implemented_by` and `extern` on a declaration of the model or statements are read from the built environment by `formal-verify`, so one that a macro attaches is rejected too (#955). Exempt is the `T.ctorIdx` override that the compiler adds itself, recognised by its definition and its implementation. `Oracle.lean` and the proof modules are outside the sealed build and are still scanned textually only.
+  - The L2 gate checks axioms only of what a traced theorem or witness reaches: a macro-generated axiom behind `@[csimp]` in a model module passes and changes the compiled oracle (#1059).
   - The runners are assumed to be GitHub-hosted and ephemeral; a reused self-hosted runner removes the boundary between build and verify.
   - A local run gives no protection: `check-gate.sh` without a subcommand builds and verifies on one machine.
   - `exceptions.native_decide` is not supported (the verify job never runs proof code).

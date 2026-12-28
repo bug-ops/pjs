@@ -1642,7 +1642,7 @@ mod tests {
         let non_matching_query = SearchSessionsQuery {
             owner: Default::default(),
             filters: SessionFilters {
-                state: Some(SessionState::Failed),
+                state: Some(SessionState::Active),
                 ..Default::default()
             },
             sort_by: None,

@@ -24,10 +24,8 @@ pub(crate) const DEFAULT_MAX_INBOUND_FRAME_SIZE: usize = 1024 * 1024;
 /// a peer that stops reading (dead connection, slow-loris) would otherwise
 /// wedge the connection's task — and, on the server, the
 /// `Arc<RateLimitGuard>` it holds — until the OS eventually times out the
-/// socket. No existing timeout in `config::security::NetworkLimits` fits
-/// this: `connection_timeout_secs` bounds establishing a connection, not a
-/// steady-state write. 10s is long enough to absorb ordinary network
-/// jitter while still freeing a stuck connection promptly.
+/// socket. 10s is long enough to absorb ordinary network jitter while still
+/// freeing a stuck connection promptly.
 ///
 /// This bounds a single `feed`+`flush`, not a minimum throughput: a
 /// legitimate large frame (see `MAX_QUEUED_OUTGOING_BYTES` in `server.rs`,

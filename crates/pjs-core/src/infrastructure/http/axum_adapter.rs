@@ -987,7 +987,7 @@ pub struct SearchSessionsParams {
     /// Match sessions whose state equals this value.
     ///
     /// Must be one of [`SessionState`]'s exact serialized spellings, case-sensitive —
-    /// `Initializing`, `Active`, `Closing`, `Completed`, `Failed`, or `Expired` — or the request is
+    /// `Initializing`, `Active`, `Closing`, `Completed`, or `Expired` — or the request is
     /// rejected with `400`. Parsed via an internal helper rather than typed directly, so
     /// the rejection goes through the API's standard JSON error envelope instead of axum's
     /// raw `Query`-extractor rejection body.
@@ -1056,7 +1056,7 @@ pub enum PjsError {
 
     /// Provided session state filter does not match any `SessionState` variant.
     #[error(
-        "Invalid session state: {0} (expected one of: Initializing, Active, Closing, Completed, Failed, Expired)"
+        "Invalid session state: {0} (expected one of: Initializing, Active, Closing, Completed, Expired)"
     )]
     InvalidSessionState(String),
 
@@ -2108,18 +2108,24 @@ mod tests {
             N_TRAIN
         );
 
-        // After training: the dictionary endpoint must be 200.
-        let dict_after = Request::builder()
-            .method(Method::GET)
-            .uri(format!("/pjs/sessions/{session_id}/dictionary"))
-            .body(axum::body::Body::empty())
-            .unwrap();
-        let resp = router.oneshot(dict_after).await.unwrap();
-        assert_eq!(
-            resp.status(),
-            StatusCode::OK,
-            "dictionary endpoint must transition to 200 OK once N_TRAIN samples have been fed"
-        );
+        // Training runs after the response: the endpoint turns 200 once it ends.
+        let resp = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            loop {
+                let dict_after = Request::builder()
+                    .method(Method::GET)
+                    .uri(format!("/pjs/sessions/{session_id}/dictionary"))
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                let resp = router.clone().oneshot(dict_after).await.unwrap();
+                if resp.status() != StatusCode::NOT_FOUND {
+                    break resp;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("dictionary endpoint must leave 404 once N_TRAIN samples have been fed");
+        assert_eq!(resp.status(), StatusCode::OK);
         let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
         assert!(
             !body.is_empty(),

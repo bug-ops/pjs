@@ -254,11 +254,16 @@ describeWasmPkg('WasmBackend Integration Tests', () => {
         sessionId: 'test',
         streamId: 'stream-4'
       };
+      let nested: Promise<void> | undefined;
+      backend.on('frame', () => {
+        if (nested) return;
+        nested = backend.startStream('stream-2', options);
+        nested.catch(() => {});
+      });
 
       await backend.startStream('stream-1', options);
 
-      await expect(backend.startStream('stream-2', options))
-        .rejects.toThrow('A stream is already active');
+      await expect(nested).rejects.toThrow('A stream is already active');
     });
 
     test('should stop active stream and cleanup resources', async () => {
@@ -429,6 +434,31 @@ describeWasmPkg('WasmBackend Integration Tests', () => {
     });
   });
 
+  describe('A returned startStream leaves the backend free (#1041)', () => {
+    beforeEach(async () => {
+      await backend.connect();
+    });
+
+    test.each([
+      ['a delivered', '{"a":1}'],
+      ['a rejected', 'not json']
+    ])('takes the next stream after %s one, having freed it', async (_, jsonData) => {
+      backend.on('error', () => {});
+      const free = jest.spyOn((await loadWasmModule()).PriorityStream.prototype, 'free');
+      const stream = (text: string) => backend.startStream('e', { jsonData: text, sessionId: 's', streamId: 'x' });
+
+      try {
+        await stream(jsonData).catch(() => {});
+        expect(free).toHaveBeenCalledTimes(1);
+
+        await expect(stream('{"a":1}')).resolves.toBeUndefined();
+        expect(free).toHaveBeenCalledTimes(2);
+      } finally {
+        free.mockRestore();
+      }
+    });
+  });
+
   describe('Stopping from a listener (#1023) and rejected input (#1024)', () => {
     const options: WasmStreamOptions = {
       jsonData: '{"id":1,"name":"Ada","bio":"x","tags":["a","b"]}',
@@ -506,7 +536,7 @@ describeWasmPkg('WasmBackend Integration Tests', () => {
       await expect(backend.startStream('test', options)).rejects.toThrow('Stream stopped');
       await expect(second).resolves.toBeUndefined();
       expect(frames[frames.length - 1].frame_type).toBe(FrameType.Complete);
-      expect(free).toHaveBeenCalledTimes(1);
+      expect(free).toHaveBeenCalledTimes(2);
     });
 
     test('a stop from the Complete frame listener has nothing left to stop', async () => {
