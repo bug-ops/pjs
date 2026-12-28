@@ -5,11 +5,12 @@ use super::{
     WsMessage,
     controller::{connection_plan_budget_for, spawn_task},
     planner::MAX_QUEUED_OUTGOING_BYTES,
-    protocol::{ServerReply, bounded_log_text, invalid_stream_option},
+    protocol::{ServerReply, StreamOptionField, bounded_log_text, invalid_stream_option},
     send_with_write_timeout,
 };
 use crate::{
     Error as PjsError, Result as PjsResult,
+    application::offload,
     domain::SessionId,
     error::{ErrorChain, SessionIdViolation},
     infrastructure::{
@@ -36,7 +37,7 @@ use std::ops::ControlFlow;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tracing::{Instrument, debug, error, info, warn};
 
 /// Close code (RFC 6455) for a connection that violated the server's policy.
@@ -708,7 +709,7 @@ impl AxumWebSocketTransport {
         connection: ConnectionId,
         message: WsMessage,
     ) -> PjsResult<()> {
-        let Handled { reply, outcome } = self.dispatch(connection, message).await;
+        let Handled { reply, outcome } = self.dispatch(connection, message, None).await;
         if let Some(reply) = reply {
             // A reply the full queue drops is already logged by `send_frame`.
             let _ = self.send_frame(connection, reply.into());
@@ -718,8 +719,14 @@ impl AxumWebSocketTransport {
 
     /// Handles one decoded message from `connection` and returns the reply
     /// for the caller to deliver; semantics are documented on
-    /// [`Self::handle_message`].
-    async fn dispatch(&self, connection: ConnectionId, message: WsMessage) -> Handled {
+    /// [`Self::handle_message`]. `decoding` is the permit the message was
+    /// decoded under; it is released by the time this returns.
+    async fn dispatch(
+        &self,
+        connection: ConnectionId,
+        message: WsMessage,
+        decoding: Option<OwnedSemaphorePermit>,
+    ) -> Handled {
         match message {
             WsMessage::StreamInit {
                 session_id,
@@ -734,7 +741,7 @@ impl AxumWebSocketTransport {
                 }
                 match self
                     .controller
-                    .create_session(session_id, connection, data, options)
+                    .create_session_under(decoding, session_id, connection, data, options)
                     .await
                 {
                     Ok(()) => {}
@@ -1043,17 +1050,19 @@ impl ConnectionLoop<'_> {
     async fn on_inbound(&mut self, msg: Result<Message, axum::Error>) -> ControlFlow<LoopExit> {
         match msg {
             Ok(Message::Text(text)) => {
-                self.admit(text.len(), "text").await?;
-                match serde_json::from_str::<WsMessage>(&text) {
+                let bytes = text.len();
+                self.admit(bytes, "text").await?;
+                // Held from before the frame is decoded until its document is
+                // planned, so that decoded documents do not pile up.
+                let permit = self.transport.controller.decoding_permit(bytes).await;
+                let decode = move || decode_inbound(&text);
+                let (decoded, permit) = offload::run_permitted(permit, decode).await;
+                match decoded {
                     Ok(ws_message) => {
-                        debug!(
-                            kind = ws_message.kind(),
-                            bytes = text.len(),
-                            "Inbound message"
-                        );
+                        debug!(kind = ws_message.kind(), bytes, "Inbound message");
                         let Handled { reply, outcome } = self
                             .transport
-                            .dispatch(self.connection_id, ws_message)
+                            .dispatch(self.connection_id, ws_message, permit)
                             .await;
                         if let Err(e) = outcome {
                             debug!(error = %ErrorChain(&e), "Rejected message");
@@ -1063,15 +1072,16 @@ impl ConnectionLoop<'_> {
                             None => ControlFlow::Continue(()),
                         }
                     }
-                    Err(e) => {
+                    Err(Undecodable { error, option }) => {
+                        drop(permit);
                         warn!(
-                            class = ?e.classify(),
-                            line = e.line(),
-                            column = e.column(),
+                            class = ?error.classify(),
+                            line = error.line(),
+                            column = error.column(),
                             "Failed to parse WebSocket message"
                         );
-                        let reply = invalid_stream_option(&text)
-                            .map_or(ServerReply::Malformed, ServerReply::InvalidStreamOption);
+                        let reply =
+                            option.map_or(ServerReply::Malformed, ServerReply::InvalidStreamOption);
                         self.write_reply(Reply::error(None, reply)).await
                     }
                 }
@@ -1121,6 +1131,22 @@ impl ConnectionLoop<'_> {
             }
         }
     }
+}
+
+/// A text frame that is not a [`WsMessage`].
+struct Undecodable {
+    error: serde_json::Error,
+    /// The stream option that made it one, if that is why.
+    option: Option<StreamOptionField>,
+}
+
+/// Decodes a text frame. A rejected one is read a second time, after the first
+/// attempt has released what it decoded, to tell an invalid stream option apart.
+fn decode_inbound(text: &str) -> Result<WsMessage, Undecodable> {
+    serde_json::from_str(text).map_err(|error| Undecodable {
+        option: invalid_stream_option(text),
+        error,
+    })
 }
 
 /// Who caused a socket error, deciding its log level.
@@ -1629,6 +1655,92 @@ mod tests {
             drained, OUTGOING_QUEUE_CAPACITY,
             "the overflow frame must have been dropped, not queued"
         );
+    }
+
+    #[cfg(feature = "websocket-client")]
+    mod decode_permits {
+        use super::*;
+
+        /// Serves a transport whose controller has `permits` plan permits.
+        async fn server_with_plan_permits(
+            permits: usize,
+        ) -> (SocketAddr, Arc<tokio::sync::Semaphore>) {
+            let mut transport = AxumWebSocketTransport::new();
+            let pool = Arc::get_mut(&mut transport.controller)
+                .unwrap()
+                .replace_plan_permits(permits);
+            let router = create_websocket_router().with_state(Arc::new(transport));
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(async move {
+                let service = router.into_make_service_with_connect_info::<SocketAddr>();
+                axum::serve(listener, service).await
+            });
+            (addr, pool)
+        }
+
+        type Client = tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >;
+
+        async fn client(addr: SocketAddr) -> Client {
+            let url = format!("ws://{addr}/ws");
+            tokio_tungstenite::connect_async(url).await.unwrap().0
+        }
+
+        async fn send(client: &mut Client, message: &WsMessage) {
+            let text = serde_json::to_string(message).unwrap();
+            client.send(text.into()).await.unwrap();
+        }
+
+        async fn receive(client: &mut Client) -> WsMessage {
+            let message = tokio::time::timeout(Duration::from_secs(10), client.next())
+                .await
+                .expect("the server answers")
+                .unwrap()
+                .unwrap();
+            serde_json::from_str(message.to_text().unwrap()).unwrap()
+        }
+
+        /// A `StreamInit` large enough to be decoded and planned under a permit.
+        fn large_stream_init(session_id: SessionId) -> WsMessage {
+            WsMessage::StreamInit {
+                session_id,
+                data: json!({"items": vec![json!({"a": 1}); 5_000]}),
+                options: StreamOptions::default(),
+            }
+        }
+
+        /// The permit a frame is decoded under also plans its document: taking a
+        /// second one would never end with a single permit.
+        #[tokio::test]
+        async fn test_a_large_frame_is_streamed_with_one_permit_in_total() {
+            let (addr, pool) = server_with_plan_permits(1).await;
+            let mut client = client(addr).await;
+
+            send(&mut client, &large_stream_init(SessionId::new())).await;
+
+            assert_matches!(receive(&mut client).await, WsMessage::StreamFrame { .. });
+            assert_eq!(pool.available_permits(), 1);
+        }
+
+        #[tokio::test]
+        async fn test_small_messages_are_answered_while_all_permits_are_taken() {
+            let (addr, pool) = server_with_plan_permits(1).await;
+            let held = Arc::clone(&pool).acquire_owned().await.unwrap();
+            let (mut waiting, mut other) = (client(addr).await, client(addr).await);
+            send(&mut waiting, &large_stream_init(SessionId::new())).await;
+
+            send(&mut other, &WsMessage::Ping { timestamp: 7 }).await;
+            assert_matches!(receive(&mut other).await, WsMessage::Pong { timestamp: 7 });
+            send(&mut other, &stream_init(SessionId::new())).await;
+            assert_matches!(receive(&mut other).await, WsMessage::StreamFrame { .. });
+
+            let early = tokio::time::timeout(Duration::from_millis(200), waiting.next()).await;
+            assert!(early.is_err(), "{early:?}");
+            drop(held);
+            assert_matches!(receive(&mut waiting).await, WsMessage::StreamFrame { .. });
+        }
     }
 
     struct RunningServer {

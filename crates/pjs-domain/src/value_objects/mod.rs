@@ -20,6 +20,7 @@ pub use json_data::{
     NonFiniteFloat,
 };
 pub(crate) use json_data::{HeapSizes, allocation_size, table_size};
+pub(crate) use json_path::encoded_key_segment_len;
 pub use json_path::{JsonPath, PathSegment};
 pub use priority::Priority;
 pub use schema::{Schema, SchemaId, SchemaType, SchemaValidationError, SchemaValidationResult};

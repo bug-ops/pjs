@@ -2,14 +2,18 @@
 
 use crate::application::offload;
 use crate::domain::entities::Frame;
-use async_stream::try_stream;
+use crate::infrastructure::http::response_budget::EncodedBody;
+use async_stream::{stream, try_stream};
 use axum::{
+    body::Body,
     http::{HeaderMap, StatusCode, header},
     response::Response,
 };
 use futures::{Stream, StreamExt};
 use headers_accept::Accept;
 use mediatype::{MediaType, MediaTypeBuf, Name, names};
+use sonic_rs::writer::WriteExt;
+use std::convert::Infallible;
 use std::str::FromStr;
 use std::sync::{Arc, LazyLock};
 use tokio::sync::Semaphore;
@@ -232,37 +236,39 @@ impl StreamFormat {
 // Shared helpers
 // ---------------------------------------------------------------------------
 
-/// Serializes a batch of frames.
+/// Writes `frames` to `out` as `format` sends them, flushing after each frame,
+/// which makes it a chunk of its own in a response body.
 ///
-/// Each batch is serialized as newline-delimited JSON objects (one object per
-/// frame). `StreamFormat::Json` and `StreamFormat::NdJson` produce identical
-/// wire bytes; only `content_type()` differs.
-pub(crate) fn format_batch_owned(
+/// Newline-delimited formats hold one JSON object per frame and line (#167):
+/// `StreamFormat::Json` and `StreamFormat::NdJson` produce identical wire bytes,
+/// only `content_type()` differs.
+pub(crate) fn write_frames<W: WriteExt>(
+    frames: &[Frame],
+    format: StreamFormat,
+    out: &mut W,
+) -> Result<(), StreamTransportError> {
+    let (prefix, suffix): (&[u8], &[u8]) = match format {
+        StreamFormat::Json | StreamFormat::NdJson => (b"", b"\n"),
+        StreamFormat::ServerSentEvents => (b"data: ", b"\n\n"),
+        StreamFormat::Binary => return Ok(sonic_rs::to_writer(out, frames)?),
+    };
+    let io = |error: std::io::Error| StreamTransportError::Io(error.to_string());
+    for frame in frames {
+        out.write_all(prefix).map_err(io)?;
+        sonic_rs::to_writer(&mut *out, frame)?;
+        out.write_all(suffix).map_err(io)?;
+        out.flush().map_err(io)?;
+    }
+    Ok(())
+}
+
+fn format_batch_owned(
     frames: &[Frame],
     format: StreamFormat,
 ) -> Result<Vec<u8>, StreamTransportError> {
-    match format {
-        // #167: NDJSON-of-objects — one JSON object per line per frame.
-        // Identical wire bytes for Json and NdJson; only content_type() differs.
-        StreamFormat::Json | StreamFormat::NdJson => {
-            let mut out = Vec::new();
-            for frame in frames {
-                out.extend_from_slice(&sonic_rs::to_vec(frame)?);
-                out.push(b'\n');
-            }
-            Ok(out)
-        }
-        StreamFormat::ServerSentEvents => {
-            let mut out = Vec::new();
-            for frame in frames {
-                out.extend_from_slice(b"data: ");
-                out.extend_from_slice(&sonic_rs::to_vec(frame)?);
-                out.extend_from_slice(b"\n\n");
-            }
-            Ok(out)
-        }
-        StreamFormat::Binary => Ok(sonic_rs::to_vec(frames)?),
-    }
+    let mut out = Vec::new();
+    write_frames(frames, format, &mut out)?;
+    Ok(out)
 }
 
 /// Bounds the offloaded encoding of all streams built by
@@ -343,31 +349,12 @@ where
     /// yields to the runtime, so that polling never holds a worker for long.
     ///
     /// With the `metrics` feature, the stream's lifetime from its first poll to
-    /// its end or drop is recorded in `http_stream_duration_seconds{format}`.
-    /// Only streams built here (the `frames/stream` route) are instrumented;
-    /// other `create_streaming_response` callers record nothing.
+    /// its end or drop is recorded in `http_stream_duration_seconds{format}`,
+    /// as is that of the `frames/stream` route; other
+    /// `create_streaming_response` callers record nothing.
     pub fn into_stream(
         self,
     ) -> impl Stream<Item = Result<Vec<u8>, StreamTransportError>> + Send + 'static {
-        self.into_stream_with(|frames, format| async move {
-            let large = offload::are_frames_large(&frames);
-            offload::run_bounded(&ENCODE_PERMITS, large, move || {
-                format_batch_owned(&frames, format)
-            })
-            .await
-        })
-    }
-
-    /// [`Self::into_stream`] with `encode` turning each batch into bytes, for a
-    /// caller that bounds that work with permits of its own.
-    pub(crate) fn into_stream_with<E, Fut>(
-        self,
-        encode: E,
-    ) -> impl Stream<Item = Result<Vec<u8>, StreamTransportError>> + Send + 'static
-    where
-        E: Fn(Vec<Frame>, StreamFormat) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<Vec<u8>, StreamTransportError>> + Send,
-    {
         let Self {
             inner,
             format,
@@ -380,12 +367,19 @@ where
             let mut batch: Vec<Frame> = Vec::with_capacity(batch_size);
             let mut bytes_since_yield = 0_usize;
             futures::pin_mut!(inner);
+            let encode = move |frames: Vec<Frame>| async move {
+                let large = offload::are_frames_large(&frames);
+                offload::run_bounded(&ENCODE_PERMITS, large, move || {
+                    format_batch_owned(&frames, format)
+                })
+                .await
+            };
 
             while let Some(frame) = inner.next().await {
                 batch.push(frame);
                 if batch.len() >= batch_size {
                     let full = std::mem::replace(&mut batch, Vec::with_capacity(batch_size));
-                    let bytes = encode(full, format).await?;
+                    let bytes = encode(full).await?;
                     record_http_bytes(&bytes);
                     bytes_since_yield = bytes_since_yield.saturating_add(bytes.len());
                     yield bytes;
@@ -398,7 +392,7 @@ where
             }
 
             if !batch.is_empty() {
-                let bytes = encode(batch, format).await?;
+                let bytes = encode(batch).await?;
                 record_http_bytes(&bytes);
                 yield bytes;
             }
@@ -446,8 +440,32 @@ pub fn create_streaming_response<S>(
 where
     S: Stream<Item = Result<Vec<u8>, StreamTransportError>> + Send + 'static,
 {
-    let body = axum::body::Body::from_stream(stream);
+    format_response(Body::from_stream(stream), format)
+}
 
+/// The response of the `frames/stream` route: the segments of a page that is
+/// already encoded.
+pub(crate) fn frame_page_response(
+    page: EncodedBody,
+    format: StreamFormat,
+) -> Result<Response, StreamTransportError> {
+    let mut duration_timer = StreamDurationTimer::new(format);
+    let segments = stream! {
+        duration_timer.begin();
+        for segment in page.into_segments() {
+            record_http_bytes(&segment);
+            yield Ok::<_, Infallible>(segment);
+        }
+    };
+    // A sequence of objects is not one JSON document.
+    let advertised = match format {
+        StreamFormat::Json => StreamFormat::NdJson,
+        other => other,
+    };
+    format_response(Body::from_stream(segments), advertised)
+}
+
+fn format_response(body: Body, format: StreamFormat) -> Result<Response, StreamTransportError> {
     let mut response = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, format.content_type())

@@ -70,6 +70,7 @@ zstd = { workspace = true, optional = true }
 
 [dev-dependencies]
 futures = { workspace = true }
+h2 = { workspace = true }
 proptest = { workspace = true }
 rcgen = { workspace = true }
 rmp-serde = { workspace = true }
@@ -163,6 +164,11 @@ workflow = "release.yml"
 [[test]]
 name = "websocket_server_acceptance"
 path = "tests/websocket_server_acceptance.rs"
+required-features = ["websocket-server", "websocket-client"]
+
+[[test]]
+name = "websocket_decode_memory_acceptance"
+path = "tests/websocket_decode_memory_acceptance.rs"
 required-features = ["websocket-server", "websocket-client"]
 
 [[test]]

@@ -15,6 +15,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use std::{
     convert::Infallible,
+    num::NonZeroUsize,
     sync::{Arc, Mutex, PoisonError},
     time::{Duration, Instant},
 };
@@ -48,6 +49,7 @@ use crate::{
         http::{
             headers,
             middleware::{RateLimitMiddleware, security_middleware},
+            response_budget::ResponseBudget,
         },
     },
 };
@@ -250,6 +252,11 @@ where
     });
 }
 
+/// Bytes that the encoded frame responses of a [`PjsAppState`] may hold at once
+/// unless [`PjsAppState::with_max_response_bytes`] sets another limit.
+pub const DEFAULT_MAX_RESPONSE_BYTES: NonZeroUsize =
+    NonZeroUsize::new(256 * 1024 * 1024).expect("the default is positive");
+
 /// Axum application state with PJS GAT-based handlers.
 ///
 /// All fields are `pub(crate)` so the route handlers in
@@ -266,6 +273,7 @@ where
     pub(crate) stream_query_handler: Arc<StreamQueryHandler<R, F>>,
     pub(crate) system_handler: Arc<SystemQueryHandler<R>>,
     pub(crate) dictionary_store: Arc<dyn DictionaryStore>,
+    pub(crate) response_budget: ResponseBudget,
     #[cfg(feature = "metrics")]
     pub(crate) metrics_throttle: Arc<crate::infrastructure::http::metrics::GaugeRefreshThrottle>,
 }
@@ -283,6 +291,7 @@ where
             stream_query_handler: self.stream_query_handler.clone(),
             system_handler: self.system_handler.clone(),
             dictionary_store: self.dictionary_store.clone(),
+            response_budget: self.response_budget.clone(),
             #[cfg(feature = "metrics")]
             metrics_throttle: self.metrics_throttle.clone(),
         }
@@ -362,11 +371,44 @@ where
             )),
             system_handler: Arc::new(SystemQueryHandler::with_start_time(repository, started_at)),
             dictionary_store,
+            response_budget: ResponseBudget::new(DEFAULT_MAX_RESPONSE_BYTES),
             #[cfg(feature = "metrics")]
             metrics_throttle: Arc::new(
                 crate::infrastructure::http::metrics::GaugeRefreshThrottle::new(),
             ),
         }
+    }
+
+    /// Bounds the bytes that the frame responses being sent may hold at once,
+    /// by default [`DEFAULT_MAX_RESPONSE_BYTES`]. Set it before the state is
+    /// cloned or given to a router.
+    ///
+    /// The responses of `generate-frames`, `frames` and `frames/stream` keep
+    /// their encoded bytes until the transport has written them, so clients that
+    /// read slowly can use the budget up. A response without room is answered
+    /// with `503 Service Unavailable` and `Retry-After`, also one that is larger
+    /// than the whole budget.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{num::NonZeroUsize, sync::Arc};
+    ///
+    /// use pjson_rs::infrastructure::{
+    ///     adapters::{GatInMemoryStreamRepository, InMemoryEventPublisher},
+    ///     http::PjsAppState,
+    /// };
+    ///
+    /// let state = PjsAppState::new(
+    ///     Arc::new(GatInMemoryStreamRepository::new()),
+    ///     Arc::new(InMemoryEventPublisher::new()),
+    /// )
+    /// .with_max_response_bytes(NonZeroUsize::new(64 * 1024 * 1024).unwrap());
+    /// ```
+    #[must_use]
+    pub fn with_max_response_bytes(mut self, max_bytes: NonZeroUsize) -> Self {
+        self.response_budget = ResponseBudget::new(max_bytes);
+        self
     }
 }
 
@@ -795,8 +837,9 @@ where
 /// route (`GET .../frames/stream`), the permit is released as soon as the handler
 /// returns its `Response` — i.e. once the streaming body starts, not once it
 /// finishes — so this bounds concurrent *request handling*, not concurrent open
-/// streaming bodies; there is currently no mechanism here that bounds the latter
-/// (see [`RESPONSE_BODY_IDLE_TIMEOUT`]'s doc for why that gap remains open).
+/// streaming bodies. The bytes those bodies hold are bounded by
+/// [`PjsAppState::with_max_response_bytes`]; their number is not
+/// (see [`RESPONSE_BODY_IDLE_TIMEOUT`]'s doc).
 const MAX_CONCURRENT_REQUESTS: usize = 512;
 
 /// Whole-request timeout: bounds the time from receiving a request to the handler
@@ -804,8 +847,8 @@ const MAX_CONCURRENT_REQUESTS: usize = 512;
 /// `408 Request Timeout`.
 ///
 /// [`TimeoutLayer`] times the `Service::call` future only — for the streaming route
-/// that future resolves as soon as `create_streaming_response` builds the chunked
-/// `Response`, before any frame is written, so this never cuts off an
+/// that future resolves as soon as the page is encoded and the chunked
+/// `Response` is built, before any frame is written, so this never cuts off an
 /// already-streaming connection. It exists to bound the (normally sub-second)
 /// query/domain-lookup phase common to every route, and — because it sits outer of
 /// [`MAX_CONCURRENT_REQUESTS`]'s layer in [`apply_common_layers`] — also bounds how
@@ -830,12 +873,10 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// through it instead of plain `axum::serve` (#523).
 ///
 /// On the current streaming route (`GET .../frames/stream`, #511)
-/// `stream_stream_frames` materializes its frames into a `Vec` (bounded by
-/// `MAX_FRAMES_PAGE_SIZE`) before streaming begins, so no upstream source can
-/// stall. The body can still wait mid-stream: a large frame is encoded on the
-/// blocking pool under the command handler's permits (#1055), and the wait for a
-/// permit counts against this timeout. This layer also covers any other route
-/// whose data source stalls while producing (e.g. a slow upstream).
+/// `stream_stream_frames` encodes its page (bounded by `MAX_FRAMES_PAGE_SIZE`)
+/// before streaming begins, so no upstream source can stall. This layer covers
+/// any other route whose data source stalls while producing (e.g. a slow
+/// upstream).
 const RESPONSE_BODY_IDLE_TIMEOUT: Duration = Duration::from_mins(1);
 
 /// Apply the cross-cutting middleware stack shared by all router variants.

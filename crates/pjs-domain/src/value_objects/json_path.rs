@@ -259,6 +259,25 @@ impl fmt::Display for JsonPath {
     }
 }
 
+/// Bytes the segment of `key` takes inside the JSON string that holds a path:
+/// the text of `Display` above, escaped once more. Nothing is built.
+pub(crate) fn encoded_key_segment_len(key: &str) -> usize {
+    let quoted = !is_plain_key(key);
+    // `.key`, or `[\"key\"]` around a literal whose escapes are escaped again.
+    let around = if quoted { 6 } else { 1 };
+    key.bytes().fold(around, |len, byte| {
+        len.saturating_add(match (byte, quoted) {
+            (b'"' | b'\\', false) => 2,
+            (b'"' | b'\\', true) => 4,
+            (0x08 | b'\t' | b'\n' | 0x0c | b'\r', false) => 2,
+            (0x08 | b'\t' | b'\n' | 0x0c | b'\r', true) => 3,
+            (..0x20, false) => 6,
+            (..0x20, true) => 7,
+            _ => 1,
+        })
+    })
+}
+
 /// Byte length of the JSON string literal at the start of `text` (which must
 /// begin with `"`), up to and including the unescaped closing quote.
 fn quoted_literal_len(text: &str) -> Option<usize> {

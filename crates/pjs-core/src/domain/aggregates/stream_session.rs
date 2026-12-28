@@ -9,7 +9,7 @@ use crate::domain::{
     },
     config::limits::{
         MAX_CONCURRENT_STREAMS_PER_SESSION, MAX_FINISHED_STREAMS_PER_SESSION,
-        MAX_SESSION_RETAINED_BYTES, MAX_SESSION_TIMEOUT_SECONDS,
+        MAX_SESSION_RETAINED_BYTES, MAX_SESSION_TIMEOUT_SECONDS, MAX_STREAM_PATCH_OVERHEAD_BYTES,
     },
     entities::{
         Frame, SourceDocument, Stream, StreamMap,
@@ -903,8 +903,10 @@ impl StreamSession {
     /// the session bound, nests arrays and objects deeper than
     /// [`MAX_DESERIALIZE_DEPTH`] or is above [`MAX_DESERIALIZE_BYTES`] once
     /// deserialized (a persisted session could not be read back with either),
-    /// and [`DomainError::TooManyStreams`] when the active streams leave no
-    /// room, by count or by size. A refusal changes nothing.
+    /// or whose patches would repeat more than
+    /// [`MAX_STREAM_PATCH_OVERHEAD_BYTES`] of paths, and
+    /// [`DomainError::TooManyStreams`] when the active streams leave no room,
+    /// by count or by size. A refusal changes nothing.
     ///
     /// [`MAX_DESERIALIZE_DEPTH`]: crate::domain::value_objects::MAX_DESERIALIZE_DEPTH
     pub fn create_stream(&mut self, source_data: JsonData) -> DomainResult<StreamId> {
@@ -963,6 +965,15 @@ impl StreamSession {
             return Err(DomainError::InvalidInput(format!(
                 "Document takes {decoded} bytes to deserialize, above the limit of \
                  {MAX_DESERIALIZE_BYTES}"
+            )));
+        }
+
+        // Patches repeat their paths, which the retained size does not reflect.
+        let overhead = document.encoded_patch_overhead();
+        if overhead > MAX_STREAM_PATCH_OVERHEAD_BYTES {
+            return Err(DomainError::InvalidInput(format!(
+                "Patch paths of the document take {overhead} bytes, above the limit of \
+                 {MAX_STREAM_PATCH_OVERHEAD_BYTES}"
             )));
         }
 
@@ -1414,6 +1425,36 @@ mod tests {
         assert_matches!(configured, Err(DomainError::InvalidInput(_)));
         assert_eq!(session.stats().total_streams, 0);
         assert!(session.take_events().is_empty());
+    }
+
+    /// `leaves` values below one key, so that the key is part of every patch.
+    fn under_a_long_key(key_len: usize, leaves: usize) -> JsonData {
+        let leaves = (0..leaves).map(|i| (format!("{i:04}"), JsonData::Null));
+        let inner = JsonData::Object(leaves.collect());
+        JsonData::Object(HashMap::from([("k".repeat(key_len), inner)]))
+    }
+
+    #[test]
+    fn test_patch_paths_are_bounded_per_stream() {
+        let leaves = 1_024;
+        // Besides the long key every patch takes its envelope (40 bytes), the
+        // dot before that key and `.0000`.
+        let key_len = MAX_STREAM_PATCH_OVERHEAD_BYTES / leaves - 46;
+        let fits = SourceDocument::from(under_a_long_key(key_len, leaves));
+        assert_eq!(
+            fits.encoded_patch_overhead(),
+            MAX_STREAM_PATCH_OVERHEAD_BYTES
+        );
+        let mut session = StreamSession::new(SessionConfig::default());
+        session.activate().unwrap();
+        session.take_events();
+
+        let refused = session.create_stream(under_a_long_key(key_len + 1, leaves));
+
+        assert_matches!(refused, Err(DomainError::InvalidInput(_)));
+        assert_eq!(session.stats().total_streams, 0);
+        assert!(session.take_events().is_empty());
+        session.create_stream_with_config(fits, None).unwrap();
     }
 
     #[test]

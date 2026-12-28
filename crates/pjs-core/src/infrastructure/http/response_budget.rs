@@ -1,0 +1,205 @@
+//! Bounds the bytes of the frame responses being sent.
+//!
+//! A body is encoded into segments that hold their share of one byte budget
+//! until the transport has written or copied them, so that clients which do not
+//! read cannot make the server hold ever more encoded frames.
+
+use std::{convert::Infallible, io, num::NonZeroUsize, sync::Arc};
+
+use axum::{
+    body::{Body, Bytes},
+    http::{HeaderValue, header},
+    response::{IntoResponse, Response},
+};
+use futures::stream;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+/// Largest segment; the budget is taken one segment at a time.
+const SEGMENT_BYTES: usize = 64 * 1024;
+
+/// The bytes that the encoded frame bodies may hold at once. Clones share it.
+#[derive(Debug, Clone)]
+pub(crate) struct ResponseBudget(Arc<Semaphore>);
+
+impl ResponseBudget {
+    pub(crate) fn new(max_bytes: NonZeroUsize) -> Self {
+        let permits = max_bytes.get().min(Semaphore::MAX_PERMITS);
+        Self(Arc::new(Semaphore::new(permits)))
+    }
+
+    /// A writer whose body takes its bytes from this budget.
+    pub(crate) fn writer(&self) -> SegmentWriter {
+        SegmentWriter {
+            budget: self.clone(),
+            current: Vec::new(),
+            body: EncodedBody::default(),
+            exhausted: false,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn available(&self) -> usize {
+        self.0.available_permits()
+    }
+}
+
+/// An encoded body that holds its share of the budget.
+#[derive(Debug, Default)]
+pub(crate) struct EncodedBody {
+    segments: Vec<Bytes>,
+    len: usize,
+}
+
+impl EncodedBody {
+    /// Each segment returns its share of the budget when its last handle drops.
+    pub(crate) fn into_segments(self) -> Vec<Bytes> {
+        self.segments
+    }
+
+    /// A JSON response of this body, with its `Content-Length`.
+    pub(crate) fn into_json_response(self) -> Response {
+        let headers = [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/json"),
+            ),
+            (header::CONTENT_LENGTH, HeaderValue::from(self.len)),
+        ];
+        let segments = self.segments.into_iter().map(Ok::<_, Infallible>);
+        (headers, Body::from_stream(stream::iter(segments))).into_response()
+    }
+}
+
+/// Why a body could not be encoded.
+#[derive(Debug)]
+pub(crate) enum EncodeError<E> {
+    /// The budget has no room for the body; it is never waited for.
+    Exhausted,
+    Serialization(E),
+}
+
+struct Segment {
+    data: Vec<u8>,
+    _permit: OwnedSemaphorePermit,
+}
+
+impl AsRef<[u8]> for Segment {
+    fn as_ref(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+/// Encodes a body into budgeted segments.
+pub(crate) struct SegmentWriter {
+    budget: ResponseBudget,
+    current: Vec<u8>,
+    body: EncodedBody,
+    exhausted: bool,
+}
+
+impl SegmentWriter {
+    fn seal(&mut self) -> io::Result<()> {
+        if self.current.is_empty() {
+            return Ok(());
+        }
+        let held = u32::try_from(self.current.capacity()).unwrap_or(u32::MAX);
+        let Ok(permit) = Arc::clone(&self.budget.0).try_acquire_many_owned(held) else {
+            self.exhausted = true;
+            return Err(io::Error::other("response budget exhausted"));
+        };
+        let data = std::mem::take(&mut self.current);
+        self.body.len += data.len();
+        self.body.segments.push(Bytes::from_owner(Segment {
+            data,
+            _permit: permit,
+        }));
+        Ok(())
+    }
+
+    /// The body, given the result of the serialization into this writer.
+    pub(crate) fn finish<E>(
+        mut self,
+        written: Result<(), E>,
+    ) -> Result<EncodedBody, EncodeError<E>> {
+        // The serializer reports an exhausted budget as an error of its own.
+        if self.exhausted {
+            return Err(EncodeError::Exhausted);
+        }
+        written.map_err(EncodeError::Serialization)?;
+        self.seal().map_err(|_| EncodeError::Exhausted)?;
+        Ok(self.body)
+    }
+}
+
+impl io::Write for SegmentWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.current.len() == SEGMENT_BYTES {
+            self.seal()?;
+        }
+        let taken = buf.len().min(SEGMENT_BYTES - self.current.len());
+        let needed = self.current.len() + taken;
+        if needed > self.current.capacity() {
+            // Grown by hand: the capacity is what a segment is charged.
+            let capacity = needed.next_power_of_two().min(SEGMENT_BYTES);
+            self.current.reserve_exact(capacity - self.current.len());
+        }
+        self.current.extend_from_slice(&buf[..taken]);
+        Ok(taken)
+    }
+
+    /// Ends the segment, so that what follows is a body chunk of its own.
+    fn flush(&mut self) -> io::Result<()> {
+        self.seal()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn budget(bytes: usize) -> ResponseBudget {
+        ResponseBudget::new(NonZeroUsize::new(bytes).expect("positive"))
+    }
+
+    fn encode(budget: &ResponseBudget, data: &[u8]) -> Result<EncodedBody, EncodeError<io::Error>> {
+        let mut writer = budget.writer();
+        let written = writer.write_all(data);
+        writer.finish(written)
+    }
+
+    #[test]
+    fn a_body_keeps_its_bytes_and_holds_them_until_dropped() {
+        let budget = budget(4 * SEGMENT_BYTES);
+        let data: Vec<u8> = (0..2 * SEGMENT_BYTES + 100).map(|i| i as u8).collect();
+
+        let body = encode(&budget, &data).expect("fits");
+
+        assert_eq!(body.len, data.len());
+        let segments = body.into_segments();
+        assert_eq!(segments.len(), 3);
+        assert_eq!(segments.concat(), data);
+        assert!(budget.available() <= 2 * SEGMENT_BYTES - 100);
+        drop(segments);
+        assert_eq!(budget.available(), 4 * SEGMENT_BYTES);
+    }
+
+    #[test]
+    fn a_small_body_is_not_charged_a_whole_segment() {
+        let budget = budget(SEGMENT_BYTES);
+
+        let _body = encode(&budget, &[0; 100]).expect("fits");
+
+        assert_eq!(budget.available(), SEGMENT_BYTES - 128);
+    }
+
+    #[test]
+    fn a_body_over_the_budget_is_refused_and_returns_what_it_took() {
+        let budget = budget(2 * SEGMENT_BYTES);
+
+        let refused = encode(&budget, &vec![0; 3 * SEGMENT_BYTES]);
+
+        assert!(matches!(refused, Err(EncodeError::Exhausted)));
+        assert_eq!(budget.available(), 2 * SEGMENT_BYTES);
+    }
+}

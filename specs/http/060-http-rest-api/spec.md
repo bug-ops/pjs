@@ -116,6 +116,8 @@ When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_stream
 - A request refused for lack of capacity (`DomainError::ResourceExhausted` mapped to 503) is logged at `warn` with its reason, at most once per 60 s, with the number of lines suppressed since the previous one (#1014).
 - `GET` session list, search, session and stream return summaries ([[056-application-queries-dto/spec|056]] FR-012) without stream documents, configuration, events or the session owner; `GET .../{session_id}` adds `stream_ids`. Stream data is read from the frame routes.
 - `GET .../frames` returns a `FramesResponse` page; an invalid `priority` yields 400.
+- Response budget: the bodies of `generate-frames`, `GET .../frames` and `.../frames/stream` are encoded into segments of at most 64 KiB that take their capacity from one byte budget per `PjsAppState`, shared by its clones (`DEFAULT_MAX_RESPONSE_BYTES` = 256 MiB; `with_max_response_bytes`). A segment returns its share when the transport has written or copied it, so a connection may hold about 400 KiB of transport buffer beyond the budget. The budget is never waited for: a body without room is answered with 503 and `Retry-After: 60`. A refused `generate-frames` has already delivered the stream: a repeat is 409 and the frames are read with `GET .../frames`, as the message says. The buffered routes send `Content-Length`; their bytes and `Content-Type` are those of `serde_json`.
+- `POST .../streams` also answers 400 for a document whose patch frames would take more than `MAX_STREAM_PATCH_OVERHEAD_BYTES` (64 MiB) besides the values ([[053-stream-session-aggregate/spec|053]] FR-003).
 
 ### FR-006 Query parameter validation
 
@@ -160,7 +162,7 @@ Every `PjsError` shall render as `{"error": "<message>"}` with the status below.
 
 | Type | Role |
 |---|---|
-| `PjsAppState<R, P, F = InMemoryFrameStore>` | `Arc`-held `SessionCommandHandler`, `SessionQueryHandler`, `StreamQueryHandler`, `SystemQueryHandler`, `Arc<dyn DictionaryStore>`; constructors `new(repository, publisher)`, `with_dictionary_store`, `with_stores`. Router constructors, handlers and extractors are generic over `F` |
+| `PjsAppState<R, P, F = InMemoryFrameStore>` | `Arc`-held `SessionCommandHandler`, `SessionQueryHandler`, `StreamQueryHandler`, `SystemQueryHandler`, `Arc<dyn DictionaryStore>` and the response budget; constructors `new(repository, publisher)`, `with_dictionary_store`, `with_stores`; builder `with_max_response_bytes(NonZeroUsize)`. Router constructors, handlers and extractors are generic over `F` |
 | `HttpServerConfig { allowed_origins }` | CORS allow-list |
 | `CreateSessionRequest`/`Response`, `StartStreamRequest`, `GenerateFramesRequest`/`Response`, `SessionHealthResponse` | JSON DTOs |
 | `PaginationParams`, `SearchSessionsParams`, `FrameQueryParams` | Query DTOs |

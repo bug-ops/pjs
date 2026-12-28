@@ -2075,6 +2075,7 @@ dependencies = [
  "flate2",
  "futures",
  "getrandom 0.4.4",
+ "h2",
  "headers-accept",
  "hmac",
  "hyper",

@@ -75,13 +75,13 @@ With `metrics`, the following are emitted:
 | `pjs_active_sessions`, `pjs_active_streams` | gauge | set at scrape time from the system stats query over all owners (`StatsScope::All`), refreshed at most once per second per `PjsAppState` (clones share the throttle; a failed refresh releases the slot so the next scrape retries) |
 | `pjs_websocket_connections` | gauge | `websocket-server` only; drop guard around each connection loop |
 | `pjs_rate_limited_total{transport}` | counter | HTTP `429` from the rate-limit middleware (`http`); inbound WebSocket frame rejected by the message budget (`websocket`) |
-| `pjs_bytes_sent_total{transport}` | counter | bytes of each `BatchFrameStream` chunk (`http`, streaming route only, not the JSON frame endpoints); bytes of each WebSocket text message written (`websocket`) |
+| `pjs_bytes_sent_total{transport}` | counter | bytes of each body chunk of `frames/stream` and of each `BatchFrameStream` batch (`http`, not the JSON frame endpoints); bytes of each WebSocket text message written (`websocket`) |
 
 `transport` is `http` or `websocket`. The four transport counters are cached `CachedCounter` handles, resolved only after the recorder is installed (#788). WebSocket frame production still does not increment `pjs_frames_total`.
 
 ### FR-009 Stream duration
 
-`BatchFrameStream::into_stream` shall create a `StreamDurationTimer` drop guard that records `http_stream_duration_seconds{format}` once when the response body is dropped: at the natural end, on client disconnect mid-body, and when the body is never polled. The clock starts at the first body poll (`begin()`, first call wins), so the value is the body lifetime from first poll to end or drop; a body dropped before any poll records a zero sample (one sample per request). Only the `frames/stream` route is instrumented. `format` is the closed set `ndjson` (`Json` and `NdJson`), `sse` or `binary`. The histogram uses explicit buckets 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 300 seconds, registered in the recorder install closure (`http_request_duration_seconds` keeps its own 0.001..10 s buckets). Without the `metrics` feature the guard is a no-op stand-in (#783).
+The `frames/stream` response and `BatchFrameStream::into_stream` shall create a `StreamDurationTimer` drop guard that records `http_stream_duration_seconds{format}` once when the response body is dropped: at the natural end, on client disconnect mid-body, and when the body is never polled. The clock starts at the first body poll (`begin()`, first call wins), so the value is the body lifetime from first poll to end or drop; a body dropped before any poll records a zero sample (one sample per request). No other response is instrumented. `format` is the closed set `ndjson` (`Json` and `NdJson`), `sse` or `binary`. The histogram uses explicit buckets 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 300 seconds, registered in the recorder install closure (`http_request_duration_seconds` keeps its own 0.001..10 s buckets). Without the `metrics` feature the guard is a no-op stand-in (#783).
 
 ### FR-004 Error exposure
 

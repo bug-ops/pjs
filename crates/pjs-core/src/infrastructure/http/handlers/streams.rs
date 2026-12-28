@@ -5,12 +5,12 @@ use axum::{
     body::{Body, Bytes},
     extract::{FromRequest, Path as AxumPath, Query, Request, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    response::Response,
 };
-use futures::stream;
 use serde::de::IgnoredAny;
+use sonic_rs::writer::BufferedWriter;
 
-use std::{num::NonZeroUsize, sync::Arc};
+use std::{fmt::Display, num::NonZeroUsize};
 
 use crate::{
     application::ApplicationError,
@@ -23,6 +23,7 @@ use crate::{
         queries::{FramesResponse, GetStreamFramesQuery, GetStreamQuery, StreamResponse},
     },
     domain::{
+        DomainError,
         entities::Frame,
         ports::{EventPublisherGat, FrameStoreGat, StreamRepositoryGat},
         value_objects::{Priority, StreamId},
@@ -34,12 +35,51 @@ use crate::{
         },
         extract::AuthorizedSession,
         headers,
-        streaming::{
-            BatchFrameStream, StreamFormat, create_streaming_response,
-            create_streaming_response_with_content_type, format_batch_owned,
-        },
+        response_budget::{EncodeError, EncodedBody, SegmentWriter},
+        streaming::{StreamFormat, frame_page_response, write_frames},
     },
 };
+
+const RESPONSE_REFUSED: &str = "the responses being sent are at their byte limit";
+
+/// The delivery of generated frames is committed before they are encoded.
+const GENERATED_FRAMES_REFUSED: &str = "the responses being sent are at their byte limit; \
+     the frames are generated, read them with GET .../frames";
+
+/// Encodes a body of `frames` under the response budget of the state, or fails
+/// with `refused` when it has no room.
+async fn encode_body<R, P, F, E>(
+    state: &PjsAppState<R, P, F>,
+    frames: Vec<Frame>,
+    refused: &'static str,
+    write: impl FnOnce(Vec<Frame>, &mut SegmentWriter) -> Result<(), E> + Send + 'static,
+) -> Result<EncodedBody, PjsError>
+where
+    R: StreamRepositoryGat + Send + Sync + 'static,
+    P: EventPublisherGat + Send + Sync + 'static,
+    F: FrameStoreGat + Send + Sync + 'static,
+    E: Display + Send + 'static,
+{
+    let budget = state.response_budget.clone();
+    state
+        .command_handler
+        .encode_frames(frames, move |frames| {
+            let mut writer = budget.writer();
+            let written = write(frames, &mut writer);
+            writer.finish(written)
+        })
+        .await
+        .map_err(|error| match error {
+            EncodeError::Exhausted => {
+                let error = DomainError::ResourceExhausted(refused.to_string());
+                PjsError::Application(error.into())
+            }
+            EncodeError::Serialization(error) => {
+                tracing::error!(%error, "failed to encode the frames");
+                PjsError::HttpError("failed to encode the response".into())
+            }
+        })
+}
 
 /// A body the [`Json`] extractor would accept, not decoded yet.
 pub(crate) struct EncodedJson(Bytes);
@@ -160,17 +200,21 @@ where
         .await
         .map_err(PjsError::Application)?;
 
-    Ok(state
-        .command_handler
-        .encode_frames(frames, |frames| {
+    let body = encode_body(
+        &state,
+        frames,
+        GENERATED_FRAMES_REFUSED,
+        |frames, writer| {
             let frame_count = frames.len();
-            Json(GenerateFramesResponse {
+            let response = GenerateFramesResponse {
                 frames,
                 frame_count,
-            })
-            .into_response()
-        })
-        .await)
+            };
+            serde_json::to_writer(writer, &response)
+        },
+    )
+    .await?;
+    Ok(body.into_json_response())
 }
 
 /// Cancel an active stream, releasing its slot in the session.
@@ -264,16 +308,15 @@ where
     .await
     .map_err(PjsError::Application)?;
 
-    Ok(state
-        .command_handler
-        .encode_frames(frames, move |frames| {
-            Json(FramesResponse {
-                frames,
-                total_count,
-            })
-            .into_response()
-        })
-        .await)
+    let body = encode_body(&state, frames, RESPONSE_REFUSED, move |frames, writer| {
+        let response = FramesResponse {
+            frames,
+            total_count,
+        };
+        serde_json::to_writer(writer, &response)
+    })
+    .await?;
+    Ok(body.into_json_response())
 }
 
 /// Stream frames for a stream as an incremental, frame-delimited HTTP response.
@@ -317,8 +360,10 @@ where
 /// parameter: the session is established by the `StreamInit` message sent after
 /// the upgrade. `retry:`/`Last-Event-ID` handling is out of scope for this route.
 ///
-/// A large frame is encoded on the blocking pool, under the same permits as
-/// [`get_stream_frames`].
+/// The whole page is encoded before the response starts, under the same permits
+/// and response budget as [`get_stream_frames`]: a slow reader holds encoded
+/// bytes, never the frames, and a page without room in the budget is answered
+/// with `503`.
 ///
 /// The response carries `X-Total-Count`, mirroring [`FramesResponse::total_count`],
 /// since a frame-delimited stream has no envelope to carry it in-body.
@@ -367,22 +412,14 @@ where
         other => other,
     };
 
-    let batch = BatchFrameStream::new(stream::iter(response.frames), format, 1);
-    let content_type = batch.content_type();
-    let command_handler = Arc::clone(&state.command_handler);
-    let body = batch.into_stream_with(move |frames, format| {
-        let command_handler = Arc::clone(&command_handler);
-        async move {
-            command_handler
-                .encode_frames(frames, move |frames| format_batch_owned(&frames, format))
-                .await
-        }
-    });
-    let mut http_response = match format {
-        StreamFormat::Json => create_streaming_response_with_content_type(body, content_type),
-        _ => create_streaming_response(body, format),
-    }
-    .map_err(|e| {
+    let page = encode_body(
+        &state,
+        response.frames,
+        RESPONSE_REFUSED,
+        move |frames, writer| write_frames(&frames, format, &mut BufferedWriter::new(writer)),
+    )
+    .await?;
+    let mut http_response = frame_page_response(page, format).map_err(|e| {
         tracing::error!(error = %e, "failed to build streaming response");
         PjsError::HttpError("failed to build streaming response".into())
     })?;
@@ -408,7 +445,10 @@ mod tests {
     };
     use axum::{Router, body::to_bytes, http::header};
     use serde_json::{Value, json};
-    use std::{sync::mpsc, time::Duration};
+    use std::{
+        sync::{Arc, mpsc},
+        time::Duration,
+    };
     use tower::ServiceExt;
 
     const TEXT_LEN: usize = 64 * 1024;
@@ -479,12 +519,13 @@ mod tests {
             running.recv().await.expect("a permit is taken");
         }
 
-        let response = send(&router, "GET", &format!("{uri}/frames/stream"), Value::Null).await;
-        let mut body = std::pin::pin!(to_bytes(response.into_body(), usize::MAX));
-        let waiting = tokio::time::timeout(Duration::from_millis(500), &mut body).await;
+        let page = format!("{uri}/frames/stream");
+        let mut response = std::pin::pin!(send(&router, "GET", &page, Value::Null));
+        let waiting = tokio::time::timeout(Duration::from_millis(500), &mut response).await;
         assert!(waiting.is_err(), "the large frame must wait for a permit");
 
         drop(releases);
-        assert!(body.await.expect("body reads").len() > TEXT_LEN);
+        let body = to_bytes(response.await.into_body(), usize::MAX).await;
+        assert!(body.expect("body reads").len() > TEXT_LEN);
     }
 }

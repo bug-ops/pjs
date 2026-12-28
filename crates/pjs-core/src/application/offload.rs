@@ -25,6 +25,11 @@ use tokio::{
 /// a fifth of the 1 ms inline budget.
 pub(crate) const INLINE_DOCUMENT_MAX_COST: usize = 32 * 1024;
 
+/// WebSocket text frames above this many bytes are decoded on the blocking
+/// pool: a frame of small objects takes about 0.3 ms per KiB to decode.
+#[cfg(feature = "websocket-server")]
+pub(crate) const INLINE_FRAME_MAX_BYTES: usize = 2 * 1024;
+
 /// Byte-equivalents one value adds on top of the text it holds.
 const NODE_COST: usize = 32;
 
@@ -48,6 +53,12 @@ const MAX_DECODED_EXPANSION: usize = 128;
 static PERMITS: LazyLock<usize> =
     LazyLock::new(|| std::thread::available_parallelism().map_or(1, NonZeroUsize::get));
 
+/// Permits [`default_permits`] creates.
+#[cfg(feature = "websocket-server")]
+pub(crate) fn permit_count() -> usize {
+    *PERMITS
+}
+
 /// Permits for one owner of document work: one job per CPU.
 pub(crate) fn default_permits() -> Arc<Semaphore> {
     Arc::new(Semaphore::new(*PERMITS))
@@ -59,15 +70,27 @@ pub(crate) fn default_permits() -> Arc<Semaphore> {
 /// All permits together stand for [`MAX_DECODING_BYTES`], and a document takes
 /// the share its length may decode to.
 pub(crate) fn decoding_permits(encoded_len: usize) -> Option<NonZeroU32> {
-    (encoded_len > INLINE_DOCUMENT_MAX_COST).then(|| decoding_share(encoded_len, *PERMITS))
+    (encoded_len > INLINE_DOCUMENT_MAX_COST)
+        .then(|| decoding_share(encoded_len, *PERMITS, MAX_DESERIALIZE_BYTES))
 }
 
-/// The share of `permits` for a text of `encoded_len` bytes: at least one, at
-/// most a quarter rounded up.
-fn decoding_share(encoded_len: usize, permits: usize) -> NonZeroU32 {
-    let bytes = encoded_len
-        .saturating_mul(MAX_DECODED_EXPANSION)
-        .min(MAX_DESERIALIZE_BYTES);
+/// Permits out of `permits` to hold while a WebSocket text frame of
+/// `encoded_len` bytes is decoded and its document planned, or `None` for one
+/// short enough to decode inline.
+///
+/// Nothing limits the memory of the decoded frame, so a large one may take all
+/// of them.
+#[cfg(feature = "websocket-server")]
+pub(crate) fn frame_decoding_permits(encoded_len: usize, permits: usize) -> Option<NonZeroU32> {
+    (encoded_len > INLINE_FRAME_MAX_BYTES)
+        .then(|| decoding_share(encoded_len, permits, MAX_DECODING_BYTES))
+}
+
+/// The share of `permits` for a text of `encoded_len` bytes that decodes to at
+/// most `limit` bytes: at least one, and `limit` out of [`MAX_DECODING_BYTES`]
+/// rounded up at most.
+fn decoding_share(encoded_len: usize, permits: usize, limit: usize) -> NonZeroU32 {
+    let bytes = encoded_len.saturating_mul(MAX_DECODED_EXPANSION).min(limit);
     // In `u64`: the product overflows a 32-bit `usize`.
     let share = (permits as u64)
         .saturating_mul(bytes as u64)
@@ -339,17 +362,33 @@ mod tests {
     #[test]
     fn a_large_text_takes_up_to_a_quarter_of_the_permits() {
         let large = 10 * 1024 * 1024;
-        for (permits, share) in [(1, 1), (3, 1), (12, 3), (64, 16)] {
-            assert_eq!(decoding_share(large, permits).get(), share, "{permits}");
+        let share = |len, permits| decoding_share(len, permits, MAX_DESERIALIZE_BYTES).get();
+        for (permits, quarter) in [(1, 1), (3, 1), (12, 3), (64, 16)] {
+            assert_eq!(share(large, permits), quarter, "{permits}");
         }
-        assert_eq!(decoding_share(usize::MAX, 64).get(), 16);
+        assert_eq!(share(usize::MAX, 64), 16);
+    }
+
+    #[cfg(feature = "websocket-server")]
+    #[test]
+    fn a_large_frame_may_take_every_permit() {
+        assert_eq!(frame_decoding_permits(INLINE_FRAME_MAX_BYTES, 64), None);
+        for (len, share) in [
+            (INLINE_FRAME_MAX_BYTES + 1, 1),
+            (1 << 20, 16),
+            (usize::MAX, 64),
+        ] {
+            let permits = frame_decoding_permits(len, 64).unwrap();
+            assert_eq!(permits.get(), share, "{len}");
+        }
     }
 
     #[test]
     fn a_short_text_takes_few_permits_or_none() {
         assert_eq!(decoding_permits(INLINE_DOCUMENT_MAX_COST), None);
         assert!(decoding_permits(INLINE_DOCUMENT_MAX_COST + 1).is_some());
-        assert_eq!(decoding_share(INLINE_DOCUMENT_MAX_COST + 1, 64).get(), 1);
+        let least = decoding_share(INLINE_DOCUMENT_MAX_COST + 1, 64, MAX_DESERIALIZE_BYTES);
+        assert_eq!(least.get(), 1);
     }
 
     #[tokio::test]

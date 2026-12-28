@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** `generate-frames`, `frames` and `frames/stream` answer `503` with `Retry-After` when the response bytes being sent reach 256 MiB (`PjsAppState::with_max_response_bytes`)
+- **Breaking:** `GET .../frames/stream` encodes its page before it sends the first byte
+- **Breaking:** `create_stream` refuses a document whose patch frames would take more than 64 MiB besides the values; `SourceDocument::encoded_patch_overhead` reports that size
+- The WebSocket server decodes messages above 2 KiB under the permits it plans documents with
 - **Breaking:** `StreamSession::create_stream` and `create_stream_with_config` refuse a document nested deeper than 64 arrays and objects with `InvalidInput`; `retained_bytes()` of such a document, or of a `Stream` built from it, is `usize::MAX` (#1067)
 - **Breaking:** `StreamRepositoryGat` requires `session_state` and `session_stream_ids` (#1067)
 - Dictionary training runs at most one task per session (#1067)
@@ -51,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A document replaced by a completed delivery counts against the repository byte limit until it is released
 - Formal gate rejects a non-kernel axiom in the model or statements, including a macro-generated one behind `csimp` (#1067)
 - CI runs `create_stream_memory_acceptance` on Linux (#1067)
 - WebSocket budget tests no longer depend on runner speed (#1067)

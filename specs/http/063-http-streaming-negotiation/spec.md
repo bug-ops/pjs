@@ -34,7 +34,7 @@ verified: 2026-12-07
 
 **Problem.** Clients want frames delivered incrementally in a framing they can parse (SSE for `EventSource`, NDJSON for fetch streams) selected by `Accept`.
 
-**Goal.** `GET /pjs/sessions/{sid}/streams/{stid}/frames/stream` serializes one already-materialised page of frames one frame at a time; `StreamFormat::from_accept_header` selects the format per RFC 9110.
+**Goal.** `GET /pjs/sessions/{sid}/streams/{stid}/frames/stream` serializes one already-materialised page of frames and sends it one frame at a time; `StreamFormat::from_accept_header` selects the format per RFC 9110.
 
 **Out of scope.** Live tail or subscription (needs a frame-source port that does not exist); binary wire format; `retry:`/`Last-Event-ID`; WebSocket push ([[066-websocket-server-transport/spec|066]]).
 
@@ -50,7 +50,7 @@ Feature gate: `http-server` (deps `async-stream`, `headers-accept`, `mediatype`)
 
 ### FR-001 Streaming route
 
-The handler shall run the same query as `GET .../frames` (`since_sequence`, `priority`, `limit`; page capped by `MAX_FRAMES_PAGE_SIZE` = 1002, as for `GET .../frames`; same 400/404 errors), then emit frames through `BatchFrameStream::new(stream::iter(frames), format, 1)` (one frame per chunk). The response carries `X-Total-Count` equal to `FramesResponse.total_count`, `Cache-Control: no-cache`, and the format's `Content-Type`. A generated stream starts with the Skeleton and ends with Complete; both are `CRITICAL`, so any `priority` filter keeps them. An evicted stream answers 404 (#829). Code: `stream_stream_frames`.
+The handler shall run the same query as `GET .../frames` (`since_sequence`, `priority`, `limit`; page capped by `MAX_FRAMES_PAGE_SIZE` = 1002, as for `GET .../frames`; same 400/404 errors), then encode the whole page before the response starts, into body segments under the response budget ([[060-http-rest-api/spec|060]] FR-005), and release the frames. The body is sent in chunks of one frame each, a frame above 64 KiB in several, so a slow reader holds encoded bytes only and gets the whole page also when its session ends meanwhile. A page without room in the budget is answered with 503 and `Retry-After: 60` before any byte of the body. The response carries `X-Total-Count` equal to `FramesResponse.total_count`, `Cache-Control: no-cache`, and the format's `Content-Type`. A generated stream starts with the Skeleton and ends with Complete; both are `CRITICAL`, so any `priority` filter keeps them. An evicted stream answers 404 (#829). Code: `stream_stream_frames`.
 
 ### FR-002 Format selection
 
@@ -80,7 +80,7 @@ The route never returns 406. `StreamFormat::Binary` is normalised to `Json` beca
 - `ServerSentEvents`: `data: <frame json>\n\n` per frame, no `id:`/`event:`/`retry:` fields.
 - `Binary`: the whole batch as one JSON array via `sonic_rs::to_vec`.
 
-Inside a Tokio runtime a large batch (the `are_frames_large` limit of `GET .../frames`) shall be encoded on the blocking pool under a bounded number of permits, and the stream shall yield to the runtime after more than 32 KiB of output since its last yield. The route shares the permits of `GET .../frames`; other `into_stream` callers share one process-wide set of one permit per CPU (#1055).
+Inside a Tokio runtime a large batch (the `are_frames_large` limit of `GET .../frames`) shall be encoded on the blocking pool under a bounded number of permits, and the stream shall yield to the runtime after more than 32 KiB of output since its last yield. `into_stream` callers share one process-wide set of one permit per CPU (#1055). The route does not use `into_stream`: it encodes its page like `GET .../frames`, under the same permits, with the same wire bytes.
 
 ### FR-005 Response builders
 
@@ -89,7 +89,7 @@ Inside a Tokio runtime a large batch (the `are_frames_large` limit of `GET .../f
 ## Non-Functional Requirements
 
 - NFR-SEC-001: header iteration bounded to 16 entries before parsing.
-- NFR-PERF-001: serialization uses `sonic_rs::to_vec`; `crates/pjs-bench/benches/http_streaming.rs` measures `BatchFrameStream`/format throughput [NEEDS CLARIFICATION: no recorded baseline numbers in repo].
+- NFR-PERF-001: serialization uses `sonic_rs`; `crates/pjs-bench/benches/http_streaming.rs` measures `BatchFrameStream`/format throughput [NEEDS CLARIFICATION: no recorded baseline numbers in repo].
 - NFR-TEST-001: `tests/http_streaming_comprehensive.rs` (46 tests) and `streaming.rs` unit tests (7) cover negotiation edge cases and framing.
 
 ## Data Model
@@ -121,11 +121,11 @@ Inside a Tokio runtime a large batch (the `are_frames_large` limit of `GET .../f
 
 ## Open Questions
 
-- The route is not a live stream; `ResponseBodyTimeoutLayer` is near a no-op here because the page is materialised in memory before streaming ([[061-http-middleware-stack/spec|061]]).
-- `BatchFrameStream` is wired into production only by this one route; [[035-streaming-module-unreachable/spec|035]] described a zero-caller state that no longer holds for `BatchFrameStream`.
+- The route is not a live stream; `ResponseBodyTimeoutLayer` is near a no-op here because the page is encoded before streaming ([[061-http-middleware-stack/spec|061]]).
+- `BatchFrameStream` has no production caller since the route encodes its page itself (the state [[035-streaming-module-unreachable/spec|035]] described).
 - Negotiation is implemented with `headers-accept` + `mediatype` plus a pre-sanitiser, so [[036-accept-header-negotiation-crate/spec|036]] is realised; the sanitiser still hand-parses `q`.
 - There is no query-string `format` selector: the unused `StreamParams` was removed (#998).
-- Batch size is fixed at 1 in the route; the `Binary` array format has no consumer.
+- The `Binary` array format has no consumer.
 
 ## See Also
 

@@ -3,7 +3,7 @@
 use crate::{
     DomainError, DomainResult,
     entities::{Frame, stream::STREAM_OVERHEAD_BYTES},
-    services::patch_plan::planned_patch_bytes,
+    services::patch_plan::{PatchCost, planned_patch_cost},
     value_objects::{HeapSizes, JsonData, MAX_DESERIALIZE_DEPTH, allocation_size, table_size},
 };
 use std::sync::Arc;
@@ -39,6 +39,8 @@ pub struct SourceDocument {
     /// Upper estimate of the stored frames of one delivery: the skeleton, every
     /// value once, the patches with their full paths and the frames around them.
     frame_bytes: usize,
+    /// [`PatchCost::encoded`] of the data.
+    encoded_patch_overhead: usize,
 }
 
 impl SourceDocument {
@@ -111,6 +113,27 @@ impl SourceDocument {
         self.heap.map_or(usize::MAX, |heap| heap.deserialized)
     }
 
+    /// Upper estimate of the bytes the patches of one delivery take in JSON
+    /// beside their values: the path of each, escaped as it is sent, and the
+    /// object around it. Keys above many values are repeated in every patch, so
+    /// this can be far larger than the document, and a host bounds it on
+    /// admission.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use pjson_rs_domain::entities::SourceDocument;
+    /// use pjson_rs_domain::value_objects::JsonData;
+    ///
+    /// let key = "k".repeat(1_000);
+    /// let data = JsonData::from(serde_json::json!({ key: {"a": 1, "b": 2} }));
+    ///
+    /// assert!(SourceDocument::from(data).encoded_patch_overhead() > 2 * 1_000);
+    /// ```
+    pub fn encoded_patch_overhead(&self) -> usize {
+        self.encoded_patch_overhead
+    }
+
     /// Upper estimate of the memory the data occupies.
     fn source_bytes(&self) -> Option<usize> {
         self.heap.map(shared_data_bytes)
@@ -126,7 +149,11 @@ impl From<JsonData> for SourceDocument {
     fn from(data: JsonData) -> Self {
         let heap = data.heap_sizes_within(MAX_DESERIALIZE_DEPTH);
         let source_bytes = heap.map(shared_data_bytes);
-        let (patch_bytes, leaves) = planned_patch_bytes(&data, MAX_DESERIALIZE_DEPTH);
+        let PatchCost {
+            held: patch_bytes,
+            encoded: encoded_patch_overhead,
+            patches: leaves,
+        } = planned_patch_cost(&data, MAX_DESERIALIZE_DEPTH);
         let skeleton_bytes = size_of::<JsonData>() + skeleton_heap_bytes(&data, 0);
         // Patch frames plus skeleton and completion, doubled for the growth
         // slack of the queue that stores them.
@@ -140,6 +167,7 @@ impl From<JsonData> for SourceDocument {
             data: Arc::new(data),
             heap,
             frame_bytes,
+            encoded_patch_overhead,
         }
     }
 }

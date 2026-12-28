@@ -6,12 +6,12 @@
 //! with the `mimalloc` feature, which registers another one.
 
 #![cfg(all(feature = "http-server", not(feature = "mimalloc")))]
+#![expect(
+    clippy::unwrap_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
 
-use std::{
-    alloc::{GlobalAlloc, Layout, System},
-    num::NonZeroUsize,
-    sync::atomic::{AtomicUsize, Ordering},
-};
+use std::num::NonZeroUsize;
 
 use axum::{
     Router,
@@ -21,36 +21,14 @@ use axum::{
 };
 use pjson_rs::infrastructure::http::axum_adapter::create_pjs_router;
 use pjson_rs_domain::MAX_DESERIALIZE_BYTES;
-use tokio::{sync::Mutex, task::JoinSet};
+use tokio::task::JoinSet;
 use tower::ServiceExt;
 
 mod common;
+#[path = "common/counting_alloc.rs"]
+mod counting_alloc;
 
-static LIVE: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
-/// The counters are process-wide, so one test measures at a time.
-static MEASURING: Mutex<()> = Mutex::const_new(());
-
-struct Counting;
-
-// SAFETY: every call is forwarded unchanged to `System`; only counters are added.
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let live = LIVE.fetch_add(layout.size(), Ordering::Relaxed) + layout.size();
-        PEAK.fetch_max(live, Ordering::Relaxed);
-        // SAFETY: the caller upholds the contract of `alloc`.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        LIVE.fetch_sub(layout.size(), Ordering::Relaxed);
-        // SAFETY: the caller upholds the contract of `dealloc`.
-        unsafe { System.dealloc(ptr, layout) }
-    }
-}
-
-#[global_allocator]
-static ALLOCATOR: Counting = Counting;
+use counting_alloc::{MEASURING, peak_above, start_peak};
 
 /// About 256 KiB of objects nested 60 deep, which decode to many times their size.
 fn nested_body() -> Bytes {
@@ -81,8 +59,7 @@ fn oversized_body() -> Bytes {
 /// allocated on top of the starting heap.
 async fn run_at_once(requests: usize, body: &Bytes) -> (Vec<Response>, usize) {
     let (app, uri) = router_with_one_stream_session();
-    let baseline = LIVE.load(Ordering::Relaxed);
-    PEAK.store(baseline, Ordering::Relaxed);
+    let baseline = start_peak();
 
     let mut running = JoinSet::new();
     for _ in 0..requests {
@@ -95,10 +72,7 @@ async fn run_at_once(requests: usize, body: &Bytes) -> (Vec<Response>, usize) {
     let responses = running.join_all().await;
     let responses = responses.into_iter().map(Result::unwrap).collect();
 
-    (
-        responses,
-        PEAK.load(Ordering::Relaxed).saturating_sub(baseline),
-    )
+    (responses, peak_above(baseline))
 }
 
 /// Most bytes allocated on top of the starting heap while `requests` run at once.
