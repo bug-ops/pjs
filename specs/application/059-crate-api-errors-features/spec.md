@@ -87,20 +87,20 @@ Three error types coexist: `DomainError` (`pjs-domain`, `#[non_exhaustive]`), `A
 |---|---|---|
 | `default` | `simd-auto`, `schema-validation`, `compression`, `http-server`, `websocket-server`, `websocket-client` | |
 | `simd-auto` | none (marker) | `build.rs` emits `cfg(pjs_simd)`; no code reads `pjs_simd` since #486/#488; sonic-rs dispatches at runtime |
-| `simd-avx512` | `sonic-rs?/avx512` | needs `-C target-cpu=native` or `+avx512f`, `build.rs` warns otherwise ([[003-sonic-rs-avx512-feature/spec|003]]) |
+| `simd-avx512` | `sonic-rs?/avx512` | no effect without `http-server`; needs `-C target-cpu=native` or `+avx512f`, `build.rs` warns otherwise ([[003-sonic-rs-avx512-feature/spec|003]]) |
 | `mimalloc` | `dep:mimalloc` | registers `#[global_allocator]` on non-wasm; `global_allocator_name()` returns `"mimalloc"` or `"system"` |
 | `compression` | `brotli`, `flate2`, `zstd` | gates `ZstdDictionary` and `InMemoryDictionaryStore`; the `DictionaryStore` port is not gated (#605) |
-| `partial-parse` | `jiter` | gates `JiterPartialParser` and a `SecurityConfig` field |
+| `partial-parse` | `jiter` | gates `JiterPartialParser` |
 | `schema-validation` | `regex` | enables `pattern` in `ValidationService` |
-| `http-server` | `axum`, `tower`, `tower-http`, `subtle`, `hmac`, `sha2`, `getrandom`, `headers-accept`, `mediatype`, `hyper`, `hyper-util`, `async-stream`, `tokio-util` | gates `infrastructure::http` (including `ShutdownSignal`) |
+| `http-server` | `axum`, `tower`, `tower-http`, `subtle`, `hmac`, `sha2`, `getrandom`, `headers-accept`, `mediatype`, `hyper`, `hyper-util`, `async-stream`, `tokio-util`, `sonic-rs`, `bytes`, `zeroize`, `futures` | gates `infrastructure::http` (including `ShutdownSignal`) |
 | `http-auth-jwt` | `http-server`, `jsonwebtoken` | `JsonWebTokenVerifier` adapter for `JwtAuthLayer`, classical algorithms off by default (the layer and `TokenVerifier` are compiled with `http-server`) |
 | `http-auth-ml-dsa` | `http-server`, `aws-lc-rs`, `base64`, `zeroize` | `MlDsaVerifier`, `MlDsaSigningKey`, `MlDsaPublicKey` and AKP JWK import for RFC 9964 ML-DSA tokens ([[007-http-auth-middleware/spec|007]] FR-008, #811); no `ring` in the tree |
 | `metrics` | `http-server`, `metrics`, `metrics-exporter-prometheus` | `pjs_frames_total` counter ([[009-realtime-metrics-observability/spec|009]]) |
-| `websocket-server` | `http-server` | gates the server module and `SecureWebSocketHandler` (#598) |
+| `websocket-server` | `http-server`, `base64` | gates the server module and `SecureWebSocketHandler` (#598) |
 | `websocket-client` | `tokio-tungstenite`, `tokio-rustls`, `rustls`, `rustls-native-certs`, `url`, `futures`, `zeroize` | builds on its own (#598); the client runs the TLS handshake itself (#969) |
 | `float-roundtrip` (off) | `serde_json/float_roundtrip` | exact f64 round-trip for serde_json parsing (~2x float-token cost, unifies to every serde_json in the build); off = best-effort, some floats differ by 1 ULP (#575) |
 
-The `jemalloc` feature was removed (CHANGELOG, #160; README says v0.6.0); `CLAUDE.md` still lists it.
+The `jemalloc` feature was removed (CHANGELOG, #160; README says v0.6.0).
 
 Always-on dependencies include `jiff` (`std`, `serde`; replaced `chrono`, #692) and `tokio` with `rt-multi-thread`, `sync`, `time`, `macros`, `net` (the `parking_lot` feature was removed in #709, so `cargo tree -p pjson-rs -e normal --duplicates --all-features` no longer lists `parking_lot` 0.12; `lock_api`/`parking_lot_core` duplicates remain through `dashmap`; the direct `parking_lot` dependency is unchanged). Minute-valued durations in non-test code use `Duration::from_mins` (#710).
 

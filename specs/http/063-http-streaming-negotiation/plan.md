@@ -38,6 +38,7 @@ Negotiation pipeline: split by `,` (take 16) -> per-entry media-range check (onl
 - NDJSON-of-objects for both `Json` and `NdJson` (issue #167) so the body is incrementally parseable; `Json` is promoted to the NDJSON content type rather than advertising a non-document as `application/json`.
 - Stream item type is `Vec<u8>` (not `String`) to leave room for per-batch compression (#226).
 - Page materialised before streaming; honest about not being a live tail (route rustdoc).
+- The `frames/stream` route encodes its page before the first byte and charges it to the response byte budget, answering `503` when it is full (#1069).
 - No `Connection`/`Transfer-Encoding` headers (hyper owns framing; HTTP/2 legality).
 - `X_NDJSON` declared locally because `mediatype` lacks a registry constant.
 

@@ -6,9 +6,9 @@ We actively support the following versions of PJS with security updates:
 
 | Version | Supported          | Notes                                    |
 | ------- | ------------------ | ---------------------------------------- |
-| 0.10.x  | :white_check_mark: | Current stable release (recommended)     |
-| 0.9.x   | :x:                | Unsupported - upgrade to 0.10.x          |
-| < 0.9   | :x:                | Unsupported - upgrade to 0.10.x          |
+| 0.11.x  | :white_check_mark: | Current stable release (recommended)     |
+| 0.10.x  | :x:                | Unsupported - upgrade to 0.11.x          |
+| < 0.10  | :x:                | Unsupported - upgrade to 0.11.x          |
 
 **Recommendation:** Always use the latest patch version within the supported major.minor release.
 
@@ -353,6 +353,8 @@ PJS includes defense-in-depth security:
 
 **Connection and Memory Bounds:**
 - The in-memory repository holds at most 10,000 sessions and 1 GiB of stream data by default, 256 MiB per session, and closed or expired sessions are evicted. The byte figures are estimates of stream data and frames, not a bound on process memory. The limits are shared by all callers, and rate limiting does not prevent them from being used up: a few small requests can fill the byte budget, because a stream is charged when it is created and held while its session lives. A server exposed to untrusted clients needs authentication that limits who can create sessions
+- Decoding one document is limited to 128 MiB of memory, and a document whose patch frames would take more than 64 MiB besides the values is refused. The WebSocket server decodes messages above 2 KiB under a shared limit
+- HTTP error responses cut the `error` text to 512 bytes, so a rejected request is not quoted back in full
 - `serve_with_limits` caps connections (1024 total, 64 per source IP by default), header read time (10 s) and connection lifetime (300 s)
 - The HTTP server limits the bytes held by request bodies being received or not decoded yet (256 MiB by default, `PjsAppState::with_max_request_bytes`) and by frame, session query and dictionary responses being sent (256 MiB by default, `PjsAppState::with_max_response_bytes`); a request without room is answered with `503` and `Retry-After`. Of each budget one client may hold a quarter by default, or a single larger body (`PjsAppState::with_client_budget_divisor`). The share is per peer address and does not bound what many addresses hold together. A client is the peer address (IPv6 by /64 prefix), reported by `serve_with_limits` and `into_make_service_with_connect_info::<SocketAddr>()`; under plain `axum::serve(listener, router)` there is no per-client limit. Behind a reverse proxy all clients have the proxy's address: set the divisor to 1 and limit clients at the proxy. These budgets do not cover transport buffers and do not replace authentication
 - WebSocket servers enforce per-IP connection, message-rate and frame-size limits (`RateLimitConfig`) and a write timeout against peers that stop reading

@@ -97,6 +97,8 @@ Status: done.
 - NFR-CORR-001: round trip for every codec and quality (`test_deflate_roundtrip`, `test_gzip_roundtrip`, `test_brotli_roundtrip`, `test_all_qualities_*`, zstd round trip in `zstd.rs`).
 - NFR-PERF-001: `ZstdDictCompressor` creates a compressor per call (TODO(#144 follow-up) per-session cache). No benchmark.
 
+Logging: `SecureCompressor` shall log routine operations at `debug` with structured fields, and nested decompression and decode failures at `warn` (#1033).
+
 ## Data Model
 
 `SecureCompressor { detector: CompressionBombDetector, codec: ByteCodec, quality: CompressionQuality }`; `SecureCompressedData { data: Vec<u8>, original_size: usize, codec: ByteCodec }` (private fields, ratio computed on demand; in-process only); `ZstdDictionary(Vec<u8>)`; `DictionaryStore` port (`domain/ports/dictionary_store.rs`, boxed futures, not GAT) with `NoopDictionaryStore`.

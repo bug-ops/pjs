@@ -378,6 +378,11 @@ Server requirements (Rust side):
   named imports.
 - `require` and `import` load separate copies of the package. `instanceof
   PJSError` works across them; `instanceof` with other classes does not.
+- A frame priority outside 1 to 255, and a `set` or `append` patch without a
+  value, are rejected.
+- The WASM transport emits one `Complete` frame.
+- Failed HTTP responses carry the server error and `Retry-After`; 400, 413 and
+  422 are a `ValidationError` (see [Error Handling](#error-handling)).
 
 ### Server-Sent Events
 
