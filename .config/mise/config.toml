@@ -1,0 +1,182 @@
+# Non-Rust tools and local entry points for the CI checks and formal gates. Rust stays on rustup
+# (rust-toolchain.toml); Charon's nightly and Aeneas stay pinned in formal/Extracted/tools.toml.
+# The source of the tool versions below: CI reads them from here (see .github/actions/tool-pins),
+# except cargo-deny, where CI runs the one bundled with cargo-deny-action.
+# After changing a tool run `mise lock --platform linux-x64,macos-arm64,linux-arm64,windows-x64`.
+
+[settings]
+# binstall would fetch a prebuilt binary that no lock checksum covers.
+cargo.binstall = false
+
+[tools]
+# Must equal both lean-toolchain files (checked by the `check:pins` task).
+"github:leanprover/lean4" = "4.36.0"
+# The `fy` YAML parser that formal/scripts/trace-check.py uses.
+"github:bug-ops/fast-yaml" = "0.8.0"
+python = "3.13"
+node = "24"
+cargo-nextest = "0.9.154"
+cargo-deny = "0.22.2"
+"github:taiki-e/cargo-hack" = "0.6.48"
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.4"
+"github:obi1kenobi/cargo-semver-checks" = "0.52.0"
+"github:wasm-bindgen/wasm-pack" = "0.15.2"
+sccache = "0.23.0"
+# Built from source: upstream ships no macOS arm64 binary.
+"cargo:cargo-fuzz" = "0.13.2"
+
+[env]
+# Same as NIGHTLY_TOOLCHAIN of ci.yml (checked by `check:pins`).
+NIGHTLY_TOOLCHAIN = "nightly-2026-12-24"
+
+[tasks."check:pins"]
+description = "The Lean and nightly pins of this file match lean-toolchain and ci.yml"
+run = "bash .config/mise/check-pins.sh"
+
+# Formal verification (spec 082)
+
+[tasks.formal]
+description = "All formal gates of CI in order; downloads Mathlib (about 7 GB) (CI: formal-*)"
+run = [
+  { task = "formal:diff" },
+  { task = "formal:gate" },
+  { task = "formal:extract" },
+  { task = "formal:verify" },
+  { task = "formal:gates" },
+]
+
+[tasks."formal:oracle"]
+description = "Build the Lean oracle"
+depends = ["check:pins"]
+dir = "{{config_root}}/formal"
+run = "lake build oracle"
+
+[tasks."formal:diff"]
+description = "Compare the Rust code with the Lean oracle; PROPTEST_CASES sets the case count (CI: formal-diff)"
+depends = ["formal:oracle"]
+env = { RUSTFLAGS = "-D warnings", FORMAL_ORACLE = "{{config_root}}/formal/.lake/build/bin/oracle" }
+run = "cargo test --locked -p pjs-formal-tests --test oracle_diff -- --ignored"
+
+[tasks."formal:gate"]
+description = "Check the L2 proofs against the approved statements (CI: formal-build, formal-verify)"
+depends = ["check:pins"]
+run = "bash formal/scripts/check-gate.sh --formal-dir formal"
+
+[tasks."formal:fetch"]
+description = "Download the digest-checked Aeneas release and the nightly its Charon needs"
+run = "bash formal/Extracted/scripts/fetch-tools.sh"
+
+[tasks."formal:extract"]
+description = "Re-extract, fail on drift, build the L3 package and export its proofs; EXTRACT_EVENTS_DIR and PROOFS_EXPORT override the outputs (CI: formal-extract)"
+depends = ["check:pins"]
+shell = "bash -c"
+run = '''
+set -euo pipefail
+bash formal/Extracted/scripts/fetch-tools.sh
+bash formal/Extracted/scripts/extract.sh ${EXTRACT_EVENTS_DIR:+--emit-dir "$EXTRACT_EVENTS_DIR"}
+bash formal/Extracted/scripts/fetch-mathlib.sh
+(cd formal/Extracted && lake build)
+bash formal/Extracted/scripts/check-axioms.sh build --export-out "${PROOFS_EXPORT:-formal/Extracted/.lake/proofs.ndjson}"
+'''
+
+[tasks."formal:verify"]
+description = "Check the proofs exported by formal:extract and the L3 approval against BASE, default origin/main. Contains nothing on the machine that built them; the verdict is CI's formal-extract-verify"
+shell = "bash -c"
+run = '''
+set -euo pipefail
+export_file=${PROOFS_EXPORT:-formal/Extracted/.lake/proofs.ndjson}
+[[ -f $export_file ]] || { echo "no $export_file: run 'mise run formal:extract' first" >&2; exit 1; }
+bash formal/Extracted/scripts/check-axioms.sh verify --export "$export_file" --base "${BASE:-origin/main}"
+'''
+
+[tasks."formal:gates"]
+description = "The gates reject tampering; needs formal:extract to have run (CI: formal-test, formal-extract-test)"
+depends = ["check:pins"]
+shell = "bash -c"
+run = '''
+set -euo pipefail
+(cd formal && lake build)
+bash formal/scripts/test-gate.sh
+for suite in approval mathlib rustup axioms; do
+  bash formal/Extracted/scripts/test-gates.sh "$suite"
+done
+'''
+
+# Rust checks of ci.yml
+
+[tasks.fmt]
+description = "Check formatting, fuzz crate included (CI: quality, fuzz)"
+run = ["cargo fmt --all --check", "cargo fmt --manifest-path fuzz/Cargo.toml --check"]
+
+[tasks.clippy]
+description = "Clippy on the host and on pjs-wasm for wasm32 (CI: quality)"
+env = { RUSTFLAGS = "-D warnings" }
+run = [
+  "rustup target add wasm32-unknown-unknown",
+  "cargo clippy --workspace --all-features --all-targets -- -D warnings",
+  "cargo clippy -p pjs-wasm --target wasm32-unknown-unknown --all-targets -- -D warnings",
+]
+
+[tasks.test]
+description = "nextest, doctests and the doc link check (CI: test, doctest, docs)"
+env = { RUSTFLAGS = "-D warnings" }
+run = [
+  "cargo nextest run --workspace --all-features --lib --bins",
+  "cargo test --workspace --all-features --doc",
+  "RUSTDOCFLAGS='--deny rustdoc::broken_intra_doc_links --deny rustdoc::private_intra_doc_links --deny rustdoc::redundant_explicit_links' cargo doc --no-deps --all-features -p pjson-rs -p pjson-rs-domain",
+]
+
+[tasks.msrv]
+description = "Type-check on the declared MSRV toolchains, installing them if absent (CI: msrv)"
+env = { RUSTFLAGS = "-D warnings" }
+run = [
+  "rustup toolchain install 1.100.0 --profile minimal",
+  "rustup toolchain install 1.89.0 --profile minimal --target wasm32-unknown-unknown",
+  "cargo +1.100.0 check -p pjson-rs --all-features --locked",
+  "cargo +1.89.0 check -p pjson-rs-domain -p pjs-wasm --locked",
+  "cargo +1.89.0 check -p pjs-wasm --target wasm32-unknown-unknown --locked",
+]
+
+[tasks."wasm:test"]
+description = "The wasm-bindgen tests under Node (CI: wasm-bindgen-tests)"
+run = ["rustup target add wasm32-unknown-unknown", "wasm-pack test --node crates/pjs-wasm"]
+
+[tasks.coverage]
+description = "Line coverage as lcov.info (CI: coverage)"
+env = { RUSTFLAGS = "-D warnings" }
+run = [
+  "rustup component add llvm-tools-preview",
+  "cargo llvm-cov nextest --all-features --all-targets --workspace --exclude pjs-demo --exclude pjs-bench --lcov --output-path lcov.info",
+]
+
+[tasks.deny]
+description = "cargo-deny on the root and fuzz workspaces (CI: security-deny)"
+run = [
+  "cargo deny check",
+  "cargo deny --manifest-path fuzz/Cargo.toml check advisories bans sources",
+]
+
+[tasks."fuzz:smoke"]
+description = "Build every fuzz target and replay the committed seeds (CI: fuzz)"
+shell = "bash -c"
+run = '''
+set -euo pipefail
+rustup toolchain install "$NIGHTLY_TOOLCHAIN" --profile minimal
+cargo "+$NIGHTLY_TOOLCHAIN" fuzz build
+for target in $(cargo "+$NIGHTLY_TOOLCHAIN" fuzz list); do
+  cargo "+$NIGHTLY_TOOLCHAIN" fuzz run "$target" "fuzz/seeds/$target" -- -runs=0
+done
+'''
+
+[tasks.ci]
+description = "The main Rust checks of ci.yml, in order (not coverage, fuzz clippy, the feature matrix, semver or the formal gates)"
+run = [
+  { task = "check:pins" },
+  { task = "fmt" },
+  { task = "clippy" },
+  { task = "test" },
+  { task = "msrv" },
+  { task = "wasm:test" },
+  { task = "deny" },
+  { task = "fuzz:smoke" },
+]

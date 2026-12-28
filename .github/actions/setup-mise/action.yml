@@ -1,0 +1,25 @@
+name: Setup mise
+description: Install the digest-checked mise binary and the named tools of .config/mise/config.toml with the checksums of its mise.lock, and put them on PATH. Requires the repository to be checked out first.
+inputs:
+  install_args:
+    description: Tools to install, as `mise install` arguments
+    required: true
+runs:
+  using: composite
+  steps:
+    # The only place of the mise pin. sha256 is that of the extracted mise / mise.exe binary, not of
+    # the release archive; renew all three together with `version`.
+    - uses: jdx/mise-action@a5ec3d509d64a7ab52a24d42140b1d69468bb72d # v5.7.1
+      env:
+        # Safe mode only for the install: it disables `mise run`.
+        MISE_SAFE: "1"
+      with:
+        version: 2026.12.6
+        sha256: ${{ runner.os == 'Linux' && '78c52668fc94bc7e4b82a902f9a192f80296edd7a04990c4ff4da47d174ccdef' || runner.os == 'macOS' && 'ce877812153add3e39f0263480e6f28629fd49716716d6d114759a4cc5232860' || 'a0daf3f9b8db4e7e5ca1dd73df347dd536cecdaf4ec35e9f23418d080b8f9751' }}
+        # No cache, so that every install is checked against the lock (check-isolation.py needs it too).
+        cache: false
+        # Without --locked the action would drop it silently if it did not find the lock.
+        install_args: --locked ${{ inputs.install_args }}
+        # The default, spelled out: the gate scripts run tools in temporary directories outside the
+        # checkout, where a shim finds no configuration, so the install directories must be on PATH.
+        export_path: true

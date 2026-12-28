@@ -127,7 +127,7 @@ Artifacts: `crates/pjs-wasm/pkg*/{pjs_wasm.js, pjs_wasm_bg.wasm, pjs_wasm.d.ts, 
 - Package name is inconsistent across docs: `CLAUDE.md` and the brief say `pjs-wasm`; npm publishes `@pjson/wasm`; `SECURITY.md` and README use `@pjson/wasm`; `docs/architecture/WASM_ROADMAP.md` uses `@pjs/wasm`; the client's dependency key is `pjs-wasm`.
 - README says `opt-level = "s"`; actual is `wasm-opt -Os` over an `opt-level = 3` build.
 - `wasm-bindgen` tests run in Node (`wasm-pack test --node crates/pjs-wasm`, CI job `wasm-bindgen-tests`, #880); no browser run exists.
-- `wasm-pack` is pinned through `WASM_PACK_VERSION` in `ci.yml` and `release.yml` (#744); refresh it with the Actions bump.
+- `wasm-pack` is pinned in `.config/mise/config.toml`, which `ci.yml` installs from and `release.yml` reads through `tool-pins` (#971); refresh it with `mise lock`.
 - `pjs-wasm` has no `engines`/`exports` map control (wasm-pack generated).
 
 ## See Also

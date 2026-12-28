@@ -71,15 +71,12 @@ cargo nextest run --workspace
 
 ### Install Development Tools
 
+The tool versions CI uses are in `.config/mise/config.toml`; [mise](https://mise.jdx.dev) installs them. Rust itself stays on rustup.
+
 ```bash
-# cargo-nextest for faster test execution
-cargo install cargo-nextest
-
-# cargo-llvm-cov for code coverage
-cargo install cargo-llvm-cov
-
-# wasm-pack for WebAssembly builds (optional)
-curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+mise install                        # all pinned tools: cargo-nextest, cargo-llvm-cov, wasm-pack, cargo-fuzz, ...
+mise x -- cargo nextest --version   # or activate mise in your shell
+mise tasks                          # the CI checks as local tasks
 ```
 
 ## Development Workflow
@@ -184,30 +181,37 @@ The default nextest profile skips tests whose names start with `integration_`; `
 
 `formal/` is a Lean 4 package with an executable reference model, and `crates/pjs-formal-tests` compares the Rust implementation with it on generated inputs. This is testing, not proof: agreement covers only the inputs that ran.
 
-`cargo build` and the default test run need no Lean; the comparisons against the oracle are ignored by default. To run them, install the toolchain named in `formal/lean-toolchain` (for example with [elan](https://github.com/leanprover/elan)):
+`cargo build` and the default test run need no Lean; the comparisons against the oracle are ignored by default.
+
+The non-Rust tools and their versions are in `.config/mise/config.toml`, with checksums in `mise.lock`; [mise](https://mise.jdx.dev) installs them and runs the checks. Rust stays on rustup, and Charon and Aeneas stay pinned in `formal/Extracted/tools.toml`. No elan is needed.
 
 ```bash
-(cd formal && lake build)                      # builds the oracle
-cargo test -p pjs-formal-tests                 # tests that need no oracle
-cargo test -p pjs-formal-tests -- --ignored    # comparison with the oracle
+mise install                # Lean, fy, Python and the other tools
+mise run formal:diff        # build the oracle and compare the Rust code with it
 ```
 
-Rebuild the oracle after changing anything in `formal/`. `FORMAL_ORACLE` overrides the oracle binary path, and `PROPTEST_CASES` sets the number of cases.
+Rebuild the oracle after changing anything in `formal/` (`formal:diff` does). `FORMAL_ORACLE` overrides the oracle binary path when you run `cargo test` yourself, and `PROPTEST_CASES` sets the number of cases.
 
 ### Formal Gates
 
 CI also checks the Lean proofs. `formal/trace.yaml` lists the requirements, their theorems and the Rust modules they model. The `formal-*` jobs run when `formal/` or one of the traced sources changes; see the path filters in `.github/workflows/ci.yml`.
 
 ```bash
-bash formal/scripts/check-gate.sh    # build the proofs and check them against the statements
+mise run formal:gate        # build the L2 proofs and check them against the statements
+mise run formal:extract     # re-extract formal/Extracted, fail on drift, build and export the proofs
+mise run formal:verify      # check that export and the L3 approval (BASE, default origin/main)
+mise run formal:gates       # the gates reject tampering (after formal:extract)
+mise run formal             # formal:diff and all of the above
 ```
 
-The script needs `lake` on `PATH` and `python3` with a YAML parser (`fast_yaml`, PyYAML or the `fy` tool).
+`formal:extract`, and so `formal`, runs on Linux x86_64 and macOS aarch64 only and downloads Mathlib (about 7 GB) on every run. On one machine `formal:verify` contains nothing, because the proofs were built there; the verdict is that of CI.
 
-- The statements are approved by a human, and the approval is bound to a digest of the files it covers. A change to them fails the gate until a maintainer records a new approval. While drafting, pass `--allow-unapproved`.
+- The statements are approved by a human, and the approval is bound to a digest of the files it covers. A change to them fails the gate until a maintainer records a new approval. While drafting, run `formal/scripts/check-gate.sh --allow-unapproved`.
 - If you add a traced Rust module, add it to the `formal` path filter in `ci.yml`; `formal-verify` checks this.
-- `formal/Extracted` holds a refinement proof for code extracted from `json_tree::set`. On pull requests that touch the extraction sources, the `formal-extract` jobs compare a fresh extraction with `Generated/`. To update it, run `formal/Extracted/scripts/fetch-tools.sh` and then `formal/Extracted/scripts/extract.sh --update` (Linux x86_64 or macOS aarch64).
+- `formal/Extracted` holds a refinement proof for code extracted from `json_tree::set`. On pull requests that touch the extraction sources, the `formal-extract` jobs compare a fresh extraction with `Generated/`. To update it, run `mise run formal:fetch` and then `formal/Extracted/scripts/extract.sh --update`.
 - The `formal` workflow repeats the differential tests with more cases and the extraction every night.
+
+After changing a tool version, run `mise lock --platform linux-x64,macos-arm64,linux-arm64,windows-x64`. A new Lean release also changes both `lean-toolchain` files (`mise run check:pins`), and a new nightly also changes `ci.yml` and `.github/actions/setup-rust`. `mise run ci` runs the main Rust checks of CI, not coverage, fuzz clippy, the feature matrix or semver.
 
 ### JavaScript Client
 
@@ -236,11 +240,9 @@ cargo run -p pjs-demo --bin pjs-rest-server -- \
 
 ### Fuzzing
 
-Fuzz targets live in the standalone `fuzz/` crate (its own workspace, excluded from the root workspace) and require `cargo-fuzz` and a nightly toolchain (CI uses the dated nightly defined in `.github/workflows/ci.yml`):
+Fuzz targets live in the standalone `fuzz/` crate (its own workspace, excluded from the root workspace) and require `cargo-fuzz` and a nightly toolchain (CI uses the dated nightly defined in `.github/workflows/ci.yml`). `mise install` provides `cargo-fuzz`, and `mise run fuzz:smoke` does what CI gates on. By hand, with mise activated in your shell:
 
 ```bash
-cargo install cargo-fuzz
-
 # Build all targets
 cargo fuzz build
 

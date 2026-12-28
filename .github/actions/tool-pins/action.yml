@@ -1,0 +1,42 @@
+name: Tool pins
+description: Read tool versions from .config/mise/config.toml, for the actions that install a tool themselves. Requires the repository to be checked out first.
+outputs:
+  cargo-fuzz:
+    description: cargo-fuzz version
+    value: ${{ steps.pins.outputs.cargo-fuzz }}
+  cargo-nextest:
+    description: cargo-nextest version
+    value: ${{ steps.pins.outputs.cargo-nextest }}
+  cargo-semver-checks:
+    description: cargo-semver-checks version
+    value: ${{ steps.pins.outputs.cargo-semver-checks }}
+  node:
+    description: Node.js major version
+    value: ${{ steps.pins.outputs.node }}
+  sccache:
+    description: sccache release tag
+    value: ${{ steps.pins.outputs.sccache }}
+  wasm-pack:
+    description: wasm-pack version
+    value: ${{ steps.pins.outputs.wasm-pack }}
+runs:
+  using: composite
+  steps:
+    - name: Read the versions
+      id: pins
+      shell: bash
+      run: |
+        set -euo pipefail
+        # pin NAME KEY [PREFIX]: the output NAME gets the version of the [tools] entry KEY.
+        pin() {
+          local version
+          version="$(sed -n "s|^\"\{0,1\}$2\"\{0,1\} = \"\([^\"]*\)\".*|\1|p" .config/mise/config.toml)"
+          [[ -n "$version" ]] || { echo "::error::tool-pins: no version of $2 in .config/mise/config.toml"; exit 1; }
+          echo "$1=${3:-}$version" >>"$GITHUB_OUTPUT"
+        }
+        pin cargo-fuzz cargo:cargo-fuzz
+        pin cargo-nextest cargo-nextest
+        pin cargo-semver-checks github:obi1kenobi/cargo-semver-checks
+        pin node node
+        pin sccache sccache v
+        pin wasm-pack github:wasm-bindgen/wasm-pack

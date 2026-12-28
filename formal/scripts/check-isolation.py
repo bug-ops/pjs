@@ -4,7 +4,8 @@
 A build job runs project code, which can upload artifacts and save cache entries. A verify job must
 therefore run on a fresh GitHub-hosted runner, build no proof module, restore no cache, read no
 output of a build job and keep downloaded artifacts out of the checkout. Its steps may spell out no
-`lake` command; Mathlib comes from formal/Extracted/scripts/fetch-mathlib.sh, which checks its digest.
+`lake` and no `mise` command; Mathlib comes from
+formal/Extracted/scripts/fetch-mathlib.sh, which checks its digest.
 """
 
 from __future__ import annotations
@@ -20,6 +21,8 @@ BUILD_JOBS = ("formal-build", "formal-test", "formal-extract", "formal-extract-t
 # A check script without `verify` runs the build half too; the test suites build tampered proofs.
 BUILDS = re.compile(
     r"(?<![\w.-])lake(?![\w.-])(?:[ \t]+[\w:+-]+)?"
+    # Any mise command: `mise <task>` is `mise run`, and a task or `mise x` would hide its `lake`.
+    r"|(?<![\w.-])mise(?![\w./-])"
     r"|check-(?:gate|axioms)\.sh(?![ \t]+verify\b)|test-gate\.sh|test-gates\.sh[ \t]+axioms"
 )
 OUTSIDE_CHECKOUT = "${{ runner.temp }}/"
@@ -30,6 +33,13 @@ FORBIDDEN_STEPS = (
     {"run": "cd formal && lake build"},
     {"run": "lake env lean Proofs.lean"},
     {"run": "lake exe cache get"},
+    {"run": "mise run formal:extract"},
+    {"run": "mise formal:extract"},
+    {"run": "mise -q run formal:extract"},
+    {"run": "mise --cd formal run formal:extract"},
+    {"run": "mise tasks run formal:extract"},
+    {"uses": "jdx/mise-action@v0"},
+    {"uses": "jdx/mise-action@v0", "with": {"cache": True}},
     {"uses": "actions/cache@v0"},
     {"uses": "actions/setup-python@v0", "with": {"cache": "pip"}},
     {"uses": "actions/download-artifact@v0", "with": {"path": "."}},
@@ -66,7 +76,11 @@ def step_problems(step: dict):
     uses = step.get("uses", "")
     options = step.get("with", {})
     action = uses.split("@")[0]
-    if "cache" in action or "cache" in options:
+    # mise-action caches unless told not to.
+    if action == "jdx/mise-action":
+        if options.get("cache") not in (False, "false"):
+            yield f"restores a cache: {uses}"
+    elif "cache" in action or "cache" in options:
         yield f"restores a cache: {uses}"
     if action == "actions/download-artifact":
         path = str(options.get("path", ""))
