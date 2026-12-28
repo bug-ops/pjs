@@ -49,7 +49,7 @@ use crate::{
         http::{
             headers,
             middleware::{RateLimitMiddleware, security_middleware},
-            response_budget::ResponseBudget,
+            response_budget::BodyBudget,
         },
     },
 };
@@ -257,6 +257,12 @@ where
 pub const DEFAULT_MAX_RESPONSE_BYTES: NonZeroUsize =
     NonZeroUsize::new(256 * 1024 * 1024).expect("the default is positive");
 
+/// Bytes that the request bodies a [`PjsAppState`] is receiving, or has not
+/// decoded yet, may hold at once unless [`PjsAppState::with_max_request_bytes`]
+/// sets another limit.
+pub const DEFAULT_MAX_REQUEST_BYTES: NonZeroUsize =
+    NonZeroUsize::new(256 * 1024 * 1024).expect("the default is positive");
+
 /// Axum application state with PJS GAT-based handlers.
 ///
 /// All fields are `pub(crate)` so the route handlers in
@@ -273,7 +279,8 @@ where
     pub(crate) stream_query_handler: Arc<StreamQueryHandler<R, F>>,
     pub(crate) system_handler: Arc<SystemQueryHandler<R>>,
     pub(crate) dictionary_store: Arc<dyn DictionaryStore>,
-    pub(crate) response_budget: ResponseBudget,
+    pub(crate) response_budget: BodyBudget,
+    pub(crate) request_budget: BodyBudget,
     #[cfg(feature = "metrics")]
     pub(crate) metrics_throttle: Arc<crate::infrastructure::http::metrics::GaugeRefreshThrottle>,
 }
@@ -292,6 +299,7 @@ where
             system_handler: self.system_handler.clone(),
             dictionary_store: self.dictionary_store.clone(),
             response_budget: self.response_budget.clone(),
+            request_budget: self.request_budget.clone(),
             #[cfg(feature = "metrics")]
             metrics_throttle: self.metrics_throttle.clone(),
         }
@@ -371,7 +379,8 @@ where
             )),
             system_handler: Arc::new(SystemQueryHandler::with_start_time(repository, started_at)),
             dictionary_store,
-            response_budget: ResponseBudget::new(DEFAULT_MAX_RESPONSE_BYTES),
+            response_budget: BodyBudget::new(DEFAULT_MAX_RESPONSE_BYTES),
+            request_budget: BodyBudget::new(DEFAULT_MAX_REQUEST_BYTES),
             #[cfg(feature = "metrics")]
             metrics_throttle: Arc::new(
                 crate::infrastructure::http::metrics::GaugeRefreshThrottle::new(),
@@ -407,7 +416,39 @@ where
     /// ```
     #[must_use]
     pub fn with_max_response_bytes(mut self, max_bytes: NonZeroUsize) -> Self {
-        self.response_budget = ResponseBudget::new(max_bytes);
+        self.response_budget = BodyBudget::new(max_bytes);
+        self
+    }
+
+    /// Bounds the bytes that the request bodies being received, or waiting to
+    /// be decoded, may hold at once, by default [`DEFAULT_MAX_REQUEST_BYTES`].
+    /// Set it before the state is cloned or given to a router.
+    ///
+    /// A body is charged as it arrives, up to twice its size, whatever its
+    /// `Content-Length` says. A request without room is answered with
+    /// `503 Service Unavailable` and `Retry-After`, also one larger than the
+    /// whole budget. Senders that stall keep their share until the request
+    /// times out.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::{num::NonZeroUsize, sync::Arc};
+    ///
+    /// use pjson_rs::infrastructure::{
+    ///     adapters::{GatInMemoryStreamRepository, InMemoryEventPublisher},
+    ///     http::PjsAppState,
+    /// };
+    ///
+    /// let state = PjsAppState::new(
+    ///     Arc::new(GatInMemoryStreamRepository::new()),
+    ///     Arc::new(InMemoryEventPublisher::new()),
+    /// )
+    /// .with_max_request_bytes(NonZeroUsize::new(64 * 1024 * 1024).unwrap());
+    /// ```
+    #[must_use]
+    pub fn with_max_request_bytes(mut self, max_bytes: NonZeroUsize) -> Self {
+        self.request_budget = BodyBudget::new(max_bytes);
         self
     }
 }

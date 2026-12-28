@@ -118,6 +118,7 @@ When `POST /pjs/sessions` receives `CreateSessionRequest { max_concurrent_stream
 - `GET .../frames` returns a `FramesResponse` page; an invalid `priority` yields 400.
 - Response budget: the bodies of `generate-frames`, `GET .../frames` and `.../frames/stream` are encoded into segments of at most 64 KiB that take their capacity from one byte budget per `PjsAppState`, shared by its clones (`DEFAULT_MAX_RESPONSE_BYTES` = 256 MiB; `with_max_response_bytes`). A segment returns its share when the transport has written or copied it, so a connection may hold about 400 KiB of transport buffer beyond the budget. The budget is never waited for: a body without room is answered with 503 and `Retry-After: 60`. A refused `generate-frames` has already delivered the stream: a repeat is 409 and the frames are read with `GET .../frames`, as the message says. The buffered routes send `Content-Length`; their bytes and `Content-Type` are those of `serde_json`.
 - `POST .../streams` also answers 400 for a document whose patch frames would take more than `MAX_STREAM_PATCH_OVERHEAD_BYTES` (64 MiB) besides the values ([[053-stream-session-aggregate/spec|053]] FR-003).
+- Request budget: the bodies of the session creation, stream creation and `generate-frames` routes take their capacity, as they arrive and whatever `Content-Length` says, from one byte budget per `PjsAppState`, shared by its clones (`DEFAULT_MAX_REQUEST_BYTES` = 256 MiB; `with_max_request_bytes`). Capacity grows in powers of two, so a body holds up to twice its size; the share returns when the body is dropped, for a stream creation after its document is decoded. The budget is never waited for: a body without room is answered with 503 and `Retry-After: 60`. A request refused for its headers is not read and takes nothing; transport buffers are outside the budget.
 
 ### FR-006 Query parameter validation
 
@@ -162,7 +163,7 @@ Every `PjsError` shall render as `{"error": "<message>"}` with the status below.
 
 | Type | Role |
 |---|---|
-| `PjsAppState<R, P, F = InMemoryFrameStore>` | `Arc`-held `SessionCommandHandler`, `SessionQueryHandler`, `StreamQueryHandler`, `SystemQueryHandler`, `Arc<dyn DictionaryStore>` and the response budget; constructors `new(repository, publisher)`, `with_dictionary_store`, `with_stores`; builder `with_max_response_bytes(NonZeroUsize)`. Router constructors, handlers and extractors are generic over `F` |
+| `PjsAppState<R, P, F = InMemoryFrameStore>` | `Arc`-held `SessionCommandHandler`, `SessionQueryHandler`, `StreamQueryHandler`, `SystemQueryHandler`, `Arc<dyn DictionaryStore>` and the response and request budgets; constructors `new(repository, publisher)`, `with_dictionary_store`, `with_stores`; builders `with_max_response_bytes(NonZeroUsize)` and `with_max_request_bytes(NonZeroUsize)`. Router constructors, handlers and extractors are generic over `F` |
 | `HttpServerConfig { allowed_origins }` | CORS allow-list |
 | `CreateSessionRequest`/`Response`, `StartStreamRequest`, `GenerateFramesRequest`/`Response`, `SessionHealthResponse` | JSON DTOs |
 | `PaginationParams`, `SearchSessionsParams`, `FrameQueryParams` | Query DTOs |

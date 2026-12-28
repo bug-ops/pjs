@@ -1,4 +1,5 @@
-//! Bounds the bytes of the frame responses being sent.
+//! Bounds the bytes that bodies hold, and encodes the frame responses under
+//! such a budget.
 //!
 //! A body is encoded into segments that hold their share of one byte budget
 //! until the transport has written or copied them, so that clients which do not
@@ -17,14 +18,21 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 /// Largest segment; the budget is taken one segment at a time.
 const SEGMENT_BYTES: usize = 64 * 1024;
 
-/// The bytes that the encoded frame bodies may hold at once. Clones share it.
+/// A limit on the bytes that bodies hold at once. Clones share it.
 #[derive(Debug, Clone)]
-pub(crate) struct ResponseBudget(Arc<Semaphore>);
+pub(crate) struct BodyBudget(Arc<Semaphore>);
 
-impl ResponseBudget {
+impl BodyBudget {
     pub(crate) fn new(max_bytes: NonZeroUsize) -> Self {
         let permits = max_bytes.get().min(Semaphore::MAX_PERMITS);
         Self(Arc::new(Semaphore::new(permits)))
+    }
+
+    /// A share of `bytes`, returned when dropped, or `None` without room for
+    /// it: the budget is never waited for.
+    pub(crate) fn try_take(&self, bytes: usize) -> Option<OwnedSemaphorePermit> {
+        let bytes = u32::try_from(bytes).ok()?;
+        Arc::clone(&self.0).try_acquire_many_owned(bytes).ok()
     }
 
     /// A writer whose body takes its bytes from this budget.
@@ -91,7 +99,7 @@ impl AsRef<[u8]> for Segment {
 
 /// Encodes a body into budgeted segments.
 pub(crate) struct SegmentWriter {
-    budget: ResponseBudget,
+    budget: BodyBudget,
     current: Vec<u8>,
     body: EncodedBody,
     exhausted: bool,
@@ -102,8 +110,7 @@ impl SegmentWriter {
         if self.current.is_empty() {
             return Ok(());
         }
-        let held = u32::try_from(self.current.capacity()).unwrap_or(u32::MAX);
-        let Ok(permit) = Arc::clone(&self.budget.0).try_acquire_many_owned(held) else {
+        let Some(permit) = self.budget.try_take(self.current.capacity()) else {
             self.exhausted = true;
             return Err(io::Error::other("response budget exhausted"));
         };
@@ -158,11 +165,11 @@ mod tests {
     use super::*;
     use std::io::Write;
 
-    fn budget(bytes: usize) -> ResponseBudget {
-        ResponseBudget::new(NonZeroUsize::new(bytes).expect("positive"))
+    fn budget(bytes: usize) -> BodyBudget {
+        BodyBudget::new(NonZeroUsize::new(bytes).expect("positive"))
     }
 
-    fn encode(budget: &ResponseBudget, data: &[u8]) -> Result<EncodedBody, EncodeError<io::Error>> {
+    fn encode(budget: &BodyBudget, data: &[u8]) -> Result<EncodedBody, EncodeError<io::Error>> {
         let mut writer = budget.writer();
         let written = writer.write_all(data);
         writer.finish(written)

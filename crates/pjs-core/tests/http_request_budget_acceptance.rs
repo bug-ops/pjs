@@ -1,0 +1,271 @@
+//! The bytes of the request bodies being received are bounded, however many
+//! clients send them and whatever length they declare.
+//!
+//! Counts live heap bytes with its own allocator, so it cannot be built together
+//! with the `mimalloc` feature, which registers another one.
+
+#![cfg(all(feature = "http-server", not(feature = "mimalloc")))]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "test helpers outside #[test] functions are not covered by clippy.toml"
+)]
+
+use std::{net::SocketAddr, num::NonZeroUsize, sync::Arc, time::Duration};
+
+use axum::{
+    body::{Body, Bytes, to_bytes},
+    http::{Request, StatusCode, header},
+};
+use pjson_rs::infrastructure::{
+    adapters::{GatInMemoryStreamRepository, InMemoryEventPublisher},
+    http::{ConnectionLimits, PjsAppState, ShutdownConfig, create_pjs_router, serve_with_limits},
+};
+use serde_json::Value;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{
+        TcpListener, TcpStream,
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+    },
+    task::JoinHandle,
+    time::{sleep, timeout},
+};
+use tower::ServiceExt;
+
+#[path = "common/counting_alloc.rs"]
+mod counting_alloc;
+
+use counting_alloc::{MEASURING, live, peak_above, start_peak};
+
+const MIB: usize = 1024 * 1024;
+/// What the connections may take besides the budget.
+const SLACK: usize = 16 * MIB;
+/// How long a request that is neither answered nor refused is waited for.
+const PENDING: Duration = Duration::from_millis(500);
+
+struct Server {
+    addr: SocketAddr,
+    /// `/pjs/sessions/{id}/streams`
+    streams: String,
+}
+
+/// A server that receives at most `budget` bytes of bodies, with one session.
+async fn server(budget: usize) -> Server {
+    let state = PjsAppState::new(
+        Arc::new(GatInMemoryStreamRepository::new()),
+        Arc::new(InMemoryEventPublisher::new()),
+    )
+    .with_max_request_bytes(NonZeroUsize::new(budget).unwrap());
+    let router = create_pjs_router().with_state(state);
+
+    let request = Request::post("/pjs/sessions")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from("{}"))
+        .unwrap();
+    let response = router.clone().oneshot(request).await.unwrap();
+    let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    let session: Value = serde_json::from_slice(&body).unwrap();
+    let streams = format!(
+        "/pjs/sessions/{}/streams",
+        session["session_id"].as_str().unwrap()
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve_with_limits(
+        listener,
+        router,
+        ConnectionLimits::default(),
+        ShutdownConfig::default(),
+    ));
+    Server { addr, streams }
+}
+
+/// A stream creation of about `len` bytes.
+fn stream_body(len: usize) -> Bytes {
+    format!(r#"{{"data":{{"text":"{}"}}}}"#, "x".repeat(len)).into()
+}
+
+/// An HTTP/1.1 upload; dropping it disconnects.
+struct Upload {
+    reader: OwnedReadHalf,
+    writer: JoinHandle<OwnedWriteHalf>,
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        self.writer.abort();
+    }
+}
+
+impl Upload {
+    /// The lowercased head of the response, if one comes within `wait`.
+    async fn answer(&mut self, wait: Duration) -> Option<String> {
+        let mut head = Vec::new();
+        let read = async {
+            while !head.windows(4).any(|end| end == b"\r\n\r\n") {
+                assert_ne!(self.reader.read_buf(&mut head).await.unwrap(), 0);
+            }
+        };
+        timeout(wait, read).await.ok()?;
+        Some(String::from_utf8_lossy(&head).to_lowercase())
+    }
+}
+
+impl Server {
+    /// Declares the whole of `body` and sends its first `sent` bytes.
+    async fn upload(&self, body: &Bytes, sent: usize) -> Upload {
+        let (reader, mut writer) = TcpStream::connect(self.addr).await.unwrap().into_split();
+        let head = format!(
+            "POST {} HTTP/1.1\r\nHost: test\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\n\r\n",
+            self.streams,
+            body.len()
+        );
+        let part = body.slice(..sent);
+        let writer = tokio::spawn(async move {
+            // The server cuts a refused upload off, so a write may fail.
+            if writer.write_all(head.as_bytes()).await.is_ok() {
+                writer.write_all(&part).await.ok();
+            }
+            writer
+        });
+        Upload { reader, writer }
+    }
+
+    /// Waits until a whole `body` is accepted.
+    async fn accepts(&self, body: &Bytes) {
+        let accepted = async {
+            loop {
+                let mut upload = self.upload(body, body.len()).await;
+                let head = upload.answer(Duration::from_secs(10)).await.unwrap();
+                if head.starts_with("http/1.1 200") {
+                    return;
+                }
+                sleep(Duration::from_millis(100)).await;
+            }
+        };
+        timeout(Duration::from_secs(30), accepted)
+            .await
+            .expect("disconnected clients return their share");
+    }
+}
+
+#[tokio::test]
+async fn bodies_being_received_hold_no_more_than_the_budget() {
+    let _measuring = MEASURING.lock().await;
+    let server = server(16 * MIB).await;
+    let body = stream_body(8 * MIB);
+    let baseline = start_peak();
+
+    let mut uploads = Vec::new();
+    let mut pending = 0;
+    for _ in 0..32 {
+        let mut upload = server.upload(&body, 7 * MIB).await;
+        match upload.answer(PENDING).await {
+            None => pending += 1,
+            Some(head) => {
+                assert!(head.starts_with("http/1.1 503"), "{head}");
+                assert!(head.contains("retry-after: 60"), "{head}");
+            }
+        }
+        uploads.push(upload);
+    }
+
+    // Each of 7 MiB is charged 8 MiB.
+    assert_eq!(pending, 2);
+    let held = live().saturating_sub(baseline);
+    let peak = peak_above(baseline);
+    assert!(
+        held < 16 * MIB + SLACK,
+        "{held} bytes held, {peak} at the peak"
+    );
+    let small = stream_body(64 * 1024);
+    let mut refused = server.upload(&small, small.len()).await;
+    let head = refused.answer(Duration::from_secs(10)).await.unwrap();
+    assert!(head.starts_with("http/1.1 503"), "{head}");
+
+    drop(uploads);
+    server.accepts(&stream_body(MIB)).await;
+}
+
+#[tokio::test]
+async fn a_declared_length_alone_holds_nothing() {
+    let _measuring = MEASURING.lock().await;
+    let server = server(4 * MIB).await;
+    let declared = stream_body(8 * MIB);
+
+    let mut uploads = Vec::new();
+    for _ in 0..16 {
+        uploads.push(server.upload(&declared, 10).await);
+    }
+    sleep(PENDING).await;
+
+    let body = stream_body(MIB);
+    let mut upload = server.upload(&body, body.len()).await;
+    let head = upload.answer(Duration::from_secs(10)).await.unwrap();
+    assert!(head.starts_with("http/1.1 200"), "{head}");
+}
+
+#[tokio::test]
+async fn http2_streams_of_one_connection_share_the_budget() {
+    let _measuring = MEASURING.lock().await;
+    let server = server(4 * MIB).await;
+    let tcp = TcpStream::connect(server.addr).await.unwrap();
+    let (client, connection) = h2::client::handshake(tcp).await.unwrap();
+    tokio::spawn(connection);
+    let open = async |body: Bytes, end: bool| {
+        let request = Request::post(format!("http://{}{}", server.addr, server.streams))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(())
+            .unwrap();
+        let mut client = client.clone().ready().await.unwrap();
+        let (response, mut upload) = client.send_request(request, false).unwrap();
+        upload.send_data(body, end).unwrap();
+        (response, upload)
+    };
+    let body = stream_body(2 * MIB);
+
+    let mut pending = Vec::new();
+    for _ in 0..8 {
+        let (mut response, upload) = open(body.slice(..3 * MIB / 2), false).await;
+        match timeout(PENDING, &mut response).await {
+            Err(_) => pending.push((response, upload)),
+            Ok(response) => {
+                let response = response.unwrap();
+                assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+                assert_eq!(response.headers()[header::RETRY_AFTER], "60");
+            }
+        }
+    }
+    // Each of 1.5 MiB is charged 2 MiB.
+    assert_eq!(pending.len(), 2);
+
+    drop(pending);
+    let accepted = async {
+        loop {
+            let (response, _upload) = open(stream_body(MIB), true).await;
+            if response.await.unwrap().status() == StatusCode::OK {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), accepted)
+        .await
+        .expect("reset streams return their share");
+}
+
+/// The body is read under the budget, and still up to the size limit only.
+#[tokio::test]
+async fn a_body_above_the_size_limit_is_still_413() {
+    let _measuring = MEASURING.lock().await;
+    let server = server(64 * MIB).await;
+    let body = stream_body(11 * MIB);
+
+    let mut upload = server.upload(&body, body.len()).await;
+
+    let head = upload.answer(Duration::from_secs(30)).await.unwrap();
+    assert!(head.starts_with("http/1.1 413"), "{head}");
+}

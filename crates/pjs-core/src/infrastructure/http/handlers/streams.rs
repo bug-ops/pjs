@@ -35,6 +35,7 @@ use crate::{
         },
         extract::AuthorizedSession,
         headers,
+        request_budget::Budgeted,
         response_budget::{EncodeError, EncodedBody, SegmentWriter},
         streaming::{StreamFormat, frame_page_response, write_frames},
     },
@@ -100,7 +101,7 @@ impl<S: Send + Sync> FromRequest<S> for EncodedJson {
 pub(crate) async fn create_stream<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     AuthorizedSession(session_id): AuthorizedSession,
-    request: Result<EncodedJson, JsonRejection>,
+    Budgeted(request): Budgeted<Result<EncodedJson, JsonRejection>>,
 ) -> Result<Json<serde_json::Value>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
@@ -167,7 +168,7 @@ pub(crate) async fn generate_frames<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     AuthorizedSession(session_id): AuthorizedSession,
     AxumPath((_, stream_id)): AxumPath<(String, String)>,
-    request: Result<Option<Json<GenerateFramesRequest>>, JsonRejection>,
+    Budgeted(request): Budgeted<Result<Option<Json<GenerateFramesRequest>>, JsonRejection>>,
 ) -> Result<Response, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,
@@ -473,6 +474,34 @@ mod tests {
         serde_json::from_slice(&bytes).expect("JSON body")
     }
 
+    /// Takes every document permit of the handler until the senders drop.
+    async fn take_document_permits(
+        state: &PjsAppState<GatInMemoryStreamRepository, InMemoryEventPublisher>,
+    ) -> Vec<mpsc::Sender<()>> {
+        let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
+        let releases: Vec<_> = (0..offload::default_permits().available_permits())
+            .map(|_| {
+                let (release, held) = mpsc::channel::<()>();
+                let (handler, started) = (Arc::clone(&state.command_handler), started.clone());
+                tokio::spawn(async move {
+                    let data = JsonData::string("x".repeat(TEXT_LEN));
+                    let large = vec![Frame::skeleton(StreamId::new(), 1, data)];
+                    handler
+                        .encode_frames(large, move |_| {
+                            started.send(()).expect("the test listens");
+                            assert!(held.recv().is_err(), "released by dropping the sender");
+                        })
+                        .await;
+                });
+                release
+            })
+            .collect();
+        for _ in &releases {
+            running.recv().await.expect("a permit is taken");
+        }
+        releases
+    }
+
     /// The route encodes under the permits of the command handler, not under
     /// those of [`BatchFrameStream::into_stream`] (#1055).
     #[tokio::test]
@@ -497,27 +526,7 @@ mod tests {
         post(&router, &format!("{uri}/start"), json!({})).await;
         post(&router, &format!("{uri}/generate-frames"), json!({})).await;
 
-        let (started, mut running) = tokio::sync::mpsc::unbounded_channel();
-        let releases: Vec<_> = (0..offload::default_permits().available_permits())
-            .map(|_| {
-                let (release, held) = mpsc::channel::<()>();
-                let (handler, started) = (Arc::clone(&state.command_handler), started.clone());
-                tokio::spawn(async move {
-                    let data = JsonData::string("x".repeat(TEXT_LEN));
-                    let large = vec![Frame::skeleton(StreamId::new(), 1, data)];
-                    handler
-                        .encode_frames(large, move |_| {
-                            started.send(()).expect("the test listens");
-                            assert!(held.recv().is_err(), "released by dropping the sender");
-                        })
-                        .await;
-                });
-                release
-            })
-            .collect();
-        for _ in &releases {
-            running.recv().await.expect("a permit is taken");
-        }
+        let releases = take_document_permits(&state).await;
 
         let page = format!("{uri}/frames/stream");
         let mut response = std::pin::pin!(send(&router, "GET", &page, Value::Null));
@@ -527,5 +536,33 @@ mod tests {
         drop(releases);
         let body = to_bytes(response.await.into_body(), usize::MAX).await;
         assert!(body.expect("body reads").len() > TEXT_LEN);
+    }
+
+    /// A body read but not decoded yet still counts against the request budget.
+    #[tokio::test]
+    async fn a_body_waiting_for_a_permit_keeps_its_share_of_the_request_budget() {
+        let state = PjsAppState::new(
+            Arc::new(GatInMemoryStreamRepository::new()),
+            Arc::new(InMemoryEventPublisher::new()),
+        );
+        let budget = state.request_budget.clone();
+        let whole = budget.available();
+        let router = create_pjs_router().with_state(state.clone());
+        let session = post(&router, "/pjs/sessions", json!({})).await;
+        let streams = format!(
+            "/pjs/sessions/{}/streams",
+            session["session_id"].as_str().expect("session_id")
+        );
+        let releases = take_document_permits(&state).await;
+
+        let data = json!({ "data": { "text": "x".repeat(TEXT_LEN) } });
+        let mut created = std::pin::pin!(post(&router, &streams, data));
+        let waiting = tokio::time::timeout(Duration::from_millis(500), &mut created).await;
+        assert!(waiting.is_err(), "the large body must wait for a permit");
+        assert!(whole - budget.available() > TEXT_LEN);
+
+        drop(releases);
+        created.await;
+        assert_eq!(budget.available(), whole);
     }
 }

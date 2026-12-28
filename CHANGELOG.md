@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Breaking:** session creation, `POST .../streams` and `generate-frames` answer `503` with `Retry-After` when the request bodies being received or not decoded yet reach 256 MiB (`PjsAppState::with_max_request_bytes`)
 - **Breaking:** `generate-frames`, `frames` and `frames/stream` answer `503` with `Retry-After` when the response bytes being sent reach 256 MiB (`PjsAppState::with_max_response_bytes`)
 - **Breaking:** `GET .../frames/stream` encodes its page before it sends the first byte
 - **Breaking:** `create_stream` refuses a document whose patch frames would take more than 64 MiB besides the values; `SourceDocument::encoded_patch_overhead` reports that size

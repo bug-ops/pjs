@@ -30,6 +30,7 @@ use crate::{
             parse_sort_order,
         },
         extract::{AuthorizedSession, RequestPrincipal},
+        request_budget::Budgeted,
     },
 };
 
@@ -38,7 +39,7 @@ pub(crate) async fn create_session<R, P, F>(
     State(state): State<PjsAppState<R, P, F>>,
     RequestPrincipal(owner): RequestPrincipal,
     headers: axum::http::HeaderMap,
-    request: Result<Json<CreateSessionRequest>, JsonRejection>,
+    Budgeted(request): Budgeted<Result<Json<CreateSessionRequest>, JsonRejection>>,
 ) -> Result<Json<CreateSessionResponse>, PjsError>
 where
     R: StreamRepositoryGat + Send + Sync + 'static,

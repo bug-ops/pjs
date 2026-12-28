@@ -68,6 +68,7 @@ verified: 2026-12-07
 | Limit | Value | Where |
 |---|---|---|
 | Request body | 10 MiB | `apply_common_layers` (`DefaultBodyLimit`) |
+| Request bodies held together | 256 MiB -> 503 | `DEFAULT_MAX_REQUEST_BYTES` |
 | Request timeout | 30 s -> 408 | `REQUEST_TIMEOUT` |
 | Response body idle | 60 s | `RESPONSE_BODY_IDLE_TIMEOUT` |
 | In-flight handlers | 512 | `MAX_CONCURRENT_REQUESTS` |
