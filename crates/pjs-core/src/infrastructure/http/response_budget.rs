@@ -1,11 +1,11 @@
-//! Bounds the bytes that bodies hold, and encodes the frame responses under
-//! such a budget.
+//! Bounds the bytes that bodies hold, and encodes the large responses (frame
+//! pages and session queries) under such a budget.
 //!
 //! A body is encoded into segments that hold their share of one byte budget
 //! until the transport has written or copied them, so that clients which do not
-//! read cannot make the server hold ever more encoded frames.
+//! read cannot make the server hold ever more encoded responses.
 
-use std::{convert::Infallible, io, num::NonZeroUsize, sync::Arc};
+use std::{convert::Infallible, fmt::Display, io, num::NonZeroUsize, sync::Arc};
 
 use axum::{
     body::{Body, Bytes},
@@ -13,7 +13,13 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use futures::stream;
+use serde::Serialize;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+
+use crate::{domain::DomainError, infrastructure::http::axum_adapter::PjsError};
+
+/// Why a response without room in its budget is refused.
+pub(crate) const RESPONSE_REFUSED: &str = "the responses being sent are at their byte limit";
 
 /// Largest segment; the budget is taken one segment at a time.
 const SEGMENT_BYTES: usize = 64 * 1024;
@@ -43,6 +49,16 @@ impl BodyBudget {
             body: EncodedBody::default(),
             exhausted: false,
         }
+    }
+
+    /// `value` as a JSON response charged to this budget.
+    pub(crate) fn json_response(&self, value: &impl Serialize) -> Result<Response, PjsError> {
+        let mut writer = self.writer();
+        let written = serde_json::to_writer(&mut writer, value);
+        let body = writer
+            .finish(written)
+            .map_err(|error| error.into_pjs_error(RESPONSE_REFUSED))?;
+        Ok(body.into_json_response())
     }
 
     #[cfg(test)]
@@ -84,6 +100,23 @@ pub(crate) enum EncodeError<E> {
     /// The budget has no room for the body; it is never waited for.
     Exhausted,
     Serialization(E),
+}
+
+impl<E: Display> EncodeError<E> {
+    /// The response to a body that could not be encoded, `refused` saying why
+    /// there is no room for it.
+    pub(crate) fn into_pjs_error(self, refused: &str) -> PjsError {
+        match self {
+            Self::Exhausted => {
+                let error = DomainError::ResourceExhausted(refused.to_string());
+                PjsError::Application(error.into())
+            }
+            Self::Serialization(error) => {
+                tracing::error!(%error, "failed to encode the response");
+                PjsError::HttpError("failed to encode the response".into())
+            }
+        }
+    }
 }
 
 struct Segment {

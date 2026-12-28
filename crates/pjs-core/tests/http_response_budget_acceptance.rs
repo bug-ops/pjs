@@ -18,6 +18,7 @@ use axum::{
     body::{Body, Bytes, to_bytes},
     http::{Request, StatusCode, header},
 };
+use h2::client::SendRequest;
 use pjson_rs::{
     application::queries::FramesResponse,
     domain::{
@@ -54,8 +55,28 @@ const SLACK: usize = 16 * 1024 * 1024;
 /// What a connection may have written or copied, and so returned to the budget.
 const SENT: usize = 512 * 1024;
 
+/// Clients of a served router.
+#[derive(Clone, Copy)]
+struct Client(SocketAddr);
+
+/// Serves `router` with little room in the socket buffers.
+fn serve(router: Router) -> Client {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.set_send_buffer_size(SOCKET_BUFFER).unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(1024).unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve_with_limits(
+        listener,
+        router,
+        ConnectionLimits::default(),
+        ShutdownConfig::default(),
+    ));
+    Client(addr)
+}
+
 struct Server {
-    addr: SocketAddr,
+    client: Client,
     router: Router,
     store: Arc<InMemoryFrameStore>,
     /// `/pjs/sessions/{id}`
@@ -111,20 +132,8 @@ async fn server() -> Server {
     assert_eq!(length, Some(generated.len()));
     assert!(generated.len() > TEXT_LEN);
 
-    let socket = TcpSocket::new_v4().unwrap();
-    socket.set_send_buffer_size(SOCKET_BUFFER).unwrap();
-    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let listener = socket.listen(1024).unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(serve_with_limits(
-        listener,
-        router.clone(),
-        ConnectionLimits::default(),
-        ShutdownConfig::default(),
-    ));
-
     Server {
-        addr,
+        client: serve(router.clone()),
         router,
         store,
         session,
@@ -145,13 +154,15 @@ impl Server {
             total_count: page.total_matching,
         }
     }
+}
 
+impl Client {
     /// Sends an HTTP/1.1 request and reads no more than the status of the
     /// response.
     async fn open(&self, path: &str) -> (TcpStream, StatusCode) {
         let socket = TcpSocket::new_v4().unwrap();
         socket.set_recv_buffer_size(SOCKET_BUFFER).unwrap();
-        let mut client = socket.connect(self.addr).await.unwrap();
+        let mut client = socket.connect(self.0).await.unwrap();
         let request = format!("GET {path} HTTP/1.1\r\nHost: test\r\nConnection: close\r\n\r\n");
         client.write_all(request.as_bytes()).await.unwrap();
         let mut status_line = [0; 12];
@@ -173,24 +184,41 @@ impl Server {
         (status, headers, rest.split_off(end + 4))
     }
 
-    /// An HTTP/2 request whose stream window is never refilled by itself.
-    async fn open_h2(&self, path: &str) -> axum::http::Response<h2::RecvStream> {
-        let tcp = TcpStream::connect(self.addr).await.unwrap();
+    /// An HTTP/2 connection whose stream windows are never refilled by
+    /// themselves.
+    async fn connect_h2(&self) -> SendRequest<Bytes> {
+        let tcp = TcpStream::connect(self.0).await.unwrap();
+        // Small frames would otherwise wait for delayed acknowledgements.
+        tcp.set_nodelay(true).unwrap();
         let (client, connection) = h2::client::Builder::new()
             .initial_window_size(1024)
+            .initial_connection_window_size(16 * 1024 * 1024)
             .handshake::<_, Bytes>(tcp)
             .await
             .unwrap();
         tokio::spawn(connection);
-        let request = Request::get(format!("http://{}{path}", self.addr))
+        client
+    }
+
+    async fn send_h2(
+        &self,
+        client: &SendRequest<Bytes>,
+        path: &str,
+    ) -> axum::http::Response<h2::RecvStream> {
+        let request = Request::get(format!("http://{}{path}", self.0))
             .body(())
             .unwrap();
-        let mut client = client.ready().await.unwrap();
+        let mut client = client.clone().ready().await.unwrap();
         let (response, _) = client.send_request(request, true).unwrap();
         timeout(Duration::from_secs(30), response)
             .await
             .expect("the server answers")
             .unwrap()
+    }
+
+    /// [`Self::send_h2`] over a connection of its own.
+    async fn open_h2(&self, path: &str) -> axum::http::Response<h2::RecvStream> {
+        self.send_h2(&self.connect_h2().await, path).await
     }
 }
 
@@ -263,7 +291,10 @@ async fn a_page_keeps_its_bytes_and_content_length() {
     let server = server().await;
     let expected = serde_json::to_vec(&server.page().await).unwrap();
 
-    let (status, headers, body) = server.get(&format!("{}/frames", server.stream)).await;
+    let (status, headers, body) = server
+        .client
+        .get(&format!("{}/frames", server.stream))
+        .await;
 
     assert_eq!(status, StatusCode::OK);
     assert!(
@@ -280,14 +311,14 @@ async fn clients_that_do_not_read_hold_no_more_than_the_budget() {
     let _measuring = MEASURING.lock().await;
     let server = server().await;
     let path = format!("{}/frames", server.stream);
-    let open = async |server: &Server, path: &str| server.open(path).await;
+    let open = async |server: &Server, path: &str| server.client.open(path).await;
 
     let (clients, served) = hold_the_budget(&server, &path, open).await;
 
-    let (status, headers, _) = server.get(&path).await;
+    let (status, headers, _) = server.client.get(&path).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(headers.contains("retry-after: 60"), "{headers}");
-    let (status, ..) = server.get(&server.stream).await;
+    let (status, ..) = server.client.get(&server.stream).await;
     assert_eq!(status, StatusCode::OK, "other routes are not affected");
 
     drop(clients);
@@ -300,14 +331,14 @@ async fn http2_streams_that_are_not_read_hold_no_more_than_the_budget() {
     let server = server().await;
     let path = format!("{}/frames", server.stream);
     let open = async |server: &Server, path: &str| {
-        let response = server.open_h2(path).await;
+        let response = server.client.open_h2(path).await;
         let status = response.status();
         (response, status)
     };
 
     let (clients, served) = hold_the_budget(&server, &path, open).await;
 
-    let refused = server.open_h2(&path).await;
+    let refused = server.client.open_h2(&path).await;
     assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(refused.headers()[header::RETRY_AFTER], "60");
 
@@ -325,6 +356,7 @@ async fn a_slow_stream_reader_gets_the_whole_page_of_a_closed_session() {
         expected.push(b'\n');
     }
     let response = server
+        .client
         .open_h2(&format!("{}/frames/stream", server.stream))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -345,4 +377,108 @@ async fn a_slow_stream_reader_gets_the_whole_page_of_a_closed_session() {
         received.extend_from_slice(&chunk);
     }
     assert_eq!(received, expected);
+}
+
+const LIST_BUDGET: usize = 1024 * 1024;
+/// Sessions of a list page.
+const LISTED: usize = 100;
+
+/// A server with a budget of `budget` bytes and [`LISTED`] sessions that have
+/// long client texts, the URI of one of them, and their list and search URIs.
+async fn session_list_server(budget: usize) -> (Client, [String; 3]) {
+    let state = PjsAppState::new(
+        Arc::new(GatInMemoryStreamRepository::new()),
+        Arc::new(InMemoryEventPublisher::new()),
+    )
+    .with_max_response_bytes(NonZeroUsize::new(budget).unwrap());
+    let router = create_pjs_router().with_state(state);
+    let text = "x".repeat(4096);
+    let mut session = String::new();
+    for _ in 0..LISTED {
+        let request = Request::post("/pjs/sessions")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::USER_AGENT, &text)
+            .body(Body::from(json!({ "client_info": text }).to_string()))
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+        let created: Value = serde_json::from_slice(&body).unwrap();
+        session = format!("/pjs/sessions/{}", created["session_id"].as_str().unwrap());
+    }
+    let uris = [
+        format!("/pjs/sessions?limit={LISTED}"),
+        format!("/pjs/sessions/search?limit={LISTED}"),
+        session,
+    ];
+    (serve(router), uris)
+}
+
+#[tokio::test]
+async fn unread_session_lists_hold_no_more_than_the_budget() {
+    let _measuring = MEASURING.lock().await;
+    let (client, [list, search, _]) = session_list_server(LIST_BUDGET).await;
+
+    let (status, headers, body) = client.get(&list).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers.contains(&format!("content-length: {}", body.len())));
+    assert!(headers.contains("content-type: application/json"));
+    let listed: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(listed["sessions"].as_array().unwrap().len(), LISTED);
+
+    let baseline = start_peak();
+    // One connection: the server accepts only so many from one address.
+    let connection = client.connect_h2().await;
+    let mut unread = Vec::new();
+    for _ in 0..4 * SLOW_CLIENTS {
+        let response = client.send_h2(&connection, &list).await;
+        match response.status() {
+            StatusCode::OK => unread.push(response),
+            status => {
+                assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+                // Read, or the client gives up on a connection with many small
+                // unread frames.
+                let mut body = response.into_body();
+                while let Some(chunk) = body.data().await {
+                    chunk.unwrap();
+                }
+            }
+        }
+    }
+    assert!(
+        !unread.is_empty() && unread.len() * body.len() <= LIST_BUDGET,
+        "{} served",
+        unread.len()
+    );
+    let held = live().saturating_sub(baseline);
+    let peak = peak_above(baseline);
+    assert!(
+        held < LIST_BUDGET + SLACK,
+        "{held} bytes held, {peak} at the peak"
+    );
+    let refused = client.send_h2(&connection, &search).await;
+    assert_eq!(refused.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(refused.headers()[header::RETRY_AFTER], "60");
+
+    drop((unread, connection));
+    let served_again = async {
+        while client.get(&search).await.0 != StatusCode::OK {
+            sleep(Duration::from_millis(100)).await;
+        }
+    };
+    timeout(Duration::from_secs(30), served_again)
+        .await
+        .expect("reset streams return their share");
+}
+
+#[tokio::test]
+async fn every_session_query_is_charged_to_the_budget() {
+    let _measuring = MEASURING.lock().await;
+    let (client, uris) = session_list_server(1).await;
+
+    for uri in uris {
+        let (status, headers, _) = client.get(&uri).await;
+
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{uri}");
+        assert!(headers.contains("retry-after: 60"), "{headers}");
+    }
 }

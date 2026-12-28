@@ -23,7 +23,6 @@ use crate::{
         queries::{FramesResponse, GetStreamFramesQuery, GetStreamQuery, StreamResponse},
     },
     domain::{
-        DomainError,
         entities::Frame,
         ports::{EventPublisherGat, FrameStoreGat, StreamRepositoryGat},
         value_objects::{Priority, StreamId},
@@ -36,12 +35,10 @@ use crate::{
         extract::AuthorizedSession,
         headers,
         request_budget::Budgeted,
-        response_budget::{EncodeError, EncodedBody, SegmentWriter},
+        response_budget::{EncodedBody, RESPONSE_REFUSED, SegmentWriter},
         streaming::{StreamFormat, frame_page_response, write_frames},
     },
 };
-
-const RESPONSE_REFUSED: &str = "the responses being sent are at their byte limit";
 
 /// The delivery of generated frames is committed before they are encoded.
 const GENERATED_FRAMES_REFUSED: &str = "the responses being sent are at their byte limit; \
@@ -70,16 +67,7 @@ where
             writer.finish(written)
         })
         .await
-        .map_err(|error| match error {
-            EncodeError::Exhausted => {
-                let error = DomainError::ResourceExhausted(refused.to_string());
-                PjsError::Application(error.into())
-            }
-            EncodeError::Serialization(error) => {
-                tracing::error!(%error, "failed to encode the frames");
-                PjsError::HttpError("failed to encode the response".into())
-            }
-        })
+        .map_err(|error| error.into_pjs_error(refused))
 }
 
 /// A body the [`Json`] extractor would accept, not decoded yet.
