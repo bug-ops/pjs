@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `TicketStore` port for WebSocket upgrade tickets: the ticket router and layer accept a custom store, `WsTicketStore` stays the default (#905)
+- `TicketStore` port for WebSocket upgrade tickets: the ticket router and layer accept a custom store, `WsTicketStore` stays the default (#1074)
 - `SourceDocument::check_depth` in `pjson-rs-domain` (#1067)
 - CI tool versions and formal gates run locally through mise (`.config/mise`) (#1053)
 - `pjs-rest-server` demo binary and a public API semver check in CI (#1033)
@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- **Breaking:** `StreamRepositoryGat` requires `read_session`; get-session, health, stats and get-stream no longer copy the session (#1066)
+- **Breaking:** `StreamRepositoryGat` requires `read_session`; get-session, health, stats and get-stream no longer copy the session (#1074)
 - **Breaking:** one client (peer address) may hold a quarter of the request and response budgets, or a single body, before it is answered with `503`; `PjsAppState::with_client_budget_divisor` changes or removes the limit, as needed behind a proxy (#1069)
 - **Breaking:** session creation, `POST .../streams` and `generate-frames` answer `503` with `Retry-After` when the request bodies being received or not decoded yet reach 256 MiB (`PjsAppState::with_max_request_bytes`) (#1069)
 - **Breaking:** `generate-frames`, `frames`, `frames/stream`, the session list, search, `GET /pjs/sessions/{session_id}` and its `dictionary` answer `503` with `Retry-After` when the response bytes being sent reach 256 MiB (`PjsAppState::with_max_response_bytes`) (#1069)
@@ -59,7 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- A request dropped while waiting to encode large frames releases them on the blocking pool (#1064)
+- A request dropped while waiting to encode large frames releases them on the blocking pool (#1074)
 - HTTP error responses cut the `error` text to 512 bytes instead of quoting a rejected request in full (#1069)
 - A document replaced by a completed delivery counts against the repository byte limit until it is released (#1069)
 - Formal gate rejects a non-kernel axiom in the model or statements, including a macro-generated one behind `csimp` (#1067)
@@ -95,7 +95,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- The formal gate replays the model and statement modules in the Lean kernel and rejects unsafe or partial `csimp` candidates and stored rules that no safe theorem states (#1065)
+- The formal gate replays the model and statement modules in the Lean kernel and rejects unsafe or partial `csimp` candidates and stored rules that no safe theorem states (#1074)
 - CI and release Rust toolchains are installed only against a pinned manifest SHA-256 (#1033)
 
 ### CI
