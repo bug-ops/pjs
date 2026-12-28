@@ -3,8 +3,9 @@
 //! A browser asks the ticket route (behind the application's auth layer) for a
 //! ticket and offers it as the `pjs.ticket.<value>` subprotocol next to
 //! `pjs.v1`. [`WsTicketLayer`] redeems it in front of the upgrade route, so
-//! long-lived credentials stay in HTTP headers. Tickets live in process memory
-//! and are stored as SHA-256 digests only.
+//! long-lived credentials stay in HTTP headers. Tickets are kept by a
+//! [`TicketStore`], which sees SHA-256 digests only; [`WsTicketStore`] is the
+//! in-process one.
 
 use std::{
     collections::HashMap,
@@ -33,7 +34,12 @@ use tower::{Layer, Service, ServiceExt};
 use zeroize::Zeroizing;
 
 use crate::{
-    domain::principal::{AuthenticatedPrincipal, Principal},
+    domain::{
+        ports::ticket_store::{
+            TicketDigest, TicketInsertError, TicketStore, TicketStoreUnavailable, TicketTtl,
+        },
+        principal::{AuthenticatedPrincipal, Principal},
+    },
     infrastructure::http::auth::unauthorized_response,
 };
 
@@ -49,50 +55,10 @@ const MAX_PROTOCOL_BYTES: usize = 4 * 1024;
 
 const DEFAULT_CAPACITY: NonZeroUsize = NonZeroUsize::new(1024).unwrap();
 const DEFAULT_QUOTA: NonZeroU16 = NonZeroU16::new(8).unwrap();
-const MAX_TTL: Duration = Duration::from_secs(30);
 
-/// How long an issued ticket can be redeemed: 1 to 30 seconds, 30 by default.
-///
-/// # Examples
-///
-/// ```
-/// use pjson_rs::infrastructure::websocket::TicketTtl;
-///
-/// assert!(TicketTtl::new(std::time::Duration::from_secs(5)).is_ok());
-/// assert!(TicketTtl::new(std::time::Duration::from_secs(31)).is_err());
-/// ```
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TicketTtl(Duration);
-
-impl TicketTtl {
-    /// Creates a time-to-live.
-    ///
-    /// # Errors
-    ///
-    /// [`TicketTtlOutOfRange`] outside 1 to 30 seconds.
-    pub fn new(ttl: Duration) -> Result<Self, TicketTtlOutOfRange> {
-        if ttl < Duration::from_secs(1) || ttl > MAX_TTL {
-            return Err(TicketTtlOutOfRange);
-        }
-        Ok(Self(ttl))
-    }
-
-    /// The time-to-live as a plain duration.
-    pub fn as_duration(self) -> Duration {
-        self.0
-    }
-}
-
-impl Default for TicketTtl {
-    fn default() -> Self {
-        Self(MAX_TTL)
-    }
-}
-
-/// A [`TicketTtl`] outside 1 to 30 seconds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("ticket time-to-live must be between 1 and 30 seconds")]
-pub struct TicketTtlOutOfRange;
+/// Longest wait for one [`TicketStore`] call. The upgrade is not authenticated
+/// yet when it is redeemed, so a hung backend must not collect requests.
+const STORE_DEADLINE: Duration = Duration::from_secs(5);
 
 /// Most unredeemed tickets one authenticated owner may hold; 8 by default.
 ///
@@ -136,7 +102,7 @@ impl fmt::Debug for WsTicket {
     }
 }
 
-/// Result of [`WsTicketStore::issue`].
+/// A ticket a store has accepted.
 #[derive(Debug)]
 pub struct IssuedTicket {
     /// The secret ticket.
@@ -164,9 +130,20 @@ pub enum TicketIssueError {
     /// The system random number generator failed.
     #[error("random number generator failed")]
     Rng(#[source] getrandom::Error),
+    /// The ticket store failed.
+    #[error(transparent)]
+    Unavailable(TicketStoreUnavailable),
 }
 
-type TicketDigest = [u8; 32];
+impl From<TicketInsertError> for TicketIssueError {
+    fn from(error: TicketInsertError) -> Self {
+        match error {
+            TicketInsertError::QuotaExceeded { retry_after } => Self::QuotaExceeded { retry_after },
+            TicketInsertError::Full { retry_after } => Self::Full { retry_after },
+            TicketInsertError::Unavailable(source) => Self::Unavailable(source),
+        }
+    }
+}
 
 struct Entry {
     deadline: Instant,
@@ -216,11 +193,13 @@ impl Outstanding {
     }
 }
 
-/// Bounded, expiring, single-use tickets held in process memory.
+/// Bounded, expiring, single-use tickets held in process memory: the default
+/// [`TicketStore`].
 ///
 /// Share one store (in an [`Arc`]) between [`create_ws_ticket_router`] and
 /// [`WsTicketLayer`]. Tickets do not survive a restart and are not shared
-/// between processes: several instances need sticky routing.
+/// between processes: several instances need sticky routing, or a
+/// [`TicketStore`] over a shared backend.
 ///
 /// Expiry is measured on the monotonic clock, so wall-clock steps have no
 /// effect. Like any [`Instant`], it may not advance while the system is
@@ -302,50 +281,53 @@ impl WsTicketStore {
     }
 
     fn issue_at(&self, owner: &Principal, now: Instant) -> Result<IssuedTicket, TicketIssueError> {
-        let mut random = Zeroizing::new([0u8; TICKET_BYTES]);
-        getrandom::fill(random.as_mut()).map_err(TicketIssueError::Rng)?;
-        let ticket = WsTicket(Zeroizing::new(URL_SAFE_NO_PAD.encode(random.as_ref())));
-        let digest = digest(ticket.expose());
+        let (ticket, digest) = generate()?;
+        let expires_in = self.insert_at(digest, owner.clone(), now)?;
+        Ok(IssuedTicket { ticket, expires_in })
+    }
 
+    fn insert_at(
+        &self,
+        digest: TicketDigest,
+        owner: Principal,
+        now: Instant,
+    ) -> Result<TicketTtl, TicketInsertError> {
         let mut outstanding = self.outstanding.lock();
         outstanding.purge_expired(now);
-        if let Principal::Authenticated(name) = owner
+        // A repeated digest replaces its entry, so the limits apply only to what
+        // it adds. The old entry stays until the insert is accepted.
+        let replaced = outstanding.tickets.get(&digest).map(|entry| &entry.owner);
+        let adds_entry = replaced.is_none();
+        let adds_to_owner = replaced != Some(&owner);
+        if adds_to_owner
+            && let Principal::Authenticated(name) = &owner
             && outstanding
                 .per_owner
                 .get(name)
                 .is_some_and(|&count| count >= self.quota.0.get())
         {
-            let retry_after = outstanding.next_expiry(now, |entry| entry.owner == *owner);
-            return Err(TicketIssueError::QuotaExceeded { retry_after });
+            let retry_after = outstanding.next_expiry(now, |entry| entry.owner == owner);
+            return Err(TicketInsertError::QuotaExceeded { retry_after });
         }
-        if outstanding.tickets.len() >= self.capacity.get() {
+        if adds_entry && outstanding.tickets.len() >= self.capacity.get() {
             let retry_after = outstanding.next_expiry(now, |_| true);
-            return Err(TicketIssueError::Full { retry_after });
+            return Err(TicketInsertError::Full { retry_after });
         }
-        if let Principal::Authenticated(name) = owner {
+        if let Principal::Authenticated(name) = &owner {
             let count = outstanding.per_owner.entry(name.clone()).or_insert(0);
             *count = count.saturating_add(1);
         }
-        outstanding.tickets.insert(
-            digest,
-            Entry {
-                deadline: now.checked_add(self.ttl.0).unwrap_or(now),
-                owner: owner.clone(),
-            },
-        );
-        Ok(IssuedTicket {
-            ticket,
-            expires_in: self.ttl,
-        })
+        let entry = Entry {
+            deadline: now.checked_add(self.ttl.as_duration()).unwrap_or(now),
+            owner,
+        };
+        if let Some(replaced) = outstanding.tickets.insert(digest, entry) {
+            outstanding.release(&replaced.owner);
+        }
+        Ok(self.ttl)
     }
 
-    /// Consumes `ticket`: the owner on the first redemption before expiry.
-    fn redeem(&self, ticket: &str) -> Option<Principal> {
-        self.redeem_at(ticket, Instant::now())
-    }
-
-    fn redeem_at(&self, ticket: &str, now: Instant) -> Option<Principal> {
-        let digest = digest(ticket);
+    fn consume_at(&self, digest: TicketDigest, now: Instant) -> Option<Principal> {
         let mut outstanding = self.outstanding.lock();
         let entry = outstanding.tickets.remove(&digest)?;
         outstanding.release(&entry.owner);
@@ -353,8 +335,42 @@ impl WsTicketStore {
     }
 }
 
+impl TicketStore for WsTicketStore {
+    async fn insert(
+        &self,
+        digest: TicketDigest,
+        owner: Principal,
+    ) -> Result<TicketTtl, TicketInsertError> {
+        self.insert_at(digest, owner, Instant::now())
+    }
+
+    async fn consume(
+        &self,
+        digest: TicketDigest,
+    ) -> Result<Option<Principal>, TicketStoreUnavailable> {
+        Ok(self.consume_at(digest, Instant::now()))
+    }
+}
+
 fn digest(ticket: &str) -> TicketDigest {
-    Sha256::digest(ticket.as_bytes()).into()
+    TicketDigest::from_sha256(Sha256::digest(ticket.as_bytes()).into())
+}
+
+fn generate() -> Result<(WsTicket, TicketDigest), TicketIssueError> {
+    let mut random = Zeroizing::new([0u8; TICKET_BYTES]);
+    getrandom::fill(random.as_mut()).map_err(TicketIssueError::Rng)?;
+    let ticket = WsTicket(Zeroizing::new(URL_SAFE_NO_PAD.encode(random.as_ref())));
+    let digest = digest(ticket.expose());
+    Ok((ticket, digest))
+}
+
+/// Gives up on a store call after [`STORE_DEADLINE`].
+async fn within_deadline<T, E: From<TicketStoreUnavailable>>(
+    call: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    tokio::time::timeout(STORE_DEADLINE, call)
+        .await
+        .unwrap_or_else(|elapsed| Err(TicketStoreUnavailable::new(elapsed).into()))
 }
 
 /// Router for `POST /pjs/ws/tickets`, answering
@@ -364,7 +380,8 @@ fn digest(ticket: &str) -> TicketDigest {
 /// auth and rate-limit layers; mounted bare, anyone can obtain tickets. The
 /// ticket carries the [`Principal`] the auth layer put into the request.
 /// An authenticated caller over its quota gets `429`, a full store `503`, both
-/// with `Retry-After`.
+/// with `Retry-After`; a store that fails or takes over 5 s gets `503` without
+/// it.
 ///
 /// # Examples
 ///
@@ -388,18 +405,27 @@ fn digest(ticket: &str) -> TicketDigest {
 /// # let _: axum::Router = app;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
-pub fn create_ws_ticket_router(store: Arc<WsTicketStore>) -> Router {
+pub fn create_ws_ticket_router<T: TicketStore + 'static>(store: Arc<T>) -> Router {
     Router::new()
-        .route("/pjs/ws/tickets", post(issue_ticket))
+        .route("/pjs/ws/tickets", post(issue_ticket::<T>))
         .with_state(store)
 }
 
-async fn issue_ticket(
-    State(store): State<Arc<WsTicketStore>>,
+async fn issue_into<T: TicketStore>(
+    store: &T,
+    owner: Principal,
+) -> Result<IssuedTicket, TicketIssueError> {
+    let (ticket, digest) = generate()?;
+    let expires_in = within_deadline(store.insert(digest, owner)).await?;
+    Ok(IssuedTicket { ticket, expires_in })
+}
+
+async fn issue_ticket<T: TicketStore>(
+    State(store): State<Arc<T>>,
     principal: Option<Extension<Principal>>,
 ) -> Response {
     let owner = principal.map_or_default(|Extension(principal)| principal);
-    match store.issue(&owner) {
+    match issue_into(store.as_ref(), owner).await {
         Ok(issued) => (
             [(header::CACHE_CONTROL, "no-store")],
             Json(serde_json::json!({
@@ -424,6 +450,10 @@ fn issue_error_response(error: &TicketIssueError) -> Response {
             tracing::error!(error = %source, "Failed to generate a WebSocket ticket");
             (StatusCode::INTERNAL_SERVER_ERROR, None)
         }
+        TicketIssueError::Unavailable(source) => {
+            log_unavailable(source);
+            (StatusCode::SERVICE_UNAVAILABLE, None)
+        }
     };
     let body = Json(serde_json::json!({ "error": error.to_string() }));
     let mut response = (status, body).into_response();
@@ -435,6 +465,19 @@ fn issue_error_response(error: &TicketIssueError) -> Response {
             .insert(header::RETRY_AFTER, HeaderValue::from(seconds));
     }
     response
+}
+
+fn log_unavailable(error: &TicketStoreUnavailable) {
+    tracing::error!(
+        error = error as &dyn std::error::Error,
+        "WebSocket ticket store failed"
+    );
+}
+
+fn unavailable_response(error: &TicketStoreUnavailable) -> Response {
+    log_unavailable(error);
+    let body = Json(serde_json::json!({ "error": error.to_string() }));
+    (StatusCode::SERVICE_UNAVAILABLE, body).into_response()
 }
 
 /// Header-authentication stand-in of [`WsTicketLayer::tickets_only`]: answers
@@ -473,19 +516,29 @@ impl Service<Request<Body>> for RejectService {
 /// A request offering one `pjs.ticket.<value>` subprotocol is forwarded with the
 /// ticket owner's [`Principal`] in its extensions, once; an unknown, expired or
 /// used ticket gets `401`, as do two ticket entries or a subprotocol list over
-/// 8 entries or 4 KiB. The ticket is removed from the request before it is
+/// 8 entries or 4 KiB. If the store fails or takes over 5 s the answer is `503`
+/// and nothing is forwarded. The ticket is removed from the request before it is
 /// forwarded. A request without a ticket goes to the header-auth layer, or gets
 /// `401` with [`Self::tickets_only`].
-#[derive(Debug, Clone)]
-pub struct WsTicketLayer<L = RejectAll> {
-    store: Arc<WsTicketStore>,
+#[derive(Debug)]
+pub struct WsTicketLayer<L = RejectAll, T = WsTicketStore> {
+    store: Arc<T>,
     fallback: L,
 }
 
-impl WsTicketLayer {
+impl<L: Clone, T> Clone for WsTicketLayer<L, T> {
+    fn clone(&self) -> Self {
+        Self {
+            store: Arc::clone(&self.store),
+            fallback: self.fallback.clone(),
+        }
+    }
+}
+
+impl<T: TicketStore> WsTicketLayer<RejectAll, T> {
     /// Accepts tickets only, which suits browser clients; native clients that
     /// send headers are refused.
-    pub fn tickets_only(store: Arc<WsTicketStore>) -> Self {
+    pub fn tickets_only(store: Arc<T>) -> Self {
         Self {
             store,
             fallback: RejectAll,
@@ -493,10 +546,10 @@ impl WsTicketLayer {
     }
 }
 
-impl<L> WsTicketLayer<L> {
+impl<L, T: TicketStore> WsTicketLayer<L, T> {
     /// Accepts a ticket or, for requests without one, whatever `layer` accepts,
     /// so one route serves browser and native clients.
-    pub fn with_header_auth(store: Arc<WsTicketStore>, layer: L) -> Self {
+    pub fn with_header_auth(store: Arc<T>, layer: L) -> Self {
         Self {
             store,
             fallback: layer,
@@ -504,8 +557,8 @@ impl<L> WsTicketLayer<L> {
     }
 }
 
-impl<S: Clone, L: Layer<S>> Layer<S> for WsTicketLayer<L> {
-    type Service = WsTicketService<S, L::Service>;
+impl<S: Clone, L: Layer<S>, T> Layer<S> for WsTicketLayer<L, T> {
+    type Service = WsTicketService<S, L::Service, T>;
 
     fn layer(&self, inner: S) -> Self::Service {
         WsTicketService {
@@ -517,11 +570,21 @@ impl<S: Clone, L: Layer<S>> Layer<S> for WsTicketLayer<L> {
 }
 
 /// Service produced by [`WsTicketLayer`].
-#[derive(Debug, Clone)]
-pub struct WsTicketService<S, F> {
-    store: Arc<WsTicketStore>,
+#[derive(Debug)]
+pub struct WsTicketService<S, F, T = WsTicketStore> {
+    store: Arc<T>,
     inner: S,
     fallback: F,
+}
+
+impl<S: Clone, F: Clone, T> Clone for WsTicketService<S, F, T> {
+    fn clone(&self) -> Self {
+        Self {
+            store: Arc::clone(&self.store),
+            inner: self.inner.clone(),
+            fallback: self.fallback.clone(),
+        }
+    }
 }
 
 /// What the subprotocol list of an upgrade request offers.
@@ -578,8 +641,9 @@ fn strip_ticket(headers: &mut HeaderMap, others: &str) {
     headers.insert(header::SEC_WEBSOCKET_PROTOCOL, others);
 }
 
-impl<S, F> Service<Request<Body>> for WsTicketService<S, F>
+impl<S, F, T> Service<Request<Body>> for WsTicketService<S, F, T>
 where
+    T: TicketStore + 'static,
     S: Service<Request<Body>, Response = Response, Error = Infallible> + Clone + Send + 'static,
     S::Future: Send,
     F: Service<Request<Body>, Response = Response, Error = Infallible> + Clone + Send + 'static,
@@ -597,14 +661,22 @@ where
     fn call(&mut self, mut request: Request<Body>) -> Self::Future {
         match offer(request.headers()) {
             Offer::NoTicket => Box::pin(self.fallback.clone().oneshot(request)),
-            Offer::Ticket { ticket, others } => match self.store.redeem(&ticket) {
-                Some(owner) => {
-                    strip_ticket(request.headers_mut(), &others);
-                    request.extensions_mut().insert(owner);
-                    Box::pin(self.inner.clone().oneshot(request))
-                }
-                None => Box::pin(std::future::ready(Ok(unauthorized_response()))),
-            },
+            Offer::Ticket { ticket, others } => {
+                let digest = digest(&ticket);
+                let store = Arc::clone(&self.store);
+                let inner = self.inner.clone();
+                Box::pin(async move {
+                    match within_deadline(store.consume(digest)).await {
+                        Ok(Some(owner)) => {
+                            strip_ticket(request.headers_mut(), &others);
+                            request.extensions_mut().insert(owner);
+                            inner.oneshot(request).await
+                        }
+                        Ok(None) => Ok(unauthorized_response()),
+                        Err(error) => Ok(unavailable_response(&error)),
+                    }
+                })
+            }
             Offer::Invalid => Box::pin(std::future::ready(Ok(unauthorized_response()))),
         }
     }
@@ -617,6 +689,10 @@ mod tests {
 
     fn at(base: Instant, millis: u64) -> Instant {
         base + Duration::from_millis(millis)
+    }
+
+    fn redeem_at(store: &WsTicketStore, ticket: &str, now: Instant) -> Option<Principal> {
+        store.consume_at(digest(ticket), now)
     }
 
     fn user(name: &str) -> Principal {
@@ -639,8 +715,11 @@ mod tests {
     fn test_ticket_is_single_use_and_returns_its_owner() {
         let (store, t0) = store(4, 2);
         let issued = store.issue_at(&user("a"), t0).unwrap();
-        assert_eq!(store.redeem_at(issued.ticket.expose(), t0), Some(user("a")));
-        assert_eq!(store.redeem_at(issued.ticket.expose(), t0), None);
+        assert_eq!(
+            redeem_at(&store, issued.ticket.expose(), t0),
+            Some(user("a"))
+        );
+        assert_eq!(redeem_at(&store, issued.ticket.expose(), t0), None);
     }
 
     #[test]
@@ -648,12 +727,11 @@ mod tests {
         let (store, t0) = store(4, 2);
         let early = store.issue_at(&Principal::Anonymous, t0).unwrap();
         let late = store.issue_at(&Principal::Anonymous, t0).unwrap();
-        assert!(
-            store
-                .redeem_at(early.ticket.expose(), at(t0, 9_999))
-                .is_some()
+        assert!(redeem_at(&store, early.ticket.expose(), at(t0, 9_999)).is_some());
+        assert_eq!(
+            redeem_at(&store, late.ticket.expose(), at(t0, 10_000)),
+            None
         );
-        assert_eq!(store.redeem_at(late.ticket.expose(), at(t0, 10_000)), None);
     }
 
     #[test]
@@ -667,7 +745,7 @@ mod tests {
         }
         assert!(now.checked_add(Duration::from_secs(10)).is_none());
         let issued = store.issue_at(&Principal::Anonymous, now).unwrap();
-        assert_eq!(store.redeem_at(issued.ticket.expose(), now), None);
+        assert_eq!(redeem_at(&store, issued.ticket.expose(), now), None);
     }
 
     #[test]
@@ -678,11 +756,7 @@ mod tests {
             store.issue_at(&Principal::Anonymous, at(t0, 4_000)),
             Err(TicketIssueError::Full { retry_after }) if retry_after == Duration::from_secs(6)
         ));
-        assert!(
-            store
-                .redeem_at(first.ticket.expose(), at(t0, 4_000))
-                .is_some()
-        );
+        assert!(redeem_at(&store, first.ticket.expose(), at(t0, 4_000)).is_some());
         store
             .issue_at(&Principal::Anonymous, at(t0, 4_000))
             .unwrap();
@@ -710,11 +784,38 @@ mod tests {
         let (store, t0) = store(8, 2);
         let redeemed = store.issue_at(&user("a"), t0).unwrap();
         store.issue_at(&user("b"), t0).unwrap();
-        store.redeem_at(redeemed.ticket.expose(), t0).unwrap();
+        redeem_at(&store, redeemed.ticket.expose(), t0).unwrap();
         store
             .issue_at(&Principal::Anonymous, at(t0, 10_000))
             .unwrap();
         assert!(store.outstanding.lock().per_owner.is_empty());
+    }
+
+    #[test]
+    fn test_repeated_insert_of_one_digest_counts_once() {
+        let (store, t0) = store(8, 2);
+        let digest = digest("repeated");
+        store.insert_at(digest, user("a"), t0).unwrap();
+        store.insert_at(digest, user("a"), t0).unwrap();
+        store.issue_at(&user("a"), t0).unwrap();
+        store.insert_at(digest, user("b"), t0).unwrap();
+        store.issue_at(&user("a"), t0).unwrap();
+        store
+            .issue_at(&Principal::Anonymous, at(t0, 10_000))
+            .unwrap();
+        assert!(store.outstanding.lock().per_owner.is_empty());
+    }
+
+    #[test]
+    fn test_repeated_insert_is_not_refused_at_the_quota_or_capacity_limit() {
+        for owner in [user("a"), Principal::Anonymous] {
+            let (store, t0) = store(1, 1);
+            let digest = digest("repeated");
+            store.insert_at(digest, owner.clone(), t0).unwrap();
+            store.insert_at(digest, owner.clone(), t0).unwrap();
+            assert!(store.issue_at(&owner, t0).is_err());
+            assert_eq!(store.consume_at(digest, t0), Some(owner));
+        }
     }
 
     #[test]
@@ -753,5 +854,157 @@ mod tests {
         assert_eq!(ticket.as_str(), "secret");
         strip_ticket(&mut request, &others);
         assert_eq!(request[header::SEC_WEBSOCKET_PROTOCOL], "pjs.v1");
+    }
+
+    struct Offline;
+
+    impl TicketStore for Offline {
+        async fn insert(
+            &self,
+            _digest: TicketDigest,
+            _owner: Principal,
+        ) -> Result<TicketTtl, TicketInsertError> {
+            Err(TicketStoreUnavailable::new("secret backend detail").into())
+        }
+
+        async fn consume(
+            &self,
+            _digest: TicketDigest,
+        ) -> Result<Option<Principal>, TicketStoreUnavailable> {
+            Err(TicketStoreUnavailable::new("secret backend detail"))
+        }
+    }
+
+    /// An adapter other than [`WsTicketStore`] over state several instances share.
+    struct Shared(Arc<WsTicketStore>);
+
+    impl TicketStore for Shared {
+        async fn insert(
+            &self,
+            digest: TicketDigest,
+            owner: Principal,
+        ) -> Result<TicketTtl, TicketInsertError> {
+            self.0.insert(digest, owner).await
+        }
+
+        async fn consume(
+            &self,
+            digest: TicketDigest,
+        ) -> Result<Option<Principal>, TicketStoreUnavailable> {
+            self.0.consume(digest).await
+        }
+    }
+
+    fn upgrade_with(ticket: &str) -> Request<Body> {
+        Request::get("/ws")
+            .header(
+                header::SEC_WEBSOCKET_PROTOCOL,
+                format!("pjs.v1, {TICKET_PREFIX}{ticket}"),
+            )
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    /// Answers `200` with the principal the ticket layer attached.
+    async fn echo_owner(request: Request<Body>) -> Result<Response, Infallible> {
+        let owner = request.extensions().get::<Principal>().cloned();
+        Ok(Json(owner).into_response())
+    }
+
+    async fn body(response: Response) -> serde_json::Value {
+        let bytes = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_shared_store_redeems_on_another_instance_exactly_once() {
+        let state = WsTicketStore::new(
+            DEFAULT_CAPACITY,
+            TicketTtl::new(Duration::from_secs(5)).unwrap(),
+            TicketQuota::default(),
+        );
+        let state = Arc::new(state.unwrap());
+        let issuer = create_ws_ticket_router(Arc::new(Shared(Arc::clone(&state))))
+            .layer(Extension(user("a")));
+        let redeemer = WsTicketLayer::tickets_only(Arc::new(Shared(state)))
+            .layer(tower::service_fn(echo_owner));
+
+        let request = Request::post("/pjs/ws/tickets")
+            .body(Body::empty())
+            .unwrap();
+        let issued = body(issuer.oneshot(request).await.unwrap()).await;
+        assert_eq!(issued["expires_in_seconds"], 5);
+        let ticket = issued["ticket"].as_str().unwrap();
+
+        let first = redeemer
+            .clone()
+            .oneshot(upgrade_with(ticket))
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(body(first).await, serde_json::to_value(user("a")).unwrap());
+        let second = redeemer.oneshot(upgrade_with(ticket)).await.unwrap();
+        assert_eq!(second.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    /// A backend that never answers.
+    struct Stalled;
+
+    impl TicketStore for Stalled {
+        async fn insert(
+            &self,
+            _digest: TicketDigest,
+            _owner: Principal,
+        ) -> Result<TicketTtl, TicketInsertError> {
+            std::future::pending().await
+        }
+
+        async fn consume(
+            &self,
+            _digest: TicketDigest,
+        ) -> Result<Option<Principal>, TicketStoreUnavailable> {
+            std::future::pending().await
+        }
+    }
+
+    /// Both routes over `store` answer `503` without `Retry-After`, although the
+    /// header layer behind the ticket layer would let everything through.
+    async fn assert_both_routes_unavailable<T: TicketStore + 'static>(store: Arc<T>) {
+        let issuer = create_ws_ticket_router(Arc::clone(&store));
+        let redeemer = WsTicketLayer::with_header_auth(store, tower::layer::util::Identity::new())
+            .layer(tower::service_fn(echo_owner));
+        let request = Request::post("/pjs/ws/tickets")
+            .body(Body::empty())
+            .unwrap();
+
+        let responses = [
+            issuer.oneshot(request).await.unwrap(),
+            redeemer.oneshot(upgrade_with("x")).await.unwrap(),
+        ];
+        for response in responses {
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(!response.headers().contains_key(header::RETRY_AFTER));
+            assert_eq!(
+                body(response).await,
+                serde_json::json!({ "error": "ticket store is unavailable" })
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn test_failing_store_refuses_issuance_and_upgrade_without_fallback() {
+        assert_both_routes_unavailable(Arc::new(Offline)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn test_stalled_store_is_abandoned_and_refused() {
+        tokio::time::timeout(
+            Duration::from_secs(60),
+            assert_both_routes_unavailable(Arc::new(Stalled)),
+        )
+        .await
+        .expect("a stalled store call is not bounded");
     }
 }

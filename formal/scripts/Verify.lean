@@ -1,8 +1,9 @@
 /-
 The trusted half of the L2 gate and of the L3 axiom check. It imports only modules built from a
 source tree that holds no proofs, and receives the proofs as an NDJSON export: text, parsed by safe
-Lean code, whose constants are replayed in the kernel on top of the trusted ones. A name that a
-trusted module declares is never taken from the export.
+Lean code, whose constants are replayed in the kernel on top of the trusted ones. The trusted ones
+are replayed too: code in their modules can add a declaration that the kernel has not seen. A name
+that a trusted module declares is never taken from the export.
 
 The verdict is only as isolated as the process that runs this: it counts in a job that has never
 built or elaborated a proof module. Run locally after the build, it contains nothing.
@@ -19,11 +20,14 @@ Usage: lean --run Verify.lean REQUEST, with LEAN_PATH unset. REQUEST holds one `
                  also of every constant of the export
   overrides ROOT reject implemented_by and extern on every declaration of the trusted modules
                  under ROOT: the compiled oracle would not run what the proofs are about; and
-                 check the axioms of these declarations, since csimp on an axiom does the same
+                 check the axioms of these declarations, since csimp on an axiom does the same. The
+                 replay skips unsafe and partial constants, so also reject such a declaration that
+                 states `@f = @g`, and a stored csimp rule that no safe theorem states
   allow-override NAME   except this declaration
 Prints `{"name": …, "axioms": […]}` for each theorem and witness. Exit codes: 0 passed, 1 failed.
 -/
 import LeanExport.Parse
+import Lean.Compiler.CSimpAttr
 import Lean.Compiler.ExternAttr
 import Lean.Compiler.ImplementedByAttr
 import Lean.Data.Json
@@ -78,6 +82,35 @@ def loadTrusted (r : Request) : IO Environment := do
         throw <| .userError s!"{dir} shadows the toolchain module root {root}"
   searchPathRef.set ([sysroot / "lib" / "lean"] ++ r.own.toList ++ r.path.toList)
   importModules (r.imports.map ({ module := · })) {}
+
+/-- The modules of `base` that were built from the trusted tree. -/
+def ownModules (base : Environment) (r : Request) : IO NameSet := do
+  let mut own : NameSet := {}
+  for module in base.header.moduleNames do
+    if ← r.own.anyM (modToFilePath · module "olean" |>.pathExists) then
+      own := own.insert module
+  return own
+
+/-- The kernel environment of the trusted modules, checked here instead of taken from their `.olean`
+files. The dependencies are loaded as built; the constants of the trusted modules are replayed on top
+of them. The replay skips unsafe and partial constants, which no safe one can use. -/
+def replayTrusted (base : Environment) (r : Request) : IO Kernel.Environment := do
+  let own ← ownModules base r
+  -- A module that is not recognised here would be trusted as built.
+  for module in r.imports do
+    unless own.contains module do throw <| .userError s!"{module} is not in the trusted build"
+  let mut dependencies : NameSet := {}
+  let mut constants : Std.HashMap Name ConstantInfo := {}
+  for module in base.header.moduleNames, data in base.header.moduleData do
+    unless own.contains module do continue
+    for dependency in data.imports do
+      unless own.contains dependency.module do
+        dependencies := dependencies.insert dependency.module
+    for name in data.constNames do
+      if let some info := base.toKernelEnv.find? name then constants := constants.insert name info
+  let env ← importModules (dependencies.toArray.map ({ module := · })) {}
+  try env.toKernelEnv.replay constants
+  catch e => throw <| .userError s!"kernel replay of the trusted modules failed: {e}"
 
 /-- Parses the export and rejects every input that the parser could silently read only in part. -/
 def readExport (file : System.FilePath) : IO LeanExport.ExportedEnv := do
@@ -146,12 +179,13 @@ def requireKernelAxioms (env : Kernel.Environment) (declarations : Array Name) :
         throw <| .userError s!"{privateToUserName decl} depends on {ax}"
 
 /-- For the constants of the export this is best effort: the build job chose what to export, and
-replay (so the scan) skips unsafe and partial ones. -/
+replay (so the scan) skips unsafe and partial ones. The trusted declarations are walked as built,
+which includes those. -/
 def scan (base : Environment) (env : Kernel.Environment) (added : List Name) (r : Request) :
     IO Unit := do
   if r.scan.isEmpty then return
-  requireKernelAxioms env
-    (added.toArray.filter (env.find? · |>.isSome) ++ declarationsUnder base r.scan)
+  requireKernelAxioms env (added.toArray.filter (env.find? · |>.isSome))
+  requireKernelAxioms base.toKernelEnv (declarationsUnder base r.scan)
 
 /-- The one override the compiler adds by itself: `T.ctorIdx` of an inductive `T` reads the tag of
 the object, unless `T` has exactly one constructor. Definition and implementation are both compared,
@@ -180,6 +214,36 @@ def overrideOf (env : Environment) (name : Name) : Option String :=
     | some impl => if isCtorIdxImpl env name impl then none else some "implemented_by"
     | none => none
 
+/-- Whether a kernel checked proof can stand behind a `csimp` rule: its theorem is neither unsafe
+nor partial and states the replacement that the rule makes. -/
+def isProvenCSimp (env : Kernel.Environment) (rule : Compiler.CSimp.Entry) : Bool :=
+  match env.find? rule.thmName with
+  | none => false
+  | some info => match info.type.eq? with
+    | some (_, .const source us, .const target vs) => !info.isUnsafe && !info.isPartial
+      && source == rule.fromDeclName && target == rule.toDeclName && us == vs
+    | _ => false
+
+/-- Reads the rules from the modules under `roots`: code can add one without the attribute, which
+is what would have compared the rule with the type of its theorem. -/
+def checkCSimp (base : Environment) (roots : Array Name) : IO Unit := do
+  for h : idx in [:base.header.moduleNames.size] do
+    unless roots.contains base.header.moduleNames[idx].getRoot do continue
+    for entry in Compiler.CSimp.ext.ext.getModuleEntries base idx do
+      let rule := match entry with
+        | .global rule => rule
+        | .scoped _ rule => rule
+      unless isProvenCSimp base.toKernelEnv rule do
+        throw <| .userError
+          s!"{privateToUserName rule.thmName} is a csimp rule without a kernel checked theorem"
+
+/-- Whether `info` states `@f = @g`, which `csimp` accepts, and the replay does not check it. A
+`local csimp` rule is not stored, so such a declaration is rejected whether a rule names it or not. -/
+def isUncheckedReplacement (info : ConstantInfo) : Bool :=
+  (info.isUnsafe || info.isPartial) && match info.type.eq? with
+    | some (_, .const .., .const ..) => true
+    | _ => false
+
 def checkOverrides (base : Environment) (r : Request) : IO Unit := do
   let declarations := declarationsUnder base r.overrides
   for name in declarations do
@@ -187,6 +251,10 @@ def checkOverrides (base : Environment) (r : Request) : IO Unit := do
     let user := privateToUserName name
     unless r.allowedOverrides.contains user do
       throw <| .userError s!"{user} uses {attr} without an exception in trace.yaml"
+  checkCSimp base r.overrides
+  for name in declarations do
+    if (base.toKernelEnv.find? name).any isUncheckedReplacement then
+      throw <| .userError s!"{privateToUserName name} is an unchecked replacement: unsafe or partial"
   -- No traced theorem need reach an axiom that csimp swaps into the compiled oracle (#1059).
   requireKernelAxioms base.toKernelEnv declarations
 
@@ -195,9 +263,10 @@ def main (args : List String) : IO Unit := do
   let r ← (← IO.FS.lines file).foldlM Request.add {}
   let base ← loadTrusted r
   checkOverrides base r
+  let checked ← replayTrusted base r
   let exported ← readExport r.exportFile
   let added := exported.constMap.toList.filter fun (name, _) => (base.find? name).isNone
-  let env ← try base.toKernelEnv.replay (.ofList added)
+  let env ← try checked.replay (.ofList added)
     catch e => throw <| .userError s!"kernel replay of the export failed: {e}"
   for (prop, theoremName) in r.statements do
     checkStatement base env exported r prop theoremName

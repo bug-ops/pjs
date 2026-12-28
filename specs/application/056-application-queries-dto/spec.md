@@ -63,7 +63,7 @@ Code: `application/queries/mod.rs`.
 `QueryHandlerGat<TQuery>` shall mirror `CommandHandlerGat` (`type Response` and `fn handle(&self, query: TQuery) -> impl Future<Output = ApplicationResult<Self::Response>> + Send;`, no `HandleFuture`, #806). `SessionQueryHandler<R>` handles session queries, `StreamQueryHandler<R, F>` handles stream and frame queries, `SystemQueryHandler<R>` handles `GetSystemStatsQuery` (`with_start_time` injects the uptime origin).
 
 ### FR-003 Single-session queries
-`GetSessionQuery`, `GetSessionHealthQuery`, `GetSessionStatsQuery` shall call `find_session` and return `ApplicationError::NotFound("Session {id} not found")` when absent. `SessionResponse` carries a `SessionSummary` (FR-012) and the ids of the streams the session retains, in no particular order. Stats response carries `SessionStats`, stream count, active stream count, timestamps and `duration_ms`. Health response is `StreamSession::health_check()`.
+`GetSessionQuery`, `GetSessionHealthQuery`, `GetSessionStatsQuery` shall call `read_session`, so that they copy only what they answer with and never the session (#1066), and return `ApplicationError::NotFound("Session {id} not found")` when absent. `SessionResponse` carries a `SessionSummary` (FR-012) and the ids of the streams the session retains, in no particular order. Stats response carries `SessionStats`, stream count, active stream count, timestamps and `duration_ms`. Health response is `StreamSession::health_check()`.
 
 ### FR-003a Ownership
 
@@ -78,7 +78,7 @@ The handler shall clamp `limit` to `1..=100` (default 100) and `offset` to at mo
 Code: `query_handlers.rs`.
 
 ### FR-006 Stream queries
-`GetStreamQuery` shall read the stream from the owning session (`find_session` then `session.stream(id)`) and answer with its `StreamSummary` (FR-012), returning `NotFound` for a missing session or stream.
+`GetStreamQuery` shall read the stream from the owning session (`read_session` over `session.stream(id)`, copying only the summary, #1066) and answer with its `StreamSummary` (FR-012), returning `NotFound` for a missing session or stream.
 
 ### FR-007 GetStreamFrames
 The handler shall verify the stream with `stream_exists` (on `false`, `session_exists` picks the "Session not found" or "Stream not found" `NotFound`), cap `limit` to `MAX_FRAMES_PAGE_SIZE` (1002; `None` becomes the cap), convert `priority_filter` via `Priority::try_from` (0 becomes a `Domain` error), and call `FrameStoreGat::get_frames`. `FramesResponse.total_count` is `FrameStorePage::total_matching`. `since_sequence` is exclusive. An evicted stream is `NotFound`.

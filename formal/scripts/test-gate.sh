@@ -277,6 +277,50 @@ plant 'def Pjs.Model.planted : Nat := 0' \
   'macro "plant_csimp " n:ident : command => `(attribute [csimp] $n)' \
   'plant_csimp Pjs.Model.plantedEq'
 rejects "Pjs.Model.plantedEq depends on Pjs.Model.plantedEq"
+
+# import_into_model MODULE...: imports at the top of the planted model module.
+import_into_model() {
+  { printf 'import %s\n' "$@" && cat "$pr/Pjs/Model/Json.lean"; } >"$work/Json.lean"
+  mv "$work/Json.lean" "$pr/Pjs/Model/Json.lean"
+}
+
+values=('def Pjs.Model.planted : Nat := 0' 'def Pjs.Model.plantedImpl : Nat := 1')
+rule='@Pjs.Model.planted = @Pjs.Model.plantedImpl'
+# A theorem added without the kernel has no axiom: only the replay of the model sees it (#1065).
+# The option is spelled so that the textual scan misses it.
+plant "${values[@]}" \
+  'open Lean in' \
+  'run_cmd Elab.Command.liftCoreM do' \
+  '  withOptions (·.setBool (`debug ++ `skipKernelTC) true) do' \
+  '    addDecl <| .thmDecl' \
+  '      { name := `Pjs.Model.plantedEq, levelParams := [], value := .const ``True.intro []' \
+  '        type := mkApp3 (.const ``Eq [1]) (.const ``Nat [])' \
+  '          (.const `Pjs.Model.planted []) (.const `Pjs.Model.plantedImpl []) }' \
+  'attribute [csimp] Pjs.Model.plantedEq'
+import_into_model Lean.Elab.Command
+rejects "kernel replay of the trusted modules failed"
+# The replay skips unsafe constants, so csimp on one needs no option at all.
+plant "${values[@]}" \
+  "unsafe def Pjs.Model.plantedEq : $rule := Pjs.Model.plantedEq" \
+  'attribute [csimp] Pjs.Model.plantedEq'
+rejects "Pjs.Model.plantedEq is a csimp rule without a kernel checked theorem"
+# A local rule is not stored in the .olean, so only the declaration that it names is left to see.
+plant "${values[@]}" \
+  "unsafe def Pjs.Model.plantedEq : $rule := Pjs.Model.plantedEq" \
+  'attribute [local csimp] Pjs.Model.plantedEq'
+rejects "Pjs.Model.plantedEq is an unchecked replacement"
+# A rule added without the attribute may name a theorem that states something else.
+plant "${values[@]}" \
+  'open Lean in' \
+  'run_cmd Elab.Command.liftCoreM do' \
+  '  Compiler.CSimp.ext.add' \
+  '    { fromDeclName := `Pjs.Model.planted, toDeclName := `Pjs.Model.plantedImpl, thmName := ``Nat.add_comm } .global'
+import_into_model Lean.Compiler.CSimpAttr Lean.Elab.Command
+rejects "Nat.add_comm is a csimp rule without a kernel checked theorem"
+plant 'def Pjs.Model.planted : Nat := 0' 'def Pjs.Model.plantedImpl : Nat := 0' \
+  "theorem Pjs.Model.plantedEq : $rule := rfl" \
+  'attribute [csimp] Pjs.Model.plantedEq'
+accepts "a csimp rule that a theorem proves"
 verify_args=()
 
 echo "test-gate: passed"

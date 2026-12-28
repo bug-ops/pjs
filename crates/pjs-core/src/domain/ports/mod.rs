@@ -9,9 +9,16 @@
 pub mod dictionary_store;
 pub mod gat;
 pub mod repositories;
+pub mod ticket_store;
 
 // Dictionary store port
 pub use dictionary_store::{DictionaryFuture, DictionaryStore, NoopDictionaryStore};
+
+// Ticket store port
+pub use ticket_store::{
+    TicketDigest, TicketInsertError, TicketStore, TicketStoreUnavailable, TicketTtl,
+    TicketTtlOutOfRange,
+};
 
 // GAT traits (canonical interfaces)
 pub use gat::{EventPublisherGat, FrameStoreGat, FrameStorePage, StreamRepositoryGat};

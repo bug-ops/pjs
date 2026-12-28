@@ -59,6 +59,13 @@ impl StreamRepositoryGat for ScriptedRepository {
     async fn session_stream_ids(&self, id: SessionId) -> DomainResult<Vec<StreamId>> {
         self.inner.session_stream_ids(id).await
     }
+    async fn read_session<T: Send>(
+        &self,
+        id: SessionId,
+        read: impl FnOnce(&StreamSession) -> T + Send,
+    ) -> DomainResult<Option<T>> {
+        self.inner.read_session(id, read).await
+    }
     async fn save_session(&self, session: StreamSession) -> DomainResult<()> {
         self.inner.save_session(session).await
     }

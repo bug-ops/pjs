@@ -128,6 +128,7 @@ Events leave the application layer only through `EventPublisherGat::publish_batc
 | `StreamRepositoryGat` | aggregate (`StreamSession`); includes `*_atomic` per-session read-modify-write methods (#457/#458, #472) | `domain/ports/gat.rs` |
 | `FrameStoreGat` | frame history per stream (production impl `InMemoryFrameStore`) | `domain/ports/gat.rs` |
 | `EventPublisherGat` | `DomainEvent` batches | `domain/ports/gat.rs` |
+| `TicketStore` | single-use WebSocket upgrade tickets; `impl Future + Send` with typed errors, `WsTicketStore` default | `domain/ports/ticket_store.rs` |
 | `DictionaryStore` | per-session zstd dictionary; **non-GAT** by design (`Pin<Box<dyn Future>>`), `NoopDictionaryStore` default | `domain/ports/dictionary_store.rs` |
 
 The unused stream-level store port was removed (#842); streams are reached only through the aggregate.

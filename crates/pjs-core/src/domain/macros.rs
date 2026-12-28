@@ -48,6 +48,8 @@
 ///         async fn method_name(&self, arg: Type, ...) -> ReturnType;
 ///         // or
 ///         async fn method_name(&mut self, arg: Type, ...) -> ReturnType;
+///         // or, with type parameters
+///         async fn method_name<T: Bound>(&self, arg: Type, ...) -> ReturnType;
 ///     }
 /// }
 /// ```
@@ -70,7 +72,9 @@ macro_rules! gat_port {
         $vis:vis trait $trait_name:ident {
             $(
                 $(#[$method_meta:meta])*
-                async fn $method:ident( $($args:tt)* ) -> $ret:ty;
+                async fn $method:ident
+                    $(<$($param:ident $(: $bound:path)?),+>)?
+                    ( $($args:tt)* ) -> $ret:ty;
             )*
         }
     ) => {
@@ -78,7 +82,7 @@ macro_rules! gat_port {
         $vis trait $trait_name: ::std::marker::Send + ::std::marker::Sync {
             $(
                 $(#[$method_meta])*
-                fn $method( $($args)* ) -> impl ::core::future::Future<
+                fn $method $(<$($param $(: $bound)?),+>)? ( $($args)* ) -> impl ::core::future::Future<
                     Output = $crate::domain::DomainResult<$ret>
                 > + ::core::marker::Send;
             )*

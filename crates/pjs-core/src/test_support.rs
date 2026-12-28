@@ -43,7 +43,6 @@ impl MockRepository {
     }
 
     /// How often a caller asked for a whole session.
-    #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
     pub(crate) fn full_reads(&self) -> usize {
         self.full_reads.load(std::sync::atomic::Ordering::SeqCst)
     }
@@ -79,6 +78,14 @@ impl StreamRepositoryGat for MockRepository {
             .get(&session_id)
             .map(|session| session.streams().iter().map(|(id, _)| id).collect())
             .unwrap_or_default())
+    }
+
+    async fn read_session<T: Send>(
+        &self,
+        session_id: SessionId,
+        read: impl FnOnce(&StreamSession) -> T + Send,
+    ) -> DomainResult<Option<T>> {
+        Ok(self.sessions.lock().get(&session_id).map(read))
     }
 
     async fn save_session(&self, session: StreamSession) -> DomainResult<()> {

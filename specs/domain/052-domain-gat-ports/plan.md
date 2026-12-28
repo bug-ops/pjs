@@ -35,6 +35,7 @@ flowchart LR
 - Atomic repository methods push the read-modify-write into the port so adapters can hold a per-key lock; the generic handler no longer does find-mutate-save (PR #472, #499).
 - Supporting types sit in `repositories.rs`; the trait definitions are all in `gat.rs` (re-exported through `ports/mod.rs`).
 - `DictionaryStore` is intentionally outside `gat` and uses boxed futures to avoid `async-trait`.
+- `TicketStore` ([[081-websocket-upgrade-auth-subprotocol/spec|081]] FR-006) is outside `gat` for its typed errors but stays statically dispatched.
 
 ## Public API surface
 `pjson_rs::domain::ports::*`: traits listed in spec FR-003..FR-006, `FrameStorePage`, `Pagination`, `SessionPagination`, `SessionSortField`, `SortOrder`, `SessionQueryCriteria`, `SessionQueryResult`, `OwnerFilter`, `DictionaryStore`, `DictionaryFuture`, `NoopDictionaryStore`, `TimeProvider`, `SystemTimeProvider`. At crate root only `EventPublisherGat`, `StreamRepositoryGat` are re-exported.

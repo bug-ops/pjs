@@ -21,13 +21,14 @@ use std::{sync::Arc, time::Instant};
 
 use crate::domain::config::MAX_FRAMES_PAGE_SIZE;
 
-/// The stored session, or [`ApplicationError::NotFound`].
-async fn load_session<R: StreamRepositoryGat>(
+/// What `read` takes from the stored session, or [`ApplicationError::NotFound`].
+async fn read_session<R: StreamRepositoryGat, T: Send>(
     repository: &R,
     session_id: SessionId,
-) -> ApplicationResult<StreamSession> {
+    read: impl FnOnce(&StreamSession) -> T + Send,
+) -> ApplicationResult<T> {
     repository
-        .find_session(session_id)
+        .read_session(session_id, read)
         .await
         .map_err(ApplicationError::Domain)?
         .ok_or_else(|| ApplicationError::session_not_found(session_id))
@@ -87,12 +88,13 @@ where
     type Response = SessionResponse;
 
     async fn handle(&self, query: GetSessionQuery) -> ApplicationResult<Self::Response> {
-        let session = load_session(&*self.repository, query.session_id.into()).await?;
-
-        Ok(SessionResponse {
-            session: SessionSummary::from(&session),
-            stream_ids: session.streams().iter().map(|(id, _)| id.into()).collect(),
+        read_session(&*self.repository, query.session_id.into(), |session| {
+            SessionResponse {
+                session: SessionSummary::from(session),
+                stream_ids: session.streams().iter().map(|(id, _)| id.into()).collect(),
+            }
         })
+        .await
     }
 }
 
@@ -129,9 +131,12 @@ where
     type Response = HealthResponse;
 
     async fn handle(&self, query: GetSessionHealthQuery) -> ApplicationResult<Self::Response> {
-        let session = load_session(&*self.repository, query.session_id.into()).await?;
-
-        let health = session.health_check();
+        let health = read_session(
+            &*self.repository,
+            query.session_id.into(),
+            StreamSession::health_check,
+        )
+        .await?;
 
         Ok(HealthResponse { health })
     }
@@ -201,22 +206,21 @@ where
     type Response = SessionStatsResponse;
 
     async fn handle(&self, query: GetSessionStatsQuery) -> ApplicationResult<Self::Response> {
-        let session = load_session(&*self.repository, query.session_id.into()).await?;
-
-        let streams = session.streams();
-        let active_stream_count = streams.values().filter(|s| s.is_active()).count();
-
-        Ok(SessionStatsResponse {
-            session_id: session.id().into(),
-            stats: session.stats().clone(),
-            stream_count: streams.len(),
-            active_stream_count,
-            created_at: session.created_at(),
-            updated_at: session.updated_at(),
-            duration_ms: session
-                .duration()
-                .and_then(|d| i64::try_from(d.as_millis()).ok()),
+        read_session(&*self.repository, query.session_id.into(), |session| {
+            let streams = session.streams();
+            SessionStatsResponse {
+                session_id: session.id().into(),
+                stats: session.stats().clone(),
+                stream_count: streams.len(),
+                active_stream_count: streams.values().filter(|s| s.is_active()).count(),
+                created_at: session.created_at(),
+                updated_at: session.updated_at(),
+                duration_ms: session
+                    .duration()
+                    .and_then(|d| i64::try_from(d.as_millis()).ok()),
+            }
         })
+        .await
     }
 }
 
@@ -253,15 +257,16 @@ where
     type Response = StreamResponse;
 
     async fn handle(&self, query: GetStreamQuery) -> ApplicationResult<Self::Response> {
-        let session = load_session(&*self.session_repository, query.session_id.into()).await?;
+        let stream_id = query.stream_id.into();
+        let stream = read_session(
+            &*self.session_repository,
+            query.session_id.into(),
+            |session| session.stream(stream_id).map(StreamSummary::from),
+        )
+        .await?
+        .ok_or_else(|| ApplicationError::stream_not_found(query.stream_id))?;
 
-        let stream = session
-            .stream(query.stream_id.into())
-            .ok_or_else(|| ApplicationError::stream_not_found(query.stream_id))?;
-
-        Ok(StreamResponse {
-            stream: StreamSummary::from(stream),
-        })
+        Ok(StreamResponse { stream })
     }
 }
 
@@ -580,6 +585,66 @@ mod tests {
         assert!(result.is_ok());
         let response = result.unwrap();
         assert!(response.health.is_healthy);
+    }
+
+    #[tokio::test]
+    async fn reads_of_one_session_do_not_copy_it() {
+        let repository = Arc::new(MockRepository::new());
+        let mut session = make_session(None);
+        let session_id = session.id().into();
+        let stream_id = session
+            .create_stream(crate::domain::value_objects::JsonData::Null)
+            .unwrap()
+            .into();
+        repository.add_session(session);
+        let sessions = SessionQueryHandler::new(repository.clone());
+        let frame_store = Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new());
+        let streams = StreamQueryHandler::new(repository.clone(), frame_store);
+
+        let got = sessions
+            .handle(GetSessionQuery { session_id })
+            .await
+            .unwrap();
+        assert_eq!(got.stream_ids, vec![stream_id]);
+        sessions
+            .handle(GetSessionHealthQuery { session_id })
+            .await
+            .unwrap();
+        let stats = sessions
+            .handle(GetSessionStatsQuery { session_id })
+            .await
+            .unwrap();
+        assert_eq!((stats.stream_count, stats.active_stream_count), (1, 1));
+        let query = GetStreamQuery {
+            session_id,
+            stream_id,
+        };
+        let got: StreamResponse = QueryHandlerGat::handle(&streams, query).await.unwrap();
+        assert_eq!(got.stream.id, stream_id);
+
+        assert_eq!(repository.full_reads(), 0);
+    }
+
+    #[tokio::test]
+    async fn get_stream_tells_an_unknown_stream_from_an_unknown_session() {
+        use crate::domain::value_objects::StreamId;
+
+        let repository = Arc::new(MockRepository::new());
+        let session = make_session(None);
+        let known = session.id();
+        repository.add_session(session);
+        let frame_store = Arc::new(crate::infrastructure::adapters::InMemoryFrameStore::new());
+        let handler = StreamQueryHandler::new(repository, frame_store);
+
+        for (session_id, expected) in [(known, "Stream "), (SessionId::new(), "Session ")] {
+            let query = GetStreamQuery {
+                session_id: session_id.into(),
+                stream_id: StreamId::new().into(),
+            };
+            let result: ApplicationResult<StreamResponse> =
+                QueryHandlerGat::handle(&handler, query).await;
+            assert_matches!(result, Err(ApplicationError::NotFound(m)) if m.starts_with(expected));
+        }
     }
 
     #[tokio::test]
