@@ -43,6 +43,7 @@ impl MockRepository {
     }
 
     /// How often a caller asked for a whole session.
+    #[cfg(all(feature = "compression", not(target_arch = "wasm32")))]
     pub(crate) fn full_reads(&self) -> usize {
         self.full_reads.load(std::sync::atomic::Ordering::SeqCst)
     }
