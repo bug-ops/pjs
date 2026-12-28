@@ -73,7 +73,10 @@ cargo nextest run --workspace
 
 The tool versions CI uses are in `.config/mise/config.toml`; [mise](https://mise.jdx.dev) installs them. Rust itself stays on rustup.
 
+mise refuses to read the repository configuration until you trust it: review `.config/mise/config.toml`, then run `mise trust` once per checkout. Until then, tools that resolve to a mise shim fail in this repository.
+
 ```bash
+mise trust                          # once, after reviewing the config
 mise install                        # all pinned tools: cargo-nextest, cargo-llvm-cov, wasm-pack, cargo-fuzz, ...
 mise x -- cargo nextest --version   # or activate mise in your shell
 mise tasks                          # the CI checks as local tasks
@@ -286,11 +289,12 @@ cargo llvm-cov nextest --workspace --summary-only
 - **Core Library (`pjson-rs`)**: Minimum 70% coverage
 - **Infrastructure Layer**: Minimum 60% coverage
 
-CI uploads coverage to Codecov (`.github/codecov.yml`); the checks are informational and do not block merging, so reviewers enforce these targets.
 - **Security-Critical Code**: 100% coverage required
   - `security/` module (rate limiting, compression bomb detection)
   - `domain/services/validation_service.rs`
   - `parser/` security checks
+
+CI uploads coverage to Codecov (`.github/codecov.yml`); the checks are informational and do not block merging, so reviewers enforce these targets.
 
 **Coverage Quality Guidelines:**
 

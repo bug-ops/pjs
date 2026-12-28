@@ -22,6 +22,8 @@ flowchart LR
   W --> SC[SchemaCompressor]
   B1 & B2 & B3 --> SL[pjson_rs serve_with_limits]
   T[tests/ws_*.rs] --> W
+  B4[pjs-rest-server :3000] --> R[pjson_rs REST router, in-memory adapters]
+  B4 --> SL
 ```
 
 ## Design decisions
@@ -46,4 +48,4 @@ flowchart LR
 
 ## Security notes
 
-Loopback bind, no authentication; demo only. `serve_with_limits` provides header-read timeout, connection cap and optional lifetime cap (#523).
+Loopback bind by default, demo only; only `pjs-rest-server` can require API keys. `serve_with_limits` provides header-read timeout, connection cap and optional lifetime cap (#523).

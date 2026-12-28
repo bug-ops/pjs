@@ -18,7 +18,7 @@
 
 A large JSON response is all-or-nothing: the client renders only after the last byte arrives. PJS splits one document into a **skeleton** plus prioritized **patches**, so the UI shows meaningful content after the first frames while the heavy tail streams in the background.
 
-It is the same breadth-first idea behind the React Server Components wire format and GraphQL's `@defer`/`@stream` — packaged as a small, framework-agnostic protocol: plain-JSON frames, path-addressed patches, HTTP and WebSocket transports. Rust core, WebAssembly client (about 120 KB gzipped, 97 KB Brotli).
+It is the same breadth-first idea behind the React Server Components wire format and GraphQL's `@defer`/`@stream` — packaged as a small, framework-agnostic protocol: plain-JSON frames, path-addressed patches, HTTP and WebSocket transports. Rust core, WebAssembly client (about 127 KB gzipped, 101 KB Brotli).
 
 ## How it works
 
@@ -68,7 +68,7 @@ Nearly the same bytes (+0.13% in this capture), same bandwidth — only the *ord
 
 ```toml
 [dependencies]
-pjson-rs = "0.10"
+pjson-rs = "0.11"
 ```
 
 ```rust
@@ -189,7 +189,7 @@ Defaults cover the common server + browser path; everything else is opt-in.
 | `http-auth-jwt` | JWT middleware via `jsonwebtoken` (HMAC; classical signatures by opt-in) | — |
 | `http-auth-ml-dsa` | Post-quantum JWT verifier and issuer (ML-DSA-44/65/87, RFC 9964); independent of `http-auth-jwt` | — |
 | `websocket-server` / `websocket-client` | WebSocket transport | ✅ |
-| `mimalloc` | mimalloc as global allocator | — |
+| `mimalloc` | mimalloc 3 as global allocator; cannot share a dependency graph with `mimalloc` 0.1 | — |
 | `metrics` | Prometheus `/metrics` endpoint (stable Rust): `http_request_duration_seconds` (time to response head) and `http_stream_duration_seconds{format}` (full stream, `ndjson`/`sse`/`binary`) | — |
 | `float-roundtrip` | Exact `f64` round-trip in `serde_json` parsing (about 2x cost on float tokens; unifies across the whole build) | — |
 
@@ -228,12 +228,14 @@ With `http-auth-jwt`, `JsonWebTokenVerifier<C>` also requires `sub` and still re
 
 - `generate-frames` returns a `Skeleton`, `Patch` frames and a `Complete`, and completes the stream; values below `priority_threshold` are absent.
 - `POST /pjs/sessions/{session_id}/streams/{stream_id}/cancel` cancels a stream, and `POST /pjs/sessions/{session_id}/close` closes a session. All routes are listed in the [specification](docs/architecture/SPECIFICATION.md#64-http-stream-lifecycle).
-- Stream creation accepts only `{"data": ...}` and rejects unknown fields.
+- Stream creation accepts only `{"data": ...}` and rejects unknown fields. A document nested deeper than 64 arrays and objects answers 400.
+- The session list, search, get-session and get-stream routes return summaries, without stream documents, configuration or events. Get-session adds `stream_ids`.
 - With an auth layer, a session is visible only to the principal that created it. Without one, all callers share all sessions. See [Session Ownership](SECURITY.md#session-ownership).
 - `/pjs/stats` is a snapshot of the caller's retained sessions, not a set of lifetime counters.
 - A closed or expired session stays readable for 5 minutes, then it is removed with its frames and dictionary and answers 404.
 - The in-memory repository holds 10,000 sessions and 1 GiB of stream data by default (`GatInMemoryStreamRepository::with_limits`). A new session or stream above a limit first removes closed and expired sessions without waiting; if that is not enough, the answer is 503 with `Retry-After`.
 - A stream is charged an estimate of the memory of its document and frames, which can be many times the JSON size, so documents well below the 10 MiB body limit can be refused (for example about 200,000 small objects). Decoding one document is also limited to 128 MiB of memory, and a larger one answers 400, as does a document whose patch frames would take more than 64 MiB besides the values (long keys above many values). A session retains at most 256 MiB: the oldest finished streams are removed to make room, a document that cannot fit answers 400, and 409 means the active streams leave no room.
+- With `compression`, `generate-frames` does not wait for dictionary training: the `dictionary` route can answer 404 for a short time afterwards, and a batch is skipped when training is saturated.
 - Read `GET .../frames` after `generate-frames` returns. While a delivery is in flight its frames can already be visible, and they are removed if it fails.
 - The responses of `generate-frames`, `frames`, `frames/stream`, the session list, search, `GET /pjs/sessions/{session_id}` and its `dictionary` being sent hold at most 256 MiB together (`PjsAppState::with_max_response_bytes`), so clients that read slowly can use it up. A response without room answers 503 with `Retry-After`; after such an answer to `generate-frames` the frames exist, so read them with `GET .../frames`. `frames/stream` encodes its page before it sends the first byte.
 - The request bodies being received, or waiting to be decoded, hold at most 256 MiB together (`PjsAppState::with_max_request_bytes`). Bytes count as they arrive, up to twice the size of a body, whatever its `Content-Length` says. A request without room answers 503 with `Retry-After`; clients that stall in the middle of a body keep their share until the 30 s request timeout.
@@ -261,13 +263,35 @@ fn client(api_key: String) -> Result<PjsWebSocketClient, Box<dyn std::error::Err
 
 ## Status
 
-`0.10.x` — the core protocol works end to end (Rust server, WASM browser client, Node.js), CI on Linux/macOS/Windows.
+`0.11.x` — the core protocol works end to end (Rust server, WASM browser client, Node.js), CI on Linux/macOS/Windows.
 
 > [!IMPORTANT]
 > `pjson-rs` builds on stable Rust 1.100 or newer (MSRV, checked in CI); `pjson-rs-domain` and `pjs-wasm` build on stable Rust 1.89+. `rust-toolchain.toml` selects stable Rust 1.101.0, so contributors get it automatically. Some CI jobs (Miri, fuzzing, formal extraction) install a dated nightly; users of the crates do not need it.
 
 > [!NOTE]
-> Pre-`1.0`: the wire format and the API may still change. 0.10 has breaking changes, listed in the [changelog](CHANGELOG.md). The [specification](docs/architecture/SPECIFICATION.md) describes the shipped protocol (`WsMessage` over WebSocket, NDJSON and SSE over HTTP). Feedback on the frame format is the most valuable contribution right now.
+> Pre-`1.0`: the wire format and the API may still change. 0.11 has breaking changes: see [Upgrading from 0.10](#upgrading-from-010) and the [changelog](CHANGELOG.md). The [specification](docs/architecture/SPECIFICATION.md) describes the shipped protocol (`WsMessage` over WebSocket, NDJSON and SSE over HTTP). Feedback on the frame format is the most valuable contribution right now.
+
+### Upgrading from 0.10
+
+**HTTP API**
+
+- Session list, search, get-session and get-stream responses are summaries. Read stream data from the `/frames` routes.
+- Servers answer `503` with `Retry-After` when the request or response byte budgets (256 MiB each) are full, or when one client holds more than a quarter of one. Behind a reverse proxy, call `PjsAppState::with_client_budget_divisor(NonZeroUsize::MIN)`; see [Sessions, statistics and frames](#sessions-statistics-and-frames).
+- A rejected `POST /pjs/sessions` or `generate-frames` body gets the JSON error envelope, and mistyped JSON is `400` instead of `422`.
+- `state=Failed` in session search is a `400`, and the health response no longer lists failed streams.
+- Documents are refused when nested deeper than 64 levels, when they decode to more than 128 MiB, or when their patch frames would take more than 64 MiB besides the values.
+
+**Rust API**
+
+- A custom `StreamRepositoryGat` must add `read_session`, `session_state`, `session_stream_ids` and `aggregate_stats`. `find_sessions` is gone: use `find_sessions_by_criteria`.
+- An unknown stream is `ApplicationError::NotFound` in every handler.
+- `InMemoryFrameStore::with_capacity` takes `NonZeroUsize`; `SessionResponse` and `SessionsResponse` no longer implement `Deserialize`.
+- Unused API and unenforced configuration limits are removed, including `Stream::fail`, the `Failed` states, `parser::simd` and `NetworkLimits`. Stored data that holds a `Failed` state or a removed event no longer decodes. The [changelog](CHANGELOG.md) has the full list.
+
+**JavaScript**
+
+- `@pjson/wasm` stops delivery at the first exception from a `PriorityStream` callback and throws it from `start()`.
+- `@pjson/node` has an `exports` map: deep imports no longer resolve, and Node ESM needs named imports. See the [client README](crates/pjs-js-client/README.md#websocket-transport).
 
 ## Architecture
 
@@ -282,7 +306,7 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo nextest run --workspace --all-features
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+See [CONTRIBUTING.md](CONTRIBUTING.md), which also covers running the CI checks locally with [mise](https://mise.jdx.dev).
 
 ## License
 

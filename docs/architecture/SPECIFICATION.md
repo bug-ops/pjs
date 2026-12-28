@@ -1,15 +1,15 @@
 # Priority JSON Streaming Protocol (PJS)
 
-Version: 0.10 (describes `pjson-rs` 0.10.0 as shipped)  
+Version: 0.11 (describes `pjson-rs` 0.11.0 as shipped)  
 Status: Informative architecture document; the code and the per-capability documents under `specs/` are authoritative
 
 ## Implementation Status
 
-Sections 3 to 8 and 11 describe the protocol as `pjson-rs` 0.10 ships it. The original draft design (`@type` envelopes, JSON Pointer paths, `op: replace`) was never implemented and is no longer described here; it survives in the git history of this file. Sections 1, 2, 9 and 10 are design background. Where this document and the code differ, the code and the documents under `specs/` win (WebSocket: `specs/websocket/067-websocket-wire-protocol/spec.md`; HTTP streaming: `specs/http/063-http-streaming-negotiation/spec.md`).
+Sections 3 to 8 and 11 describe the protocol as `pjson-rs` 0.11 ships it. The original draft design (`@type` envelopes, JSON Pointer paths, `op: replace`) was never implemented and is no longer described here; it survives in the git history of this file. Sections 1, 2, 9 and 10 are design background. Where this document and the code differ, the code and the documents under `specs/` win (WebSocket: `specs/websocket/067-websocket-wire-protocol/spec.md`; HTTP streaming: `specs/http/063-http-streaming-negotiation/spec.md`).
 
 Shipped behavior at a glance:
 
-| Topic | Shipped in 0.10 |
+| Topic | Shipped in 0.11 |
 |-------|----------------|
 | Priority range | 1-255; zero is rejected by the `Priority` type. Named levels: `CRITICAL` 100, `HIGH` 80, `MEDIUM` 50, `LOW` 25, `BACKGROUND` 10 |
 | HTTP generation | `generate-frames` produces a `Skeleton`, `Patch` frames and a `Complete`, and completes the stream (section 6.4) |
@@ -322,7 +322,7 @@ X-Total-Count: 3
 {"stream_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11","frame_type":"Complete","priority":100,"sequence":3,"timestamp":"2026-11-18T10:15:30.200000Z","payload":{},"metadata":{}}
 ```
 
-The route accepts the same query parameters as `GET .../frames` (`since_sequence`, `priority`, `limit`). It serializes one already-materialised page of at most 1002 frames (1000 patch frames, the skeleton and the completion), one frame at a time; it is not a live subscription. `Skeleton` and `Complete` frames are critical, so a `priority` filter of 100 or lower keeps them.
+The route accepts the same query parameters as `GET .../frames` (`since_sequence`, `priority`, `limit`). It serializes one already-materialised page of at most 1002 frames (1000 patch frames, the skeleton and the completion), and encodes the whole page before it sends the first byte; it is not a live subscription. `Skeleton` and `Complete` frames are critical, so a `priority` filter of 100 or lower keeps them.
 
 ### 6.2 HTTP: Server-Sent Events
 
@@ -373,6 +373,8 @@ The server answers with the planned frames in priority order, each holding one p
 {"type":"StreamComplete","data":{"session_id":"0b9f6f0e-2f4c-4f0e-9d0c-6a3d1f6a9b11"}}
 ```
 
+The server decodes messages above 2 KiB under a shared limit, so large `StreamInit` messages wait for one another.
+
 Session ids are chosen by the client and scoped to its connection. Invalid options are answered with an `Error` message (code 400) and no session. The full error table and close codes are in `specs/websocket/067-websocket-wire-protocol/spec.md`.
 
 ### 6.4 HTTP: Stream Lifecycle
@@ -390,11 +392,13 @@ The read routes are `GET /pjs/sessions`, `GET /pjs/sessions/search`, `GET /pjs/s
 
 The session and stream read routes return summaries (identifiers, state, counters and timestamps), without stream documents, configuration or events. `GET /pjs/sessions/{sid}` also returns the stream ids; stream data is read from the `/frames` routes.
 
-The stream creation body holds `data` only. `null` data is answered with 400, and an unknown field is rejected.
+The stream creation body holds `data` only. `null` data is answered with 400, and an unknown field is rejected. So is, with 400, a document nested deeper than 64 arrays and objects, one that decodes to more than 128 MiB of memory, or one whose patch frames would take more than 64 MiB besides the values.
+
+Rejected request bodies get the JSON error envelope; its `error` text is cut to 512 bytes.
 
 **Authentication and ownership.** An auth layer protects every route except `/pjs/health` and `/metrics`. A session belongs to the principal that created it; other callers get 404 and do not see it in lists or stats. Without an auth layer all callers share all sessions (see [Session Ownership](../../SECURITY.md#session-ownership)).
 
-**Frame order.** `generate-frames` accepts `priority_threshold` (default 10) and `max_frames` (1 to 1000, default 16; bounds the patch frames). It returns one `Skeleton`, at most `max_frames` patch frames and one `Complete`, with contiguous sequence numbers. Calling it again answers 409.
+**Frame order.** `generate-frames` accepts `priority_threshold` (default 10) and `max_frames` (1 to 1000, default 16; bounds the patch frames). It returns one `Skeleton`, at most `max_frames` patch frames and one `Complete`, with contiguous sequence numbers. Calling it again answers 409. With the `compression` feature it does not wait for dictionary training, so the `dictionary` route can answer 404 for a short time afterwards.
 
 **Threshold.** The stream completes even when the threshold withholds values. A withheld value is absent from the skeleton and from the patches, so no placeholder can be mistaken for data. An object with nothing left inside is absent too, and an array is a single value, sent whole or not at all. A withheld root object has the skeleton `{}`; a withheld root array or scalar has the skeleton `null`.
 
@@ -404,18 +408,20 @@ The stream creation body holds `data` only. `null` data is answered with 400, an
 
 **Byte budget.** A stream is charged 8 KiB plus, while unfinished, an upper estimate of the memory of its document and of the frames built from it, and once completed the estimate of the frames. The estimate counts every value in memory and the full path of every patch, so it can be many times the JSON size, and documents well below the 10 MiB body limit can be refused (for example about 200,000 small objects). A session retains at most 256 MiB: creating a stream removes the oldest finished streams with their frames until the new one fits. A document that alone exceeds the bound answers 400; if the active streams leave no room the answer is 409 and nothing is removed.
 
+**Admission budgets.** The request bodies being received or not decoded yet hold at most 256 MiB together, and so do the frame, session list, search, get-session and dictionary responses being sent (`PjsAppState::with_max_request_bytes`, `with_max_response_bytes`). One client (peer address, IPv6 by /64 prefix) holds at most a quarter of each, or a single larger body (`with_client_budget_divisor`). A request without room answers 503 with `Retry-After`. The client share applies only when the server reports the peer address (`serve_with_limits` or `into_make_service_with_connect_info::<SocketAddr>()`).
+
 **Expiry.** A session past its expiry time reports `"state": "Expired"`, which `GET /pjs/sessions/search?state=Expired` accepts. Creating, starting and generating streams answer 409; `cancel` and `close` still work.
 
 **Status codes.**
 
 | Status | Cause |
 |--------|-------|
-| 400 | Invalid input, priority or path |
+| 400 | Invalid input, priority or path, or a refused document |
 | 401 | Missing or invalid credentials (with an auth layer) |
 | 404 | Unknown or removed session or stream |
 | 409 | Operation not allowed in the current session or stream state, expired session, stream limit reached, concurrent modification |
 | 500 | Internal failure |
-| 503 | No room for new work: the session limit or the byte budget (with `Retry-After`) |
+| 503 | No room for new work: the session limit, the repository byte budget, or a request or response budget (with `Retry-After`) |
 
 ## 7. Client Implementation
 
@@ -594,7 +600,7 @@ Reference implementations are available at:
 
 ### Appendix A: Media Types
 
-`pjson-rs` 0.10 registers no PJS-specific media type. HTTP responses use `application/x-ndjson` and `text/event-stream`; WebSocket messages are JSON text frames. A dedicated `application/pjs+json` type was part of the original draft and is not implemented.
+`pjson-rs` 0.11 registers no PJS-specific media type. HTTP responses use `application/x-ndjson` and `text/event-stream`; WebSocket messages are JSON text frames. A dedicated `application/pjs+json` type was part of the original draft and is not implemented.
 
 ### Appendix B: Related Standards
 
@@ -610,3 +616,4 @@ Reference implementations are available at:
 - 2026-12: Added the HTTP stream lifecycle (skeleton and completion frames, retention, expiry, status codes) and the shared priority heuristic
 - 2026-12: Updated for 0.9.0: WebSocket upgrade (`pjs.v1`, authentication), HTTP routes and session ownership
 - 2026-12: Updated for 0.10.0: HTTP session retention, byte budget and the `503` status
+- 2026-12: Updated for 0.11.0: request and response admission budgets, document limits, summary responses and asynchronous dictionary training

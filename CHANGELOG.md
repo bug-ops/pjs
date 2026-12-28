@@ -9,98 +9,67 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-28
+
 ### Added
 
-- `TicketStore` port for WebSocket upgrade tickets: the ticket router and layer accept a custom store, `WsTicketStore` stays the default (#1074)
-- `SourceDocument::check_depth` in `pjson-rs-domain` (#1067)
-- CI tool versions and formal gates run locally through mise (`.config/mise`) (#1053)
-- `pjs-rest-server` demo binary and a public API semver check in CI (#1033)
-- Instruction-count gate covers priority analysis, patch planning, frame serialization and client patching (#1033)
+- `TicketStore` port: the WebSocket upgrade ticket router and layer accept a custom store (#1074)
+- `SourceDocument::check_depth` and `encoded_patch_overhead` in `pjson-rs-domain` (#1067, #1069)
+- `pjs-rest-server` demo binary (#1033)
 
 ### Changed
 
-- **Breaking:** `StreamRepositoryGat` requires `read_session`; get-session, health, stats and get-stream no longer copy the session (#1074)
-- **Breaking:** one client (peer address) may hold a quarter of the request and response budgets, or a single body, before it is answered with `503`; `PjsAppState::with_client_budget_divisor` changes or removes the limit, as needed behind a proxy (#1069)
-- **Breaking:** session creation, `POST .../streams` and `generate-frames` answer `503` with `Retry-After` when the request bodies being received or not decoded yet reach 256 MiB (`PjsAppState::with_max_request_bytes`) (#1069)
-- **Breaking:** `generate-frames`, `frames`, `frames/stream`, the session list, search, `GET /pjs/sessions/{session_id}` and its `dictionary` answer `503` with `Retry-After` when the response bytes being sent reach 256 MiB (`PjsAppState::with_max_response_bytes`) (#1069)
+- **Breaking:** `StreamRepositoryGat` requires `aggregate_stats`, `session_state`, `session_stream_ids` and `read_session`; `SystemStatsResponse` gains `scan_limit_reached` (#1033, #1067, #1074)
+- **Breaking:** session list, search, get-session and get-stream return `SessionSummary`/`StreamSummary` without documents, configuration or events; get-session adds `stream_ids` (#1069)
+- **Breaking:** the HTTP server answers `503` with `Retry-After` when buffered request bodies or response bytes reach 256 MiB, or one client holds a quarter of a budget; tune with `PjsAppState::{with_max_request_bytes, with_max_response_bytes, with_client_budget_divisor}` (#1069)
+- **Breaking:** `create_stream` refuses documents nested deeper than 64 levels, above 128 MiB of decoded memory (also enforced by `JsonData` deserialization) or with more than 64 MiB of patch frame overhead (#1067, #1069)
 - **Breaking:** `GET .../frames/stream` encodes its page before it sends the first byte (#1069)
-- **Breaking:** `create_stream` refuses a document whose patch frames would take more than 64 MiB besides the values; `SourceDocument::encoded_patch_overhead` reports that size (#1069)
-- The WebSocket server decodes messages above 2 KiB under the permits it plans documents with (#1069)
-- **Breaking:** `StreamSession::create_stream` and `create_stream_with_config` refuse a document nested deeper than 64 arrays and objects with `InvalidInput`; `retained_bytes()` of such a document, or of a `Stream` built from it, is `usize::MAX` (#1067)
-- **Breaking:** `StreamRepositoryGat` requires `session_state` and `session_stream_ids` (#1067)
-- Dictionary training runs at most one task per session (#1067)
-- A source document refused by `create_stream` is released off the async worker and outside the repository lock (#1067)
-- `GET .../frames/stream` and `BatchFrameStream::into_stream` encode large stored frames on the blocking pool and yield between ready frames (#1067)
-- **Breaking:** session list, search, get-session and get-stream responses return `SessionSummary`/`StreamSummary` without stream documents, configuration or events; get-session adds `stream_ids` (#1069)
-- **Breaking:** `JsonData` deserialization is limited to 128 MiB of decoded memory (`MAX_DESERIALIZE_BYTES`), `StreamSession::create_stream` and `create_stream_with_config` refuse a document above it, and large `POST .../streams` bodies are decoded fewer at a time (#1069)
-- **Breaking:** `StreamRepositoryGat` requires `aggregate_stats`, and `SystemStatsResponse` gains `scan_limit_reached` (#1033)
 - **Breaking:** an unknown stream is `ApplicationError::NotFound` in every handler (#1033)
-- **Breaking:** `POST /pjs/sessions` and `generate-frames` answer a rejected body with the JSON error envelope; mistyped JSON is `400` instead of `422` (#1033)
-- **Breaking:** `InMemoryFrameStore::with_capacity` takes `NonZeroUsize`, and `SessionResponse`/`SessionsResponse` no longer implement `Deserialize` (#1033)
+- **Breaking:** rejected `POST /pjs/sessions` and `generate-frames` bodies get the JSON error envelope; mistyped JSON is `400` instead of `422` (#1033)
+- **Breaking:** `InMemoryFrameStore::with_capacity` takes `NonZeroUsize`; `SessionResponse`/`SessionsResponse` no longer implement `Deserialize` (#1033)
 - **Breaking:** `pjs-wasm` stops delivery at the first exception from a `PriorityStream` callback and throws it from `start()` (#1033)
-- **Breaking:** `pjs-js-client`: the WASM transport emits one `Complete` frame, `set`/`append` patches without a value are rejected, frame priority is 1..=255 (#1033)
-- **Breaking:** `pjs-js-client`: failed HTTP responses carry the server error and `Retry-After`; `400`, `413` and `422` are `ValidationError` (#1033)
-- **Breaking:** the `mimalloc` feature uses `mimalloc` 3, which cannot coexist with `mimalloc` 0.1 in one dependency graph; peak memory is higher and CPU time lower (#1033)
-- The HTTP server and WebSocket client set `TCP_NODELAY` (#1033)
-- `sonic-rs` and `bytes` are pulled only by the `http-server` feature, so `simd-avx512` has no effect without it (#1033)
-- `SecureCompressor` logs routine operations at `debug` with structured fields (#1033)
-- `jiter` 0.21 (#1033)
-- README diagrams are animated SVGs drawn from captured protocol frames instead of the unimplemented draft format (#992)
-- **Breaking:** removed `Stream::fail`, `Stream::failure_reason`, `StreamState::Failed`, `StreamMut::{fail, complete}`, the `StreamFailed`, `SessionTimedOut` and `SessionTimeoutExtended` events, `DomainEvent::{is_critical, is_error}`, `serde_support::duration_secs` and `StreamSession::complete_stream`; stored `Failed` streams and sessions holding a `session_timeout_extended`, `session_timed_out` or `stream_failed` event in `pending_events` no longer decode (#1045)
-- **Breaking:** removed `StreamRepositoryGat::find_sessions`; use `find_sessions_by_criteria` (#1045)
-- **Breaking:** removed the unenforced `NetworkLimits::max_websocket_frame_size`, `SessionLimits`, `SecurityConfig::sessions`, `LimitKind::WebSocketFrameSize` and `SessionIdViolation::{TooShort, TooLong, InvalidCharacter}`; configs carrying the keys still load; the frame size limit is `RateLimitConfig::max_frame_size` (#1045)
-- **Breaking:** `pjs-js-client` has an `exports` map, the ESM bundle is `dist/index.mjs`, and deep imports no longer resolve; Node ESM `import` loads the ESM bundle, which has no default export: use named imports (#1045)
-- `pjs-js-client`: cheaper copy of array patch values when applying patches (#1045)
-- Requests refused for lack of capacity are logged at `warn`, rate-limited (#1045)
-- Docs no longer claim SIMD parsing through `sonic-rs`; `simd-auto` is documented as having no effect (#1045)
-- **Breaking:** removed the unenforced `NetworkLimits`, `SecurityConfig::network` and `SecurityConfig::connection_timeout`; configs with a `network` key still load (#1061)
-- **Breaking:** removed `SessionState::Failed`; `state=Failed` in session search is a `400` and serialized data holding it no longer decodes (#1061)
-- `generate-frames` no longer waits for dictionary training, so the dictionary endpoint may briefly answer `404` afterwards and a batch is skipped when training is saturated (#1061)
-
-### Fixed
-
-- A request dropped while waiting to encode large frames releases them on the blocking pool (#1074)
-- HTTP error responses cut the `error` text to 512 bytes instead of quoting a rejected request in full (#1069)
-- A document replaced by a completed delivery counts against the repository byte limit until it is released (#1069)
-- Formal gate rejects a non-kernel axiom in the model or statements, including a macro-generated one behind `csimp` (#1067)
-- CI runs `create_stream_memory_acceptance` on Linux (#1067)
-- WebSocket budget tests no longer depend on runner speed (#1067)
-- `GET .../frames` encodes large responses off the async worker (#1061)
-- Session and stream cancel, close and eviction release large source documents off the worker, after the repository lock (#1061)
-- `pjs-js-client`: `WasmBackend` accepts a new stream once `startStream` settles, without `stopStream()` (#1061)
-- `pjs-js-client`: `instanceof PJSError` works across the CommonJS and ESM bundles (#1061)
-- The formal gate rejects macro-generated `implemented_by`/`extern` on model and statement declarations (#1061)
-- Patch frames of documents near the 64-level nesting limit decode again (#1069)
-- `find_session` is no longer slower than before v0.9.0 (#1033)
-- Large documents no longer block a Tokio worker while measured or planned on the HTTP path, and decoded documents waiting to be stored are bounded by the CPU count (#1033)
-- The in-memory byte bound no longer counts document data twice (#1033)
-- `JiterPartialParser` rejects missing or wrong delimiters and incomplete UTF-8 instead of returning a partial result (#1033)
-- `pjs-js-client`: `WasmParser.stream()` settles (#1033)
-- `pjs-js-client`: nested `merge` patches apply in place, and later patches no longer mutate earlier frame values, at the cost of cloning large patch values (#1033)
-- Session `timeout_seconds` is documented as an absolute lifetime, and the frames page cap is corrected (#1033)
-- `http_serve_lifecycle` no longer exhausts ephemeral ports; the fuzz explore job runs every target (#1033)
-- `generate-frames` no longer holds a Tokio worker for milliseconds on large documents, including when a large evicted or purged frame history is released (#1045)
-- The partial parser reports an unterminated top-level string as incomplete (#1045)
-- Delta decompression returns an error instead of `null` when a float sum overflows (#1045)
-- The `compression_demo` dictionary section shows real savings (#1045)
-- `pjs-js-client`: stopping or disconnecting from a frame listener ends WASM delivery and rejects the pending call (#1045)
-- `pjs-js-client`: a rejected WASM input emits one `error` event (#1045)
-- `pjs-js-client`: the Node loader loads a `wasm-pack build --dev` package (#1045)
-- Release workflow: the already-published npm checks no longer race under `pipefail` (#1045)
+- **Breaking:** `pjs-js-client`: the WASM transport emits one `Complete` frame, rejects `set`/`append` patches without a value and limits frame priority to 1..=255; failed HTTP responses carry the server error and `Retry-After`, with `400`, `413` and `422` as `ValidationError` (#1033)
+- **Breaking:** `pjs-js-client` has an `exports` map and the ESM bundle is `dist/index.mjs`: deep imports no longer resolve, and Node ESM has named exports only (#1045)
+- **Breaking:** the `mimalloc` feature uses `mimalloc` 3, which cannot coexist with `mimalloc` 0.1; peak memory is higher and CPU time lower (#1033)
+- The HTTP server and WebSocket client set `TCP_NODELAY`; `jiter` updated to 0.21 (#1033)
+- `sonic-rs` and `bytes` are pulled only by `http-server`; `simd-auto` and, without `http-server`, `simd-avx512` have no effect (#1033, #1045)
+- `generate-frames` no longer waits for dictionary training, so the dictionary endpoint may briefly answer `404`; training is limited to one task per session and skipped when saturated (#1061, #1067)
+- Capacity refusals are logged at `warn` (rate-limited); routine `SecureCompressor` messages moved to `debug` (#1033, #1045)
+- README diagrams show the shipped protocol (#992)
 
 ### Removed
 
-- **Breaking:** `StreamSession::fail_stream` and `failed_streams`, including the health response field (#1033)
+- **Breaking:** failed-stream and failed-session API: `Stream::{fail, failure_reason}`, `StreamState::Failed`, `SessionState::Failed` (`state=Failed` in search is a `400`), `StreamMut::{fail, complete}`, `StreamSession::{fail_stream, failed_streams, complete_stream}` and the health `failed_streams` field (#1033, #1045, #1061)
+- **Breaking:** `StreamFailed`, `SessionTimedOut` and `SessionTimeoutExtended` events, `DomainEvent::{is_critical, is_error}` and `serde_support::duration_secs`; stored data holding `Failed` states or these events no longer decodes (#1045, #1061)
+- **Breaking:** `StreamRepositoryGat::find_sessions`; use `find_sessions_by_criteria` (#1045)
+- **Breaking:** unenforced limits: `NetworkLimits`, `SessionLimits`, `SecurityConfig::{network, sessions, connection_timeout}`, `LimitKind::WebSocketFrameSize` and `SessionIdViolation::{TooShort, TooLong, InvalidCharacter}`; old config keys still load, the frame limit is `RateLimitConfig::max_frame_size` (#1045, #1061)
 - **Breaking:** unused API: `parser::simd`, `plan_stream_frames`, `commit_stream_frames`, `extend_timeout`, `CompleteStreamCommand`, `complete_stream_atomic`, `GetStreamsForSessionQuery`, `StreamsResponse`, `StreamParams`, `validate_json_depth_bytes`, `validate_session_id`, `validate_websocket_frame_size` (#1033)
+
+### Fixed
+
+- Large documents, frame histories and responses no longer block Tokio workers while being measured, planned, encoded or released; decoded documents awaiting storage are bounded (#1033, #1045, #1061, #1067, #1074)
+- In-memory byte limit: document data is no longer counted twice, and a replaced document stays counted until released (#1033, #1069)
+- Patch frames of documents near the 64-level nesting limit decode again (#1069)
+- HTTP error responses truncate the `error` text to 512 bytes (#1069)
+- `find_session` is no longer slower than before 0.9.0 (#1033)
+- Partial parser: wrong or missing delimiters and incomplete UTF-8 are rejected, and an unterminated top-level string is incomplete (#1033, #1045)
+- Delta decompression returns an error instead of `null` on float sum overflow (#1045)
+- `compression_demo` shows real dictionary savings (#1045)
+- `pjs-js-client`: `WasmParser.stream()` settles, `WasmBackend` accepts a new stream once `startStream` settles, and stopping from a frame listener ends delivery (#1033, #1045, #1061)
+- `pjs-js-client`: nested `merge` patches apply in place without mutating earlier frame values (#1033)
+- `pjs-js-client`: rejected WASM input emits one `error`, `instanceof PJSError` works across CommonJS and ESM, and `wasm-pack build --dev` packages load (#1045, #1061)
+- Documented that session `timeout_seconds` is an absolute lifetime, and corrected the frames page cap (#1033)
 
 ### Security
 
-- The formal gate replays the model and statement modules in the Lean kernel and rejects unsafe or partial `csimp` candidates and stored rules that no safe theorem states (#1074)
+- The formal gate replays model and statement modules in the Lean kernel and rejects non-kernel axioms and unsafe or unstated overrides (#1061, #1067, #1074)
 - CI and release Rust toolchains are installed only against a pinned manifest SHA-256 (#1033)
 
 ### CI
 
-- Rust 1.101.0, refreshed tool pins, JS client tested on Node 26, no runner paths in the released WASM package (#1033)
+- Rust 1.101.0 and refreshed tool pins, shared with local runs through mise (`.config/mise`); JS client tested on Node 26 (#1033, #1053)
+- Public API semver check and wider instruction-count gate (#1033)
+- No runner paths in the released WASM package, and no race in the npm already-published check (#1033, #1045)
 
 ## [0.10.0] - 2026-12-25
 
@@ -1605,7 +1574,8 @@ Licensed under either of
 
 at your option.
 
-[Unreleased]: https://github.com/bug-ops/pjs/compare/v0.10.0...HEAD
+[Unreleased]: https://github.com/bug-ops/pjs/compare/v0.11.0...HEAD
+[0.11.0]: https://github.com/bug-ops/pjs/compare/v0.10.0...v0.11.0
 [0.10.0]: https://github.com/bug-ops/pjs/compare/v0.9.0...v0.10.0
 [0.9.0]: https://github.com/bug-ops/pjs/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/bug-ops/pjs/compare/v0.7.0...v0.8.0

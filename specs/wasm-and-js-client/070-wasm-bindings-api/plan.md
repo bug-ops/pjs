@@ -52,7 +52,7 @@ JS names: `PjsParser` {`new`, `withConfig`, `withSecurityConfig`, `parse`, `gene
 |----------|---------------|----------------|-------------------|
 | `PjsParser.parse(json)` | `json` is UTF-8 (JS string) | returns `JsonData` as JS value or throws prefixed string | numbers beyond i64/f64 follow `From<serde_json::Value>` fallback in domain |
 | `PjsParser.generateFrames(json, min)` | `min != 0` | frames: skeleton first, complete last, patches strictly descending priority, sequences 0..n | all patches below `min` dropped; if none remain, only skeleton + complete |
-| `PriorityStream.start(json)` | callbacks optional | `onFrame` x N then `onComplete`; or `onError` + throw | callbacks run synchronously; exceptions thrown by callbacks are ignored |
+| `PriorityStream.start(json)` | callbacks optional | `onFrame` x N then `onComplete`; or `onError` + throw | callbacks run synchronously; the first exception a callback throws stops delivery and `start` throws it (#994) |
 | `PriorityStream.setMinPriority(p)` | `p != 0` | stores `p` | `p > 100` accepted |
 | `pjson_rs_domain::services::skeleton(data, max_depth)` | - | same shape, neutral leaves, `Null` at depth cap; shared with `Stream` | domain, called internally |
 | `pjson_rs_domain::services::plan_patches` | - | each delivered value once; skeleton holds no withheld path | `max_depth` capped at `MAX_DESERIALIZE_DEPTH` |

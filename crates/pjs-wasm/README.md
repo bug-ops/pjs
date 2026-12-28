@@ -14,10 +14,10 @@ WebAssembly bindings for the PJS (Priority JSON Streaming) protocol, enabling hi
 
 ## Features
 
-- **Zero-copy JSON parsing** where possible
+- **JSON parsing** that returns the same values as `JSON.parse`
 - **Priority-based streaming** with a callback API (`PriorityStream`) and batch frame generation (`PjsParser.generateFrames`)
 - **Security limits** - configurable bounds on input size, depth and cardinality
-- **Optimized for size** - minimal WASM bundle using `opt-level = "s"`
+- **Compact bundle** - release builds are shrunk with `wasm-opt -Os` (see [Bundle Size](#bundle-size))
 - **Full TypeScript support** - TypeScript definitions generated automatically
 
 ## Installation
@@ -179,7 +179,7 @@ Get the parser version.
 
 ```javascript
 const v = PjsParser.version();
-console.log(v); // e.g. "0.10.0"
+console.log(v); // e.g. "0.11.0"
 ```
 
 ##### `generateFrames(jsonStr: string, minPriority: number): Frame[]`
@@ -241,7 +241,7 @@ Get the WASM module version.
 
 ```javascript
 import { version } from '@pjson/wasm';
-console.log(version()); // e.g. "0.10.0"
+console.log(version()); // e.g. "0.11.0"
 ```
 
 ## Security Limits
@@ -312,11 +312,11 @@ wasm-pack test --node crates/pjs-wasm
 
 A release build uses the workspace release profile (`opt-level = 3`, fat LTO) and then shrinks the binary with `wasm-opt -Os`.
 
-The `.wasm` file of a 0.10.0 `web` release build measures:
+The `.wasm` file of a 0.11.0 `web` release build measures:
 
-- **Uncompressed**: about 330 KB
-- **Gzip compressed**: about 125 KB
-- **Brotli compressed**: about 100 KB
+- **Uncompressed**: about 326 KB
+- **Gzip compressed**: about 127 KB
+- **Brotli compressed**: about 101 KB
 
 ### Parser Selection
 

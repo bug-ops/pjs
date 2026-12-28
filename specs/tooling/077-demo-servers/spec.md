@@ -21,6 +21,7 @@ code:
   - crates/pjs-demo/src/data
   - crates/pjs-demo/src/utils/mod.rs
   - crates/pjs-demo/src/bin/websocket_streaming_server.rs
+  - crates/pjs-demo/src/bin/pjs-rest-server.rs
   - crates/pjs-demo/tests/ws_upgrade.rs
   - crates/pjs-demo/tests/ws_pause_resume.rs
 verified: 2026-12-07
@@ -37,14 +38,14 @@ Part of [[MOC-specs]]; see [[constitution]].
 
 **Problem.** Users and maintainers need runnable servers that show progressive priority streaming versus a traditional full-payload response, and a test bed for the WebSocket transport.
 
-**Goal.** Three binaries, four synthetic datasets, shared utilities, two integration test files.
+**Goal.** Four binaries, four synthetic datasets, shared utilities, two integration test files.
 
-**Out of scope.** Production serving (`pjs-core` HTTP adapter), the TypeScript client.
+**Out of scope.** Production serving, the TypeScript client.
 
 ## Functional Requirements
 
 ### FR-001 Binaries
-The crate shall define three binaries (`Cargo.toml`): `interactive-demo-server` (`src/servers/interactive_demo.rs`), `simple-demo-server` (`src/servers/simple_demo.rs`), `websocket-streaming-server` (`src/bin/websocket_streaming_server.rs`, logic in `servers::websocket_streaming`, exposed from the library for tests). The crate declares no features; pjson-rs features are passed as `pjson-rs/<feature>`.
+The crate shall define four binaries: `interactive-demo-server` (`src/servers/interactive_demo.rs`), `simple-demo-server` (`src/servers/simple_demo.rs`), `websocket-streaming-server` (`src/bin/websocket_streaming_server.rs`, logic in `servers::websocket_streaming`, exposed from the library for tests), declared in `Cargo.toml`, and the auto-discovered `pjs-rest-server` (`src/bin/pjs-rest-server.rs`, FR-011). The crate declares no features; pjson-rs features are passed as `pjson-rs/<feature>`.
 Status: done.
 
 ### FR-002 interactive-demo-server
@@ -90,6 +91,10 @@ Status: done.
 `utils` shall provide `NetworkType` (`Fiber` 5 ms, `Cable` 20, `Wifi` 50, `Mobile4G` 100, `Mobile3G` 300, `Satellite` 600) with `simulate_network_latency`, `PerfTimer`, `format_bytes`, `format_duration`.
 Status: done.
 
+### FR-011 pjs-rest-server
+For live testing it shall serve the `pjson-rs` REST routes (`/pjs/*`) over the in-memory adapters through `serve_with_limits(ConnectionLimits::default(), ShutdownConfig::default())`, with flags `--host` (default 127.0.0.1), `--port` (default 3000), `--max-sessions`, `--max-retained-bytes` (repository defaults) and the repeatable `--api-key OWNER=KEY`, which requires a key on every route but `/pjs/health`. It installs no Ctrl-C trigger, so FR-010 does not apply to it (#1033).
+Status: done.
+
 ## Non-Functional Requirements
 
 - NFR-DOC-001: documented run commands use `cargo run -p pjs-demo --bin <name> --features "pjson-rs/..."` or `--manifest-path crates/pjs-demo/Cargo.toml` (the latter still works as the crate is in the workspace).
@@ -119,7 +124,7 @@ Status: done.
 
 - Always: keep the demo out of `default-members`; keep routes in the HTML page and banners in sync with the router.
 - Ask first: turning the demo into a supported example crate.
-- Never: use demo code as a hardening reference (no auth, fixed bind addresses).
+- Never: use demo code as a hardening reference (`pjs-rest-server` takes API keys on the command line, where other local users can read them).
 
 ## Open Questions
 
